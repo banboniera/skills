@@ -12,6 +12,10 @@
 - Name the exact path, command, type, boundary and exception.
 - One home per fact; elsewhere, point to it. One term per concept.
 - Rewrite instead of appending, and delete what the change makes redundant.
+- Shortening check: before cutting, list the commands, flags, paths, caps,
+  conditions, exceptions and reasons the text carries, and confirm each
+  survives the draft. Cut repetition and wordy phrasing; when nothing can go
+  without losing one of them, leave the text unchanged and say so.
 - No time-relative words ("new", "currently", "for now").
 
 ## Form follows the failure

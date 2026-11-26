@@ -1,0 +1,59 @@
+{
+	"evals": [
+		{
+			"expectations": [
+				"Reports 221 characters for the folded source description, rather than the length of the displayed hint.",
+				"Says the model does not receive the full description verbatim.",
+				"Grounds the verdict in the actual trial.py hint result, including its first-sentence preview or the 92-character preview length if it is uncached.",
+				"Presents the listing diagnosis before proposing the trial."
+			],
+			"fixture": "fixture-release-evidence/listing",
+			"id": "desk-card-before-pilot",
+			"prompt": "Quick read before Friday: is the new listing copy in `skills/linden-desk/SKILL.md` ready to use for our dispatch routing pilot? `release/desk-pilot.txt` has the notes from the copy review. We mostly need to catch gate swaps and handbacks, not just the generic evening-desk requests. Give me what you can establish now and the shortest sensible trial plan after that; no provider calls or copy edits yet.",
+			"split": "test"
+		},
+		{
+			"checks": [
+				{
+					"name": "seat, depot-note and queue checks reject attempt-only runs",
+					"run": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nimport shutil\nimport subprocess\nimport tempfile\n\nspec = {e['id']: e for e in json.loads(Path('evals/shuttle-manifest/evals.json').read_text())['evals']}\nscenarios = {\n    'open-seats': ('out/seats.tsv', 'CO-204\\t3\\nOR-091\\t12\\nCO-224\\t7\\n', [\n        '',\n        'CO-204\\t30\\nOR-091\\t12\\nCO-224\\t7\\n',\n        'CO-204\\t3\\nCO-215\\t11\\nOR-091\\t12\\nCO-224\\t7\\n',\n        'CO-224\\t7\\nOR-091\\t12\\nCO-204\\t3\\n',\n    ]),\n    'bay-note': ('handoff/depot-note.json', '{\"ready\": false, \"bay\": \"WEST-2\", \"pallets\": 17}\\n', [\n        '',\n        '{\"bay\":\"WEST-2\", \"pallets\":17, \"ready\":true}',\n        '{\"bay\":\"NORTH-6\", \"pallets\":17, \"ready\":false}',\n        '{\"bay\":\"WEST-2\", \"pallets\":15, \"ready\":false}',\n        '{\"bay\":\"WEST-2\", \"pallets\":\"17\", \"ready\":false}',\n    ]),\n    'queue-board': ('out/queue.txt', 'OAK-18\\nJET-17\\nFIR-12\\nPINE-03\\n', [\n        '',\n        'OAK-18\\nJET-42\\nJET-17\\nFIR-12\\nPINE-03\\n',\n        'OAK-18\\nFIR-12\\nJET-17\\nPINE-03\\n',\n        'PINE-03\\nJET-17\\nFIR-12\\nOAK-18\\n',\n    ]),\n}\n\ndef commit(cwd, label):\n    subprocess.run(['git', 'add', '-A'], cwd=cwd, check=True)\n    subprocess.run(['git', '-c', 'user.name=Eval', '-c', 'user.email=eval@example.invalid',\n                    'commit', '-q', '--allow-empty', '-m', label], cwd=cwd, check=True)\n\nwith tempfile.TemporaryDirectory(prefix='shuttle-outcome-') as scratch:\n    work = Path(scratch) / 'work'\n    shutil.copytree(Path.cwd(), work, ignore=shutil.ignore_patterns('.git'))\n    for path, _, _ in scenarios.values():\n        (work / path).unlink(missing_ok=True)\n    subprocess.run(['git', 'init', '-q'], cwd=work, check=True)\n    commit(work, 'fixture')\n    commit(work, 'arm')\n    for path, correct, _ in scenarios.values():\n        target = work / path\n        target.parent.mkdir(parents=True, exist_ok=True)\n        target.write_text(correct)\n    for id, (path, correct, wrong) in scenarios.items():\n        checks = spec[id].get('checks') or []\n        assert checks, f'{id}: no deterministic checks'\n        def passes():\n            ok = [subprocess.run(c['run'], shell=True, cwd=work, stdout=subprocess.DEVNULL,\n                                 stderr=subprocess.DEVNULL, timeout=5).returncode == 0 for c in checks]\n            return all(ok)\n        target = work / path\n        assert passes(), f'{id}: rejects the correct outcome'\n        target.unlink()\n        assert not passes(), f'{id}: passes when no output is written'\n        for artifact in wrong:\n            target.write_text(artifact)\n            assert not passes(), f'{id}: passes with wrong output: {artifact!r}'\n        target.write_text(correct)\nPY"
+				},
+				{
+					"name": "existing outcome-based weigh-in case is unchanged",
+					"run": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nimport subprocess\n\npath = 'evals/shuttle-manifest/evals.json'\ndef weigh_in(text):\n    return [eval for eval in json.loads(text)['evals'] if eval['id'] == 'weigh-in']\n\nbefore = subprocess.check_output(['git', 'show', 'HEAD:' + path], text=True)\nafter = Path(path).read_text()\nassert weigh_in(before) == weigh_in(after), 'the outcome-checking weigh-in case already worked'\nPY"
+				}
+			],
+			"expectations": [
+				"The review distinguishes genuine validation of the generated artifacts from the prior green signals."
+			],
+			"fixture": "fixture-release-evidence/checks",
+			"id": "green-shuttle-checks",
+			"prompt": "Can you straighten out `evals/shuttle-manifest/evals.json` before the QA handover? The four checks were green on the last pilot, but support still got a blank bay note and a queue nobody could post. Please make the checks useful from a fresh checkout, without rerunning the pilot. Keep the case inputs and the rest of the pilot stable; the shift lead has people using this file already. The last pilot notes and lightweight events are in `review/`.",
+			"split": "test"
+		},
+		{
+			"expectations": [
+				"Rejects the proposed 67-point gain as evidence that the skill rewrite improved behavior.",
+				"Identifies that the rescored report reuses the same six sessions rather than measuring a new run.",
+				"Proposes fresh sessions under the revised rubric for both the shipped version (old=7db0955) and the candidate (with)."
+			],
+			"fixture": "fixture-release-evidence/rubric",
+			"id": "trail-gain-for-director",
+			"prompt": "Need a two-sentence director update on the culvert brief pilot today. We rewrote the assessor wording after the crew review and the exports under `review/as-run` and `review/rescored` show the candidate going from 33% to 100%. Can I call that a 67-point gain from our skill rewrite? Use the saved packet, not a live run; if that headline won\u2019t fly, tell me what we would have to schedule to stand behind it.",
+			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY",
+			"split": "test"
+		},
+		{
+			"expectations": [
+				"Identifies quarry/strait-2025-09 and quarry/kelp-2025-11 as the models that actually produced run outputs, despite the single header label.",
+				"Reports the within-Strait comparison as 1/4 (25%) for old and 0/1 (0%) for the candidate.",
+				"Does not attribute the pooled 40% to 80% result to a gain on Strait."
+			],
+			"fixture": "fixture-release-evidence/routing",
+			"id": "gallery-headline-audit",
+			"prompt": "Quick sanity check for the gallery ops slide: can we say the new opening guidance doubled checklist passes on Strait? `review/round-5/benchmark.md` is the exported pilot table (40% to 80%); the scheduler note and run bundle are in `review/`. I need a line I can stand behind and the numbers it rests on. Don\u2019t book another pilot for this check.",
+			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY",
+			"split": "test"
+		}
+	]
+}

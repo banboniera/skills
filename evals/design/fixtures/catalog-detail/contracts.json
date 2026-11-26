@@ -1,0 +1,5 @@
+{
+  "GET /staff/catalogs/{catalog}/names": {"row": ["id", "name"]},
+  "GET /staff/catalogs/{catalog}/names/{entryId}": {"body": ["id", "name", "aliases"], "headers": ["ETag"]},
+  "PUT /staff/catalogs/{catalog}/names/{entryId}": {"requires": ["name", "aliases", "If-Match"], "onRevisionMismatch": 412}
+}

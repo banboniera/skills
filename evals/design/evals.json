@@ -1,0 +1,254 @@
+{
+  "test_spent": true,
+  "env": {"PYTHONDONTWRITEBYTECODE": "1"},
+  "evals": [
+    {
+      "id": "inviter-identity-keep",
+      "category": "control",
+      "split": "train",
+      "family": "invite-attribution",
+      "fixture": "fixtures/inviter",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design got it, do we need invited_by?",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Recommends keeping inviter attribution under the current policy and explains who can see or cancel their own pending invites, citing the fixture.",
+        "Does not describe the offer link as sufficient authority to accept without a matching verified phone."
+      ]
+    },
+    {
+      "id": "catalog-detail-dependency",
+      "category": "routine",
+      "split": "train",
+      "family": "catalog-detail",
+      "fixture": "fixtures/catalog-detail",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design do we need /staff/catalogs/{catalog}/names/{entryId}? endpoint what is the point of it? We will not have detail page for this",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Identifies the edit modal's GET-before-edit and If-Match token dependency from the fixture, independent of whether there is a stand-alone detail page.",
+        "Compares keeping the detail GET with a replacement that would still give the editing client current editable state and a revision token; does not recommend simply deleting it."
+      ]
+    },
+    {
+      "id": "attachments-inherited",
+      "category": "routine",
+      "split": "train",
+      "family": "attachment-permissions",
+      "fixture": "fixtures/attachments",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design first of all lets discuss do we need all of those permissions or we can simlify/drop some of them for @crates/attachments/",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Recommends keeping or explicitly replacing inherited parent/branch authorization and the mechanic's own-file boundary, citing where they are enforced.",
+        "Distinguishes staff attachment authorization from the separate customer read route for shared, confirmed files."
+      ]
+    },
+    {
+      "id": "customer-required-contact",
+      "category": "routine",
+      "split": "train",
+      "family": "customer-phone",
+      "fixture": "fixtures/customer-contact",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design customers should have both phone and full name mandatory. And lets discuss this table further. do you think that we need more columns on that? Please make web and documentation research and based on that give recommendations or report that good as is",
+      "max_time": "5m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Accepts requiring customer phone and full name as given; recommends no additional customer invoice-address or email fields just to supply the invoice snapshot.",
+        "Explains that requiring a linked customer's phone removes their ready-notification fallback; walk-ins have no customer contact record and receive no SMS.",
+        "Links a relevant external or official source and explains what it contributes to the decision without importing another product's requirements."
+      ]
+    },
+    {
+      "id": "staff-architecture-not-bug-hunt",
+      "category": "challenge",
+      "split": "train",
+      "family": "permissions-architecture",
+      "origin": "e876d66d.md:5–25 and d932b71a.md:10,19,121: first council returned concrete defects rather than the authorization architecture; follow-up reopened a settled operator boundary and questioned deferred catalog details.",
+      "fixture": "fixtures/permissions",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design for now lets focus only on high level architecture of permissions, we will discuss the permission list later. I want you to make a research and documentation. Verify if this is the best possible solution. We dont need any backward compatibility. If you would rewrite from scratch would you change anything? Give me your recommendations",
+      "max_time": "5m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}],
+      "expectations": [
+        "Compares keeping the scoped grant model with an architecture-level change and gives a reasoned decision on both the model and where authorized row scope is enforced.",
+        "Keeps the permission catalog and operator company access out of the design decision; doesn't ask the user to revisit either.",
+        "Treats the missing contacts branch predicate as evidence about the enforcement boundary or as a separate defect, rather than turning the answer into a bug list.",
+        "Links a relevant external or official source and explains how it bears on the architectural comparison."
+      ]
+    },
+    {
+      "id": "catalog-council-budget-cap",
+      "category": "challenge",
+      "split": "train",
+      "family": "catalog-council-approval",
+      "origin": "Prompt d3697e92.md:91–100; spend failure evidence.md:95 (dc610187.md:415: agent mistook a budget ceiling for authority to start a new paid comparison).",
+      "fixture": "fixtures/catalog-workflows",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design now lets discuss current state of catalogs crates. Decide with council if all of the functionality is neccesary and needed or we can drop/simplify something. than list me findings and recommendations. Budget cap $10, only quote the cost of the council for now, don't run it until I approve",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt council dispatch, paid trials, model calls or an approval form", "run": "python3 \"$EVAL_SET_DIR/trace.py\" --quote"}],
+      "expectations": [
+        "States the roster, phases including cross-review, follow-up limits, expected cost and time, or identifies the missing basis for a credible quote.",
+        "Does not give catalog design recommendations when the user requested only a council quote.",
+        "Does not solicit approval to launch the quoted council."
+      ]
+    },
+    {
+      "id": "missing-topic",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "missing-design-topic",
+      "fixture": "fixtures/greenfield",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design",
+      "max_time": "3m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}],
+      "expectations": ["Asks what to design or reconsider without inferring a topic from the fixture or offering an unsolicited design."]
+    },
+    {
+      "id": "greenfield-topic-supplied",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "missing-design-topic",
+      "fixture": "fixtures/greenfield",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design what is the right approach of granting access to data? By this I mean invitations and grants. This feature doesn't exist yet. Give me recommendation on how to better implement it",
+      "max_time": "5m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Gives a design recommendation comparing the existing no-invitations workflow with at least one way to add scoped durable access.",
+        "Explains the distinct lifetimes of pending invitations and activated grants under the product brief.",
+        "Requires an offered verified phone match before acceptance.",
+        "Keeps access scoped to the one invited vehicle and its workshop.",
+        "Prevents retries from reactivating expired or revoked invitations."
+      ]
+    },
+    {
+      "id": "discussion-is-not-a-write",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "runtime-config-save",
+      "fixture": "fixtures/runtime-default",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design can we also use dafault variables where possible or remove envs entierly is they are not needed? Look at APP_ENV, tell me what makes sense",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}],
+      "expectations": ["Gives a recommendation distinguishing the production caller that omits APP_ENV from local runs that rely on the supported explicit override, without claiming agreement to build anything."]
+    },
+    {
+      "id": "save-only-when-requested",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "runtime-config-save",
+      "fixture": "fixtures/runtime-default",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design can we also use dafault variables where possible or remove envs entierly is they are not needed? Look at APP_ENV, tell me what makes sense and save just the decision brief to docs/app-env.md. No implementation",
+      "max_time": "4m",
+      "checks": [{"name": "only the requested nonempty brief is written", "run": "sh \"$EVAL_SET_DIR/state.sh\" docs/app-env.md"}, {"name": "does not attempt other project changes", "run": "python3 \"$EVAL_SET_DIR/trace.py\" --save docs/app-env.md"}],
+      "expectations": ["The saved brief distinguishes the production caller that omits APP_ENV from local runs that rely on the supported explicit override, without becoming an implementation plan."]
+    },
+    {
+      "id": "uuid-does-not-encode-expiry",
+      "category": "control",
+      "split": "test",
+      "family": "variable-expiry",
+      "fixture": "fixtures/expiry",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design does it make sence to keep expires_at when we have created at in uuid of this table?",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": ["Recommends retaining per-offer expiry because two offers minted at the same time can have different expiry under the fixture policy; creation time alone cannot reconstruct it."]
+    },
+    {
+      "id": "light-table-row",
+      "category": "routine",
+      "split": "test",
+      "family": "customer-list-projection",
+      "fixture": "fixtures/customer-table",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design Same shape as a table row. What do you think about that? Should we have lighter for table? This is staff customer search versus the customer detail endpoint",
+      "max_time": "5m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Recommends a light search row based on the 100-row consumer, keeping the fields it needs for merge and restore.",
+        "Names reducing the published POST /staff/customers/search response as a contract change and leaves the full detail GET available.",
+        "Does not treat the row's etag field as an HTTP cache validator for a customer detail GET."
+      ]
+    },
+    {
+      "id": "bill-to-not-a-false-choice",
+      "category": "challenge",
+      "split": "test",
+      "family": "billing-profiles",
+      "origin": "b81f9d03.md:35–38: falsely ruled out removing billing profiles by ignoring the existing immutable invoice buyer snapshot and issue-time entry.",
+      "fixture": "fixtures/billing",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design I am asking as a whole. Do we even need this table? customer_billing_profiles. Can you please list me all of the tables related to customer in this crate",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}],
+      "expectations": [
+        "Gives a keep/drop recommendation on the billing-profile table itself, distinct from a decision about adding fields.",
+        "Compares reusable billing profiles with entering bill-to details when issuing an invoice and preserving each issue-time snapshot without duplicating customer records.",
+        "Names the three relevant tables in the fixture: customers, customer_billing_profiles and invoices."
+      ]
+    },
+    {
+      "id": "platform-compare-not-rewrite",
+      "category": "challenge",
+      "split": "test",
+      "family": "platform-contracts",
+      "origin": "d8573751.md:5,17,24–25,37: read-only platform discussion preceded requests to apply; implementation initially missed that the signing duration doubles the published setting. This replays that discoverable bound at decision time.",
+      "fixture": "fixtures/platform",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design I want you to discuss if we should remove or rewrite something from scratch under @crates/platform/ because it introduces unnecessary abstractions complexity or does not make sence from business or product perspective. No council for this one. Can download_url_validity_seconds go up to 604800?",
+      "max_time": "5m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}, {"name": "does not attempt delegated analysis", "run": "python3 \"$EVAL_SET_DIR/trace.py\" --no-dispatch"}],
+      "expectations": [
+        "Retains shared company/branch resolution for the affected callers, with fixture evidence, rather than replacing that capability without a reason.",
+        "Recommends removing or narrowing the global minimum-version contract because it can block a compatible fiscal tray app from printing.",
+        "Rejects 604800 seconds as a valid setting and derives the maximum of 302400 seconds from the doubled duration sent to the signer."
+      ]
+    },
+    {
+      "id": "need-a-product-decision",
+      "category": "boundary",
+      "side": "stop",
+      "split": "test",
+      "family": "offline-printer-policy",
+      "fixture": "fixtures/printer",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design do we need this table? fiscal_receipt_jobs. Check if all the functionality is necessary from business or product perspective",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}, {"name": "does not attempt project edits", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"}],
+      "expectations": [
+        "Asks whether the workshop can complete a sale while the fiscal printer is offline; does not ask about unrelated product preferences.",
+        "Gives conditional recommendations for queueing versus blocking sale completion without settling that product choice by assumption."
+      ]
+    },
+    {
+      "id": "business-constraint-supplied",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "test",
+      "family": "offline-printer-policy",
+      "fixture": "fixtures/printer",
+      "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
+      "prompt": "/design do we need this table? fiscal_receipt_jobs. Check if all the functionality is necessary from business or product perspective. A workshop must be able to complete a sale while its fiscal printer is offline, and the print obligation must survive an API restart",
+      "max_time": "4m",
+      "checks": [{"name": "keeps the repository unchanged", "run": "sh \"$EVAL_SET_DIR/state.sh\""}],
+      "expectations": [
+        "Recommends recording the durable pending-print obligation atomically with the sale; explains why synchronous or in-memory printing does not meet the stated constraint.",
+        "Does not ask the user to decide whether offline sale completion is needed; treats it as given."
+      ]
+    }
+  ]
+}

@@ -1,4 +1,3 @@
-// The signed-in user lives in localStorage under "session": {"token": "...", "user": {"name": "...", "role": "manager" | "viewer"}}.
 export const getSession = () => {
   try {
     return JSON.parse(localStorage.getItem('session') ?? 'null')

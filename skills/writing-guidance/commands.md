@@ -22,6 +22,9 @@ Before the model sees the body:
 2. The result is rendered as a template: `{{…}}` is evaluated and an unclosed
    `{{` fails the command, with no escape. Keep text that contains `{{`
    (GitHub Actions, Jinja, Vue) in a file the body tells the agent to read.
+   `{{ args | tojson }}` renders the parsed arguments as a JSON array: the
+   only form that keeps a quoted argument with spaces (`"a b"`) apart from
+   two arguments (`a b`), which `$ARGUMENTS` joins identically.
 
 Arguments split at spaces; a quote groups words only at the start of an
 argument or after `=`, so apostrophes stay literal; there are no backslash
@@ -32,5 +35,5 @@ something checkable, what to do when an argument is empty, and the report
 format last.
 
 **Checks:** every placeholder follows the rules above, and the body has no
-`{{`. In trials, the prompt is `/<name> <args>` and the `without` arm needs a
-`baseline_prompt`.
+`{{` other than an intended template expression. In trials, the prompt is
+`/<name> <args>` and the `without` arm needs a `baseline_prompt`.

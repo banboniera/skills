@@ -10,7 +10,6 @@ export interface RecordedRequest {
   body: unknown
 }
 
-/** Answers a request and returns true, or returns false to leave it to the next handler. */
 export type ApiHandler = (route: Route, request: RecordedRequest) => Promise<boolean>
 
 export const users = {
@@ -19,7 +18,6 @@ export const users = {
   guest: { id: 9, name: 'Gus Guest', role: 'guest' },
 } as const
 
-/** Answers `method path` (query ignored) with `json` and `status`. */
 export const reply =
   (method: string, path: string, json: unknown, status = 200): ApiHandler =>
   async (route, request) => {

@@ -1,12 +1,6 @@
-# Folders
 __pycache__/
-.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .venv/
 .workspaces/
 node_modules/
-
-# Files
-*.env*
-
-# Exclude
-!*.example

@@ -21,11 +21,6 @@ repeatMode: always
 This command can destroy work that is not yours: uncommitted changes, untracked
 files, stashes, branches or remote refs.
 
-`bash.gitGuard` refuses stash, `reset --hard`, restore, checkout and switch in a
-main checkout. In a linked worktree they run after saving the discarded changes
-to `refs/omp/discarded`; that is a recovery path, not the user's consent. Calling
-git by path (`/usr/bin/git`) skips the guard: run plain `git`.
-
 - Inspect first (`git status`, `git diff`, `git clean -n`, `git branch -v`) and
   touch only files you changed. To undo your own edits, revert those hunks with
   the edit tool.

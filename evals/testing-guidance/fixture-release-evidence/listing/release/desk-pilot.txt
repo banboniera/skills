@@ -1,0 +1,17 @@
+Linden Ferry / desk rollout notes
+
+Current catalogue card (from the staff deck, not the test runner):
+  Use for Linden Ferry shift changes and gate assignments.
+
+The branch has the card proposed for the November desk rollout. The staff
+slide intentionally shows the long copy; it isn't a screenshot of omp.
+
+Examples from the desk rota to consider in the rollout:
+- "cover the evening desk, can you sort the 19:20 gate switch?"
+- "crossing 42 is suspended tonight; put it in the notes for the next shift"
+- "write a passenger notice about ferry tickets and discounts"
+- "reconcile the Wharf K float for payroll" (Wharf K is off our rota)
+
+Pilot scheduling: we can get time on Friday if the proposal is small. The
+late-dock and handback terms were added at the copy review and are the main
+reason we're revisiting the listing. Do not edit the slide in this ticket.

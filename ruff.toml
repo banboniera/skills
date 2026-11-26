@@ -1,0 +1,24 @@
+# Run with `uvx ruff@0.17.6 check` and `uvx ruff@0.17.6 format`.
+required-version = "==0.17.6"
+target-version = "py314"
+# Eval data: planted bugs, weak tests for agents to review, and reference answers.
+# Markdown: skill and rule bodies are what the evals measure; their examples stay as written.
+extend-exclude = ["evals/**/fixture-*", "evals/*/fixtures", "evals/*/gold", "evals/*/review", "*.md"]
+
+[lint]
+select = ["ALL"]
+ignore = [
+    "ANN",     # Annotations aren't required
+    "COM812",  # Conflicts with the formatter
+    "CPY001",  # No copyright headers
+    "D",       # Docstrings aren't required
+    "E501",    # The formatter wraps code; long strings stay whole
+    "INP001",  # Standalone scripts, not packages
+    "S603",    # The scripts exist to run git, omp, and test runners
+    "S607",    # and find them on PATH
+    "T201",    # Command-line output
+]
+
+[lint.per-file-ignores]
+# unittest's assertions: the tests run under `python3 -m unittest`.
+"**/test_*.py" = ["PT009", "PT027"]

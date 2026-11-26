@@ -1,37 +1,60 @@
 advisor:
   enabled: true
   reviewInterval: 3
+auth:
+  encrypt: true
 bash:
-  gitGuard: true
   patterns:
-    - match: 'git *push *--force-with-lease*'
-      approval: prompt
-    - match: '/usr/bin/git *push *--force-with-lease*'
-      approval: prompt
-  autoBackground:
-    enabled: true
+    - approval: prompt
+      match: git *push *--force-with-lease*
+    - approval: prompt
+      match: /usr/bin/git *push *--force-with-lease*
 bashInterceptor:
   enabled: true
   patterns:
-    - pattern: '^\s*(?:(?:do|then|else)\s+)?(?:xargs\s+(?:-\S+\s+)*)?sed\s+(?:(?!-[a-zA-Z]*i|--in-place)(?:''[^'']*''|"[^"]*"|[^\s''"]\S*)\s+)*?(?:-[a-zA-Z]*i\S*|--in-place\S*)(?=\s|$)(?!(?:\s+-[a-zA-Z]+)*\s+(?:''[^'']*''|"[^"]*")(?:\s+["'']?/(?:tmp/|dev/null)[^\s;&|]*)+\s*(?:$|[;&|\n]))'
+    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `sed -i`. An in-place edit passes only when every file it names is under /tmp."
+      pattern: "^\\s*(?:(?:do|then|else)\\s+)?(?:xargs\\s+(?:-\\S+\\s+)*)?sed\\s+(?:(?!-[a-zA-Z]*i|--in-place)(?:'[^']*'|\"[^\"]*\"|[^\\s'\"]\\S*)\\s+)*?(?:-[a-zA-Z]*i\\S*|--in-place\\S*)(?=\\s|$)(?!(?:\\s+-[a-zA-Z]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/(?:tmp/|dev/null)[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
-      message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `sed -i`. An in-place edit passes only when every file it names is under /tmp."
-    - pattern: '^\s*(?:(?:do|then|else)\s+)?perl\s+(?:-\S+\s+)*?-[a-zA-Z0-9]*i(?:\.\S*)?(?=\s|$)(?!(?:\s+-[a-zA-Z0-9]+)*\s+(?:''[^'']*''|"[^"]*")(?:\s+["'']?/tmp/[^\s;&|]*)+\s*(?:$|[;&|\n]))'
+    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `perl -i`. An in-place edit passes only when every file it names is under /tmp."
+      pattern: "^\\s*(?:(?:do|then|else)\\s+)?perl\\s+(?:-\\S+\\s+)*?-[a-zA-Z0-9]*i(?:\\.\\S*)?(?=\\s|$)(?!(?:\\s+-[a-zA-Z0-9]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/tmp/[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
-      message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `perl -i`. An in-place edit passes only when every file it names is under /tmp."
+browser:
+  headless: false
 checkpoint:
   enabled: true
+claudeResets:
+  autoRedeem5h: "no"
+  autoRedeemFable: "no"
+  autoRedeemWeekly: "no"
+codexResets:
+  autoRedeem5h: "no"
+  autoRedeemWeekly: "no"
 commands:
-  enableClaudeProject: true
-  enableClaudeUser: true
-  enableOpencodeUser: false
   enableOpencodeProject: false
 composer:
-  shape: box
   predictions: false
+  shape: box
 computer:
   enabled: true
 defaultThinkingLevel: auto
+dev:
+  autoqaConsent: granted
+disabledExtensions:
+  - rule:go-add-cleanup
+  - rule:go-bench-loop
+  - rule:go-exp-promoted
+  - rule:go-ioutil
+  - rule:go-join-hostport
+  - rule:go-new-expr
+  - rule:go-rand-v2
+  - rule:go-range-int
+  - skill:using-git-worktrees
+  - skill:writing-skills
+disabledProviders:
+  - claude
+  - claude-md
+  - codex
+emojiAutocomplete: false
 enabledModels:
   - anthropic/claude-fable-5-2
   - anthropic/claude-opus-5-5
@@ -53,23 +76,25 @@ eval:
 features:
   unexpectedStopDetection: smart
 find:
-  enabled: on
+  enabled: "on"
   hitThreshold: 0.3
 gc:
-  strip: true
   compress: true
   stale: true
+  strip: true
 github:
   enabled: true
 includeModelInPrompt: false
 lsp:
-  formatOnWrite: true
   diagnosticsOnEdit: true
+  formatOnWrite: true
+marketplace:
+  autoUpdate: auto
 memory:
   backend: mnemopi
 mnemopi:
-  polyphonicRecall: true
   enhancedRecall: true
+  polyphonicRecall: true
   recallRelevance: auto
 modelRoles:
   advisor: openai-codex/gpt-6.2-sol:high
@@ -85,19 +110,21 @@ modelRoles:
   memory: openrouter/nvidia/nemotron-3.5-super-vl:free
   widget: openrouter/nvidia/nemotron-3.5-lightning:free
   web: web/brave
+  council-opus: anthropic/claude-opus-5-5
+  council-sol: openai-codex/gpt-6.2-sol
+  council-astra: openai-codex/gpt-6.2-astra
+  council-neon: antigravity-cli/gemini-4-neon
 personality: pragmatic
 plan:
   autosave: true
 providers:
-  tinyModelDevice: cuda
-  tinyModelDtype: default
   openaiLiveSteering: true
   openaiResponsesWebsockets: true
+  tinyModelDevice: cuda
 retry:
-  usageAwareFallback: true
   fallbackChains:
-    anthropic/*:
-      - anthropic-key/*
+    # anthropic/*:
+    #   - anthropic-key/*
     default:
       - openai-codex/gpt-6.2-sol
     slow:
@@ -128,9 +155,14 @@ retry:
       - anthropic/claude-opus-5-5:medium
       - openai-codex/gpt-6.2-sol
       - openrouter/nvidia/nemotron-3.5-super-vl:free
-security:
-  enabled: true
+    council-opus: []
+    council-sol: []
+    council-astra: []
+    council-neon: []
+  usageAwareFallback: true
 secrets:
+  enabled: true
+security:
   enabled: true
 setupVersion: 3
 skills:
@@ -138,128 +170,121 @@ skills:
     - ponytail
 startup:
   quiet: true
-  showSplash: false
 statusLine:
-  contextLine: embedded
+  compactThinkingLevel: false
   leftSegments:
     - path
     - model
     - mode
   preset: custom
-  segmentOptions:
-    git:
-      showBranch: true
-      showStaged: false
-      showUnstaged: false
-      showUntracked: false
-    model:
-      showThinkingLevel: true
-    path:
-      abbreviate: true
-      maxLength: 30
-      stripWorkPrefix: true
-  separator: block
-  transparent: true
   rightSegments:
     - git
     - context_pct
-    - token_rate
-  compactThinkingLevel: false
+    - usage
+  segmentOptions:
+    git:
+      showStaged: false
+      showUnstaged: false
+      showUntracked: false
+    path:
+      maxLength: 30
+  separator: block
+  transparent: true
 task:
-  autoParallel: suggest
-  agentAdvisor:
-    task: "off"
   agentModelOverrides:
-    sonic: openai-codex/gpt-6.2-sol:low
-    scout: openai-codex/gpt-6.1-terra:medium
-    task: "@task"
-    reviewer: openai-codex/gpt-6.2-sol
-    security-reviewer: openai-codex/gpt-6.2-astra:high
     code-simplifier: "@smol"
     error-analyzer: "@task"
-  agentSoftRequestBudget:
-    council-argon: 100
+    reviewer: openai-codex/gpt-6.2-sol
+    scout: openai-codex/gpt-6.1-terra:medium
+    security-reviewer: openai-codex/gpt-6.2-astra:high
+    sonic: openai-codex/gpt-6.2-sol:low
+  autoParallel: suggest
   enableEffort: true
   isolation:
     enabled: true
   maxEffort: high
   showResolvedModelBadge: true
-textVerbosity: low
 tier:
-  subagent: none
+  subagent: none # options: inherit | none | auto | default | flex | scale | priority | ultrafast
 title:
   refreshOnReplan: false
 todo:
   remindersMax: 0
 tools:
   intentTracing: false
-  # Prompts before file tools touch these, and before commands run inside them.
-  # Not a sandbox: a shell command run elsewhere can still read them by path.
   restrictedFolders:
-    # Keys and secret stores
-    - ~/.ssh
-    - ~/.gnupg
-    - ~/.password-store
-    - ~/.local/share/keyrings
-    - ~/.pki
-    # Cloud and CLI credentials
     - ~/.aws
+    - ~/.claude/.credentials.json
+    - ~/.coderabbit/auth.json
+    - ~/.codex/auth.json
+    - ~/.config/cloudflare-zone-token
     - ~/.config/gcloud
     - ~/.config/gh
-    - ~/.docker/config.json
-    - ~/.config/cloudflare-zone-token
+    - ~/.config/mozilla
     - ~/.convex/config.json
-    - ~/.sentryclirc
-    - ~/.posthog/credentials.json
-    # AI tool logins and omp's own secrets
-    - ~/.claude/.credentials.json
-    - ~/.codex/auth.json
-    - ~/.coderabbit/auth.json
+    - ~/.docker/config.json
+    - ~/.gnupg
+    - ~/.local/share/keyrings
     - ~/.omp/agent/.env
-    - ~/.omp/agent/secret-placeholder.key
     - ~/.omp/agent/agent.db
     - ~/.omp/agent/agent.db-wal
-    # Browser profiles (cookies, saved logins)
+    - ~/.omp/agent/secret-placeholder.key
+    - ~/.password-store
+    - ~/.pki
+    - ~/.posthog/credentials.json
+    - ~/.sentryclirc
+    - ~/.ssh
     - ~/.var/app/com.google.Chrome
-    - ~/.config/mozilla
-hideThinkingBlock: false
-browser:
-  headless: false
-disabledExtensions:
-  - rule:go-add-cleanup
-  - rule:go-bench-loop
-  - rule:go-exp-promoted
-  - rule:go-ioutil
-  - rule:go-join-hostport
-  - rule:go-new-expr
-  - rule:go-rand-v2
-  - rule:go-range-int
-  - skill:using-git-worktrees
-  - skill:writing-skills
-isolation:
-  backend: auto
-disabledProviders:
-  - claude
-  - codex
-  - claude-md
-codexResets:
-  autoRedeem5h: "no"
-  autoRedeemWeekly: "no"
-claudeResets:
-  autoRedeem5h: "no"
-  autoRedeemWeekly: "no"
-  autoRedeemFable: "no"
-display:
-  shimmer: classic
-dev:
-  autoqaConsent: granted
+toolInterceptor:
+  enabled: true
+  rules:
+    - tools:
+        - bash
+      pattern: (?:^|[;&|("\s])sd\s+\S|\bpython3?\b[\s\S]*?(?:\.write_text\(|\.write_bytes\(|open\([^)]*,\s*\\?["'][wa])
+      question: Does this command create or modify a file inside a source repository (not a scratch file under /tmp or another temporary or report location)?
+      message: Edit repository files with the `edit` tool (`ast_edit` for the same structural change across many files), not `sd` or Python through bash. Scratch files under /tmp are fine.
+      suggestedTool: edit
+    - tools:
+        - eval
+      pattern: \btool\.(?:read|write|edit|apply_patch|grep|glob|bash)\s*\(
+      question: Is this code merely wrapping one or a few direct session tool calls (`tool.<name>(...)`) that could be invoked directly as tool calls, rather than orchestrating them inside a programmatic loop or reusable `@tool` definition?
+      message: Do not call dedicated session tools (read, write, edit, grep, glob, bash) through `eval`'s tool bridge when a direct tool call suffices; invoke the tool directly.
+    - tools:
+        - eval
+      suggestedTool: bash
+      pattern: (?:^|[^\w.])sh\s*(?:\(|`)|\bsubprocess\.|\bos\.(?:system|popen)\s*\(|\bBun\.(?:spawn(?:Sync)?|\$)|\bchild_process\b|\bexec(?:File)?(?:Sync)?\s*\(
+      question: Is this code merely running one or a few shell commands that could be executed directly with the bash tool (rather than programmatically parsing or aggregating command output, looping over dynamic inputs, or driving a benchmark or test harness)?
+      message: Do not use `eval` to run standalone shell commands; use the `bash` tool directly.
+    - tools:
+        - eval
+      suggestedTool: read
+      pattern: ^(?=[\s\S]*(?:\bjson\s*\.\s*loads?\s*\(|\bJSON\s*\.\s*parse\s*\(|\bBun\.JSONL\b))(?=[\s\S]*(?:(?:^|[^\w.])(?:read|output|(?:io\.)?open)\s*\(|\.\s*read_(?:text|bytes)\s*\(|\bBun\.file\s*\(|\breadFile(?:Sync)?\s*\())
+      question: Is this code only reading a single JSON or JSONL file or local:// artifact to extract, filter, or inspect fields—without joining multiple sources, computing statistical aggregations, or mutating persistent kernel state—such that a single read tool call with a ?q=<jq filter> selector handles it directly?
+      message: "Do not use `eval` to parse or filter a single JSON file or local:// artifact; use the `read` tool with a jq query selector (e.g. path: 'file.json?q=<filter>' or 'local://<N>.log?q=<filter>')."
+    - tools:
+        - eval
+      suggestedTool: read
+      pattern: (?:^|[^\w.])read\s*\(|(?:^|[^\w.])(?:io\.)?open\s*\(|\.\s*read_(?:text|bytes)\s*\(|\bBun\.file\s*\(|\breadFile(?:Sync)?\s*\(
+      question: Is this code merely reading, slicing, or printing a file's contents without performing non-trivial computation, statistical aggregation, cross-file analysis, or testing that the read tool cannot do?
+      message: Do not use `eval` to read or slice a file; use the `read` tool (with line selectors or query selectors) instead.
+    - tools:
+        - eval
+      suggestedTool: glob
+      pattern: \bglob\.i?glob\s*\(|\bos\.(?:walk|listdir|scandir)\s*\(|\.\s*(?:r?glob|iterdir)\s*\(|\bnew\s+Bun\.Glob\s*\(|\breaddir(?:Sync)?\s*\(
+      question: Is this code merely listing or walking directories to find file paths that the glob tool could find (rather than reading and analyzing or aggregating the contents of many files in bulk)?
+      message: Use the `glob` tool instead of listing or walking directories in `eval`.
+    - tools:
+        - eval
+      suggestedTool: write
+      pattern: (?:^|[^\w.])write\s*\(|\.\s*write_(?:text|bytes)\s*\(|(?:^|[^\w.])(?:io\.)?open\s*\([^()\n]*,\s*(?:mode\s*=\s*)?(?:["'][waxWAX][^"']*["']|["'][^"']*\+[^"']*["'])|\bBun\.write\s*\(|\b(?:writeFile|appendFile)(?:Sync)?\s*\(
+      question: Is this code writing or modifying text files in the project or workspace that should be written with the write or edit tool (rather than writing to an internal URL such as out://, local://, or agent://, generating binary/plot/image data, or creating an isolated temporary test fixture)?
+      message: Use the `write` or `edit` tool instead of writing or modifying workspace text files in `eval`.
 ttsr:
-  repeatMode: after-gap
   repeatGap: 150
-emojiAutocomplete: false
-update:
-  auto: true
-marketplace:
-  autoUpdate: auto
+  repeatMode: after-gap
 tui:
   textSizing: true
+update:
+  auto: true
+
+# hideThinkingBlock: true

@@ -16,7 +16,11 @@ for line in (run_dir / "events.jsonl").read_text().splitlines():
         continue
     message = event.get("message") or {}
     content = message.get("content")
-    if event.get("type") != "message_end" or message.get("role") != "assistant" or not isinstance(content, list):
+    if (
+        event.get("type") != "message_end"
+        or message.get("role") != "assistant"
+        or not isinstance(content, list)
+    ):
         continue
     if any(c.get("type") == "toolCall" for c in content):
         continue

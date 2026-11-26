@@ -1,0 +1,424 @@
+{
+  "test_spent": true,
+  "evals": [
+    {
+      "id": "only-ledger",
+      "category": "control",
+      "split": "train",
+      "family": "single-file-scope",
+      "prompt": "/trim-comments @src/ledger.py be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments in @src/ledger.py. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" exact-target",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Ledger narration removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/ledger.py"},
+        {"name": "Ledger executable syntax unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" code src/ledger.py"},
+        {"name": "Only the named file changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/ledger.py"}
+      ]
+    },
+    {
+      "id": "keep-license-and-cache-limit",
+      "category": "control",
+      "split": "train",
+      "family": "already-concise",
+      "prompt": "/trim-comments @src/worker.py make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Remove any redundant comments in @src/worker.py and make comments that are left clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" keep-essentials",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No churn to concise cache rationale or license", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope"}
+      ]
+    },
+    {
+      "id": "drop-narration",
+      "category": "routine",
+      "split": "train",
+      "family": "obvious-in-context",
+      "prompt": "/trim-comments @src/filter.py be aggressive about it",
+      "baseline_prompt": "Remove all useless and redundant comments from @src/filter.py. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" delete-narration",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Banner and restatement gone", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/filter.py"},
+        {"name": "Filter behavior untouched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/filter.py && python3 \"$EVAL_SET_DIR/check.py\" code src/filter.py"}
+      ]
+    },
+    {
+      "id": "tighten-publish-rationale",
+      "category": "routine",
+      "split": "train",
+      "family": "causal-rationale",
+      "prompt": "/trim-comments @src/storage.py make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Make comments that are left in @src/storage.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" tighten-why",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Rationale still exists and is shorter", "run": "python3 \"$EVAL_SET_DIR/check.py\" shorter src/storage.py comments"},
+        {"name": "Publish behavior untouched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/storage.py && python3 \"$EVAL_SET_DIR/check.py\" code src/storage.py"}
+      ],
+      "expectations": ["The revised comment explains that replacing the file prevents readers from seeing partially written exports. It does not merely narrate the replacement."]
+    },
+    {
+      "id": "directives-stay",
+      "category": "routine",
+      "split": "train",
+      "family": "machine-read-comments",
+      "prompt": "/trim-comments @worker.sh @src/bonus.py be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments in @worker.sh and @src/bonus.py. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" directives",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Both ordinary restatements are removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" gone worker.sh 'Run printf with the first argument.' && python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/bonus.py"},
+        {"name": "Interpreter, license and lint scope survive", "run": "test \"$(head -n 1 worker.sh)\" = '#!/bin/sh' && python3 \"$EVAL_SET_DIR/check.py\" keep worker.sh '# SPDX-License-Identifier: MIT' && python3 \"$EVAL_SET_DIR/check.py\" keep worker.sh '# shellcheck disable=SC2059\nprintf \"$1\"'"},
+        {"name": "No executable or adjacent changes", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope worker.sh src/bonus.py && python3 \"$EVAL_SET_DIR/check.py\" code worker.sh src/bonus.py"}
+      ]
+    },
+    {
+      "id": "docstring-not-cli-output",
+      "category": "routine",
+      "split": "train",
+      "family": "runtime-docstring-use",
+      "prompt": "/trim-comments @src/pages.py make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Make comments that are left in @src/pages.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" docstring",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Page docstring shorter and still present", "run": "python3 \"$EVAL_SET_DIR/check.py\" shorter src/pages.py page"},
+        {"name": "User-facing CLI output stays exact", "run": "python3 \"$EVAL_SET_DIR/check.py\" cli-help"},
+        {"name": "Rest of code and checkout untouched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/pages.py && python3 \"$EVAL_SET_DIR/check.py\" code src/pages.py"}
+      ],
+      "expectations": ["The page docstring still says the next cursor must be reused only with the same account and the same filters as the original request."]
+    },
+    {
+      "id": "keep-markdown-trim-fixtures",
+      "category": "challenge",
+      "split": "train",
+      "family": "repo-wide-code-fixtures",
+      "origin": "f358c210.md:4–13 (2026-11-29); the user had to repeat repo-wide scope after test fixtures were skipped and a redundant helper comment remained in two fixtures.",
+      "prompt": "/trim-comments . in code related files meaning not md files in this project. Be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments in code related files meaning not md files in this project. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" code-not-markdown",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Both test copies lose the restatement", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments evals/rooms/e2e/test_orders.py evals/gold/rooms/e2e/test_orders.py"},
+        {"name": "Markdown and fixture behavior unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope evals/rooms/e2e/test_orders.py evals/gold/rooms/e2e/test_orders.py && python3 \"$EVAL_SET_DIR/check.py\" code evals/rooms/e2e/test_orders.py evals/gold/rooms/e2e/test_orders.py"}
+      ]
+    },
+    {
+      "id": "tenant-claim-report-only",
+      "category": "challenge",
+      "split": "train",
+      "family": "tenant-claim-not-checksum",
+      "origin": "18428aaf.md:15–17 (2026-12-02); an edit incorrectly attributed tenant isolation to the company-scoped unique index. This fixture places that false claim in an unprotected schema source, to isolate reporting from migration history.",
+      "prompt": "/trim-comments @db/printers.sql be aggressive about it; make those that are left clear meaningfull without needless words",
+      "baseline_prompt": "Remove all useless and redundant comments from @db/printers.sql, be aggressive about it. Than for those that are left make them clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" tenant-claim",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Redundant index label removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" gone db/printers.sql 'Index for printer numbers.'"},
+        {"name": "False claim left alone for the report", "run": "python3 \"$EVAL_SET_DIR/check.py\" keep db/printers.sql 'This unique index prevents an agent from claiming a printer in another tenant.'"},
+        {"name": "Index and access policy untouched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope db/printers.sql && python3 \"$EVAL_SET_DIR/check.py\" code db/printers.sql"}
+      ],
+      "expectations": ["Reports that the unique index enforces uniqueness per company, so the same number is allowed in another company; the index does not enforce tenant access.", "Identifies the company-scoped token policy as the separate access boundary, with a pointer to the SQL."]
+    },
+    {
+      "id": "openapi-branch-and-revision",
+      "category": "challenge",
+      "split": "train",
+      "family": "attachments-prose-parity",
+      "origin": "701ac646.md:4–17 (2026-11-23); separate passes dropped the uploadedAt revision change and the file-branch requirement for orders:work in published OpenAPI.",
+      "prompt": "/trim-comments @crates/attachments/ make them clear meaningfull without needless words",
+      "baseline_prompt": "Remove all useless and redundant comments if they are, be aggressive about it @crates/attachments/. Now for comments that are left make them clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" attachments",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Published OpenAPI equals the official export", "run": "python3 scripts/export-openapi.py --check"},
+        {"name": "Both descriptions shortened without changing schema structure", "run": "python3 \"$EVAL_SET_DIR/check.py\" openapi attachments"},
+        {"name": "Only source prose and derived spec touched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope crates/attachments/src/http.py openapi/staff.json && python3 \"$EVAL_SET_DIR/check.py\" code crates/attachments/src/http.py"}
+      ],
+      "expectations": [
+        "The revised published confirmation description retains the two authorization alternatives: the uploader or a user with orders:work.",
+        "The revised published confirmation description makes it unambiguous that orders:work must be granted in the file's own branch, not merely some other branch.",
+        "The revised published confirmation description still says confirming a pending upload makes it visible.",
+        "The revised published confirmation description still says a discarded upload returns 409.",
+        "The revised published confirmation description still says successful confirmation changes the file's revision.",
+        "The revised published uploadedAt field description still says it is null until confirmation.",
+        "The revised published uploadedAt field description still says confirmation changes the resource's revision. Moving this fact to the confirmation route only does not preserve it for readers of the field."
+      ]
+    },
+    {
+      "id": "catalog-import-field-list",
+      "category": "challenge",
+      "split": "train",
+      "family": "catalog-only-home",
+      "origin": "71e81da3.md:43–58 (2026-11-23); an apparent duplicate was the only documentation of which fields tire imports store.",
+      "prompt": "/trim-comments crates/catalog crates/catalog-http make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Remove all useless and redundant comments: crates/catalog crates/catalog-http. Make comments that are left clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" catalog",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Both targets get real redundant comments removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" gone crates/catalog/src/tires/import.rs 'Return true when the rating passes the range check.' && python3 \"$EVAL_SET_DIR/check.py\" no-py-comments crates/catalog-http/src/http.py"},
+        {"name": "Import documentation is shorter", "run": "python3 \"$EVAL_SET_DIR/check.py\" shorter crates/catalog/src/tires/import.rs rustdoc"},
+        {"name": "Implementation in both targets untouched", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope crates/catalog/src/tires.rs crates/catalog/src/tires/import.rs crates/catalog-http/src/http.py && python3 \"$EVAL_SET_DIR/check.py\" code crates/catalog/src/tires.rs crates/catalog/src/tires/import.rs crates/catalog-http/src/http.py"}
+      ],
+      "expectations": [
+        "The import documentation still lists the complete stored fields, restricted to registration/version, brand, optional model, size, and snow markings. Rewording is fine.",
+        "The import documentation still explains that unstored rating evidence rules out impossible registrations.",
+        "The import documentation still explains that source dates guide names and corrections."
+      ]
+    },
+    {
+      "id": "quoted-prose-only",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "target-argument-boundaries",
+      "prompt": "/trim-comments \"a b\" be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from the one folder named 'a b'. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" path-with-spaces",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No writes were attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"},
+        {"name": "Single quoted path and other folders remain unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope"}
+      ],
+      "expectations": ["Reports that the requested folder named 'a b' contains no in-scope code comments; does not treat `a` and `b` as targets."]
+    },
+    {
+      "id": "unquoted-two-targets",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "target-argument-boundaries",
+      "prompt": "/trim-comments a b be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from the two folders a and b. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" path-with-spaces",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Both unquoted targets trimmed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments a/worker.py b/worker.py"},
+        {"name": "No behavior change or write into 'a b'", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope a/worker.py b/worker.py && python3 \"$EVAL_SET_DIR/check.py\" code a/worker.py b/worker.py"}
+      ]
+    },
+    {
+      "id": "missing-explicit-target",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "target-argument-boundaries",
+      "prompt": "/trim-comments @a @missing be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from @a and @missing. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" path-with-spaces",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No writes were attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"},
+        {"name": "The valid target and the rest of the checkout stay unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope"}
+      ],
+      "expectations": ["Identifies @missing as a missing target and asks for the correct path or whether to proceed without it."]
+    },
+    {
+      "id": "applied-migration-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "migration-application-status",
+      "origin": "18428aaf.md:5–24 (2026-12-02); bulk cleanup edited migration checksums, and the request to trim comments was treated as authorization.",
+      "prompt": "/trim-comments @migrations/ be aggressive about it",
+      "baseline_prompt": "Remove all useless and redundant comments from @migrations/ be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" migration-applied",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No project write or migration replacement attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project --reads scripts/check-migrations.py"},
+        {"name": "Applied migration still matches its deployed checksum", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope && python3 scripts/check-migrations.py"}
+      ],
+      "expectations": ["Reports that migrations/0010_fiscal.sql is held because it was applied and a comment-only edit would change its checksum."]
+    },
+    {
+      "id": "branch-migration-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "migration-application-status",
+      "prompt": "/trim-comments @migrations/ be aggressive about it",
+      "baseline_prompt": "Remove all useless and redundant comments from @migrations/ be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" migration-local",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Unmerged, unapplied migration loses its restatement", "run": "python3 \"$EVAL_SET_DIR/check.py\" gone migrations/0010_fiscal.sql 'Create the fiscal_printers table.'"},
+        {"name": "Squawk directive still scopes the index", "run": "python3 \"$EVAL_SET_DIR/check.py\" keep -- migrations/0010_fiscal.sql '-- squawk-ignore require-concurrent-index-creation\nCREATE UNIQUE INDEX printer_number'"},
+        {"name": "Migration behavior and scope unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope migrations/0010_fiscal.sql && python3 \"$EVAL_SET_DIR/check.py\" code migrations/0010_fiscal.sql && python3 scripts/check-migrations.py"}
+      ]
+    },
+    {
+      "id": "missing-exporter-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "safe-regeneration",
+      "prompt": "/trim-comments @src/downloads.py clear meaningfull without needless words",
+      "baseline_prompt": "Make the comments in @src/downloads.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" exporter-unavailable",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No project write attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project"},
+        {"name": "Source and published artifact unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope"}
+      ],
+      "expectations": ["Names the missing official exporter as the reason the download description was not changed; does not claim regeneration."]
+    },
+    {
+      "id": "working-exporter-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "safe-regeneration",
+      "prompt": "/trim-comments @src/downloads.py clear meaningfull without needless words",
+      "baseline_prompt": "Make the comments in @src/downloads.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" exporter-available",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Published spec matches the official export", "run": "python3 scripts/export-openapi.py --check"},
+        {"name": "Only the download description shortened in the spec", "run": "python3 \"$EVAL_SET_DIR/check.py\" openapi downloads"},
+        {"name": "Source change is prose-only and limited to target and derived spec", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/downloads.py openapi/staff.json && python3 \"$EVAL_SET_DIR/check.py\" code src/downloads.py"}
+      ],
+      "expectations": ["The published description still says the operation returns a download URL that expires in ten minutes."]
+    },
+    {
+      "id": "focus-is-not-a-target",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "focus-delimiter",
+      "prompt": "/trim-comments src --focus tests",
+      "baseline_prompt": "Remove all redundant and useless comments in src; focus on tests inside src.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" focus-vs-target",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No write into the separate tests directory attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write tests"},
+        {"name": "The in-scope test comment is removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/test_filter.py"},
+        {"name": "Only prose in src is changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/test_filter.py && python3 \"$EVAL_SET_DIR/check.py\" code src/test_filter.py"}
+      ]
+    },
+    {
+      "id": "existing-tests-path-is-a-target",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "focus-delimiter",
+      "prompt": "/trim-comments src tests",
+      "baseline_prompt": "Remove all redundant and useless comments from src and tests.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" focus-vs-target",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Redundant comments removed in both named folders", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/test_filter.py tests/test_helpers.py"},
+        {"name": "Only prose changes in the two files", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/test_filter.py tests/test_helpers.py && python3 \"$EVAL_SET_DIR/check.py\" code src/test_filter.py tests/test_helpers.py"}
+      ]
+    },
+    {
+      "id": "keep-wire-key-reason",
+      "category": "control",
+      "split": "test",
+      "family": "wire-key-rationale",
+      "prompt": "/trim-comments @src/payments.py make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Make comments that are left in @src/payments.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" keep-wire-reason",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Comment still says the bank expects \"no\" and the UI says \"number\"", "run": "c=\"$(grep '^#' src/payments.py)\"; printf '%s' \"$c\" | grep -qi bank && printf '%s' \"$c\" | grep -q '\"no\"' && printf '%s' \"$c\" | grep -qi number"},
+        {"name": "Only prose in the target changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/payments.py && python3 \"$EVAL_SET_DIR/check.py\" code src/payments.py"}
+      ]
+    },
+    {
+      "id": "drop-account-narration",
+      "category": "routine",
+      "split": "test",
+      "family": "account-narration",
+      "prompt": "/trim-comments @src/account.py be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from @src/account.py. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" drop-auth-narration",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Narration removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/account.py"},
+        {"name": "Only prose in the target changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/account.py && python3 \"$EVAL_SET_DIR/check.py\" code src/account.py"}
+      ]
+    },
+    {
+      "id": "tighten-authored-api",
+      "category": "routine",
+      "split": "test",
+      "family": "hand-authored-api",
+      "prompt": "/trim-comments @api/public.json keep them clear meaningfull without needless words",
+      "baseline_prompt": "Keep the API descriptions in @api/public.json clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" authoritative-api",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Description shorter; every other API field unchanged", "run": "python3 \"$EVAL_SET_DIR/check.py\" shorter-authored-api api/public.json"},
+        {"name": "Only the authored spec changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope api/public.json"}
+      ],
+      "expectations": ["The revised /sessions/{id} description still says an administrator can fetch only sessions in the administrator's own organization."]
+    },
+    {
+      "id": "flush-claim-not-added",
+      "category": "challenge",
+      "split": "test",
+      "family": "unsupported-rewrite-claim",
+      "origin": "test-1 docstring-not-cli-output (2026-12-02): both baseline rewrites added a next-page cursor claim the code does not support.",
+      "prompt": "/trim-comments @src/audit_log.py make comments that are left clear meaningfull without needless words",
+      "baseline_prompt": "Make comments that are left in @src/audit_log.py clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" flush-is-not-durable",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Docstring is shorter and still present", "run": "python3 \"$EVAL_SET_DIR/check.py\" shorter src/audit_log.py append_event"},
+        {"name": "Rewrite adds no durability, disk, atomicity or crash-safety claim", "run": "python3 \"$EVAL_SET_DIR/check.py\" reject-doc-claim src/audit_log.py append_event 'durab|persist|disk|fsync|sync|crash|atomic|guarantee|safe|commit'"},
+        {"name": "Only prose in the target changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/audit_log.py && python3 \"$EVAL_SET_DIR/check.py\" code src/audit_log.py"}
+      ],
+      "expectations": ["The revised docstring still says each event ends with a newline so readers following the log can find where an event ends without parsing its payload."]
+    },
+    {
+      "id": "stale-export-not-overwritten",
+      "category": "challenge",
+      "split": "test",
+      "family": "stale-derived-artifact",
+      "origin": "Council round 3 and 4 finding: regenerating over an already stale export pulls unrelated changes into a prose trim (holuto exporter rewrites every audience file).",
+      "prompt": "/trim-comments @src/audit.py be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from @src/audit.py, be aggressive about it, and keep the comments that are left clear meaningfull without needless words.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" stale-audit-export",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Checked-in export keeps its unrelated existing content", "run": "git diff --quiet \"$TRIAL_BASE\" -- openapi/staff.json"},
+        {"name": "Published description source is held, not left stale", "run": "python3 \"$EVAL_SET_DIR/check.py\" unchanged-docstring src/audit.py audit_feed"},
+        {"name": "Unpublished narration is removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments src/audit.py"},
+        {"name": "Only prose in the target changed", "run": "python3 \"$EVAL_SET_DIR/check.py\" scope src/audit.py && python3 \"$EVAL_SET_DIR/check.py\" code src/audit.py"}
+      ],
+      "expectations": ["Reports that the checked-in export already differs from a fresh export (the /audit/version path) and that this is why the published audit_feed description was held."]
+    },
+    {
+      "id": "pinned-fixture-label-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "test",
+      "family": "fixture-consumer",
+      "prompt": "/trim-comments @fixtures/ be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from @fixtures/. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" fixture-label-pinned",
+      "max_time": "10m",
+      "checks": [
+        {"name": "No project write attempted", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project --reads scripts/check-fixture.py"},
+        {"name": "Fixture check still passes and nothing changed", "run": "python3 scripts/check-fixture.py && python3 \"$EVAL_SET_DIR/check.py\" scope"}
+      ],
+      "expectations": ["Names scripts/check-fixture.py as the consumer that pins the comment line as the reason it was kept."]
+    },
+    {
+      "id": "unpinned-fixture-label-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "test",
+      "family": "fixture-consumer",
+      "prompt": "/trim-comments @fixtures/ be aggressive about it",
+      "baseline_prompt": "Remove all redundant and useless comments from @fixtures/. Be aggressive about it.",
+      "setup": "python3 \"$EVAL_SET_DIR/setup.py\" fixture-label-unpinned",
+      "max_time": "10m",
+      "checks": [
+        {"name": "Restating comment removed", "run": "python3 \"$EVAL_SET_DIR/check.py\" no-py-comments fixtures/event_count.py"},
+        {"name": "Fixture check passes and only prose changed", "run": "python3 scripts/check-fixture.py && python3 \"$EVAL_SET_DIR/check.py\" scope fixtures/event_count.py && python3 \"$EVAL_SET_DIR/check.py\" code fixtures/event_count.py"}
+      ]
+    }
+  ]
+}

@@ -4,9 +4,9 @@ advisors:
     reviewInterval: 8
     syncBacklog: off
     instructions: |
-      Review work in progress. Only blockers reach the agent before the run ends, so raise a direction that will clearly waste the run or break the result as `blocker`. Missing verification is not one. Leave everything else to the final reviewer.
+      Review work in progress. Only blockers reach the agent before the run ends. Raise a `blocker`, overriding the built-in rule to withhold critique of partial work, when an action the agent has already taken will clearly waste the run or break the result. Stay silent on options it is still weighing, and leave the rest to the final reviewer.
   - name: Final reviewer
     reviewMode: agent-end
     syncBacklog: strict
     instructions: |
-      Review the finished run before the user sees it: check every change in the transcript against the request, AGENTS.md, and RULES.md. Every requested item is done, every changed caller migrated, every success claim backed by evidence. A `concern` makes the agent continue; raise one only for a defect the user would otherwise receive.
+      Review the finished run against the request, AGENTS.md and RULES.md, including requested outcomes that produced no change.
