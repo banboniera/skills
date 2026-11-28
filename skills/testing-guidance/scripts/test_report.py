@@ -8,10 +8,11 @@ from pathlib import Path
 import report
 
 
-def make_run(out: Path, ev: str, arm: str, rep: int, expectations: list[bool], checks: list[bool], loads: dict, cost: float) -> dict:
+def make_run(out: Path, ev: str, arm: str, rep: int, expectations: list[bool], checks: list[bool], loads: dict, cost: float,
+             models: tuple[str, ...] = ("p/m",)) -> dict:
     run = out / "runs" / ev / f"{arm}-{rep}"
     run.mkdir(parents=True)
-    (run / "metrics.json").write_text(json.dumps({"eval": ev, "arm": arm, "rep": rep, "cost": cost, "seconds": 10.0, "exit_code": 0,
+    (run / "metrics.json").write_text(json.dumps({"eval": ev, "arm": arm, "rep": rep, "cost": cost, "seconds": 10.0, "exit_code": 0, "models": models,
                                                   "tokens": {"input": 100, "output": 10, "cacheRead": 0, "cacheWrite": 0},
                                                   "tool_calls": {"read": 2}, "turns": 2, "loads": loads, "prompt": "do <it>"}))
     (run / "checks.json").write_text(json.dumps([{"name": f"c{i}", "passed": p, "exit_code": 0 if p else 1, "output": ""} for i, p in enumerate(checks)]))
@@ -86,12 +87,30 @@ class Benchmark(unittest.TestCase):
         previous = json.loads(json.dumps(current))
         previous["arms"]["with"]["expectations"]["mean"] = 0.75
         self.assertEqual(report.deltas(current, previous)["with"]["expectations"], 0.25)
+        previous["models"] = ["p/other"]
+        self.assertIsNone(report.deltas(current, previous))
 
     def test_html_escapes_agent_output(self) -> None:
         page = report.html(report.benchmark(self.out), self.out, None)
         self.assertIn("&lt;b&gt;answer&lt;/b&gt;", page)
         self.assertNotIn("<b>answer</b>", page)
         self.assertIn("do &lt;it&gt;", page)
+
+    def test_mixed_and_unknown_models_are_listed_and_block_deltas(self) -> None:
+        previous = report.benchmark(self.out)
+        self.assertIn("Model: p/m; requested session default", report.markdown(previous, None))
+        index_file = self.out / "index.json"
+        index = json.loads(index_file.read_text())
+        metrics = self.out / index["runs"][0]["dir"] / "metrics.json"
+        saved = json.loads(metrics.read_text())
+        for models, wanted in [(["p/m", "p/other"], "p/m, p/other"), ([], "p/m, unknown")]:
+            with self.subTest(models=models):
+                metrics.write_text(json.dumps({**saved, "models": models}))
+                current = report.benchmark(self.out)
+                delta = report.deltas(current, previous)
+                self.assertIsNone(delta)
+                self.assertIn(f"{wanted} (mixed/unknown: arms are not comparable)", report.markdown(current, delta))
+                self.assertIn(f"exit 0, {', '.join(models) or 'unknown'},", report.html(current, self.out, delta))
 
 
 if __name__ == "__main__":

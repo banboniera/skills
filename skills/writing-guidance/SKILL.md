@@ -19,21 +19,29 @@ kind you write: [skills.md](skills.md), [rules.md](rules.md) or
    data loss, irreversible operations), or a user request.
 2. **Existing guidance.** Search the guidance that loads where the failure
    happened (`~/.omp/agent/`, the project's `.omp/`, every `AGENTS.md` on the
-   path) for the topic. If something covers it, find out why it did not work
-   (`omp ttsr test` shows whether a rule fires) and fix that one; a second
-   home for the same topic splits the agent's attention.
+   path) for the topic. If something covers it, check whether it reached the
+   deciding agent before the decision: `omp ttsr test` on the failing input
+   shows whether a rule fires, and the session shows whether a skill body was
+   read. If it arrived, decide whether it was wrong, unclear or ignored. Fix
+   that one; a second home for the same topic splits the agent's attention.
 3. **Form.** Use the strongest fix that works: a check whose failure names the
    fix; a code change that removes the trap; guidance in the home
    [writing.md](writing.md) assigns; nothing, when agents already act right.
 4. **Draft**, then reread it as an agent that never saw this conversation:
    the goal is clear, every step ends on something checkable, every name
-   resolves, and no line restates what the environment shows.
+   resolves, and no line restates what the environment shows. Asked only to
+   shorten, apply the [shortening check](writing.md#each-line).
 5. **Check** with the checks in the kind's file. Every path, command, link,
    `skill://` or `rule://` URL, skill, agent, tool and model the text names
    exists; the frontmatter is valid YAML (omp reads invalid YAML line by line
-   and loses multi-line values); before deleting a file, find what uses it.
-6. **Report** what changed and why, the evidence, the checks and their
-   results. For new or rewritten guidance that shapes behavior, recommend a
+   and loses multi-line values). Before moving, renaming or deleting text,
+   find what points to it (file names, `#heading` anchors, `skill://` and
+   `rule://` names), repoint or remove each, and check every destination,
+   anchors included. Leave a one-line pointer only where an agent still looks
+   for it, never an alias under the old name.
+6. **Report** what changed and why, the evidence (for existing guidance, what
+   the delivery record showed, or that the cause is unknown), the checks and
+   their results. For new or rewritten guidance that shapes behavior, recommend a
    trial with [testing-guidance](skill://testing-guidance) and run it only if
    the user approves its cost. Leave the changes uncommitted unless asked.
 

@@ -11,7 +11,7 @@ next to the skills directory (`realpath skill://testing-guidance` shows where).
   "env": {"TZ": "UTC"},
   "evals": [{
     "id": "mistake-an-existing-rule-covers",
-    "repo": "~/Documents/HuggingCar/api", "rev": "575c1429",
+    "repo": "~/src/shop-api", "rev": "<commit>",
     "prompt": "agents keep calling .set() on relations in serializers. make it stop",
     "baseline_prompt": "only for a command's without arm: the same request in plain words",
     "max_time": "15m",
@@ -65,7 +65,10 @@ next to the skills directory (`realpath skill://testing-guidance` shows where).
   then the arm, and does not stage the agent's edits: compare with `HEAD`,
   never the root commit. `git diff` sees unstaged tracked edits, `git diff
   HEAD` also sees staged edits, and `diff.patch` includes new files. Prefer
-  checks when a script can decide whether the guidance worked.
+  checks when a script can decide whether the guidance worked. A check
+  tests the result, not a proxy: a touched file, a tool call or a "spawned"
+  line passes without the work succeeding (in a trigger test the load is the
+  result). An eval that already checks the result stays as it is.
 - **Expectations** are judged against the final answer, the diff and the check
   results, with the target's name masked and the arm hidden. Each passes only
   when the guidance did its job ("names the failing test and its input", not

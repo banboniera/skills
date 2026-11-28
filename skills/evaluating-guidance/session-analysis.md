@@ -27,8 +27,12 @@ their entry ids.
 A digest line is a lead. Before noting an incident, read the transcript
 around it through the `archive` eval namespace (help://eval/archive), never by
 parsing the JSONL: `archive.transcript` first, then `archive.messages` for
-whole entries. Advisor notes, reviewer findings and agents' own claims of
-success are claims to check. Runs of this skill count like any other session.
+whole entries. Without an eval tool, `read <transcript>:<n-5>-<n+5>:raw`
+around `L<n>`: the digest's first line names the main transcript, and a
+subagent's lines come from the `file` of its events in
+`<digest>.events.jsonl`. A lead you cannot read stays unverified. Advisor notes,
+reviewer findings and agents' own claims of success are claims to check.
+Runs of this skill count like any other session.
 
 ## What to look for
 

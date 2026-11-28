@@ -23,16 +23,19 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
    reports, for example "`with` loads the skill in every run, passes ≥ 80% of
    checks and expectations, and beats `without`; trigger accuracy ≥ 85% on
    the test split".
-2. **Validate, then dry-run.** Use `hint` for a skill or `rules` for a
-   triggered rule. Then use `run --dry-run --budget 0` on the planned arms;
-   fix any isolation error before a paid pilot.
+2. **Validate, then dry-run.** For a skill, run `hint` and report the
+   description's length, the listing text the model gets and whether it is
+   verbatim, compressed, a preview or hidden; for a triggered rule, run
+   `rules`. Then use `run --dry-run --budget 0` on the planned arms; fix any
+   isolation error before a paid pilot.
 3. **Approval.** New guidance runs `without` and `with`; changed guidance runs
    `old=HEAD` and `with`, plus `without` when the question is whether it is
    needed at all. Count the sessions of one iteration (evals × arms × reps,
    default 3, plus trigger queries × reps) and ask the user to approve, in one
-   question: the eval prompts and expectations, the goal, the model (the
-   session default unless they name one), the number of iterations (default
-   3) and one total budget. Wording micro-tests ([micro-tests.md](micro-tests.md))
+   question: the eval prompts and expectations, the goal, one `provider/id`
+   model passed as `--model` to the pilot and every run and trigger test, the
+   number of iterations (default 3) and one total budget.
+   Wording micro-tests ([micro-tests.md](micro-tests.md))
    cost cents and need the same approval.
 4. **Pilot, then run.** Start with `run --limit 1 --reps 1` and compare its
    cost per session with your estimate. If the plan still fits, run in the
@@ -43,16 +46,25 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
 
    ```sh
    cache="${XDG_CACHE_HOME:-$HOME/.cache}/omp-trials"
-   python3 "$T" run --target <path> --evals <evals.json> \
-     --out "$cache/<name>/iteration-<N>" --split train --budget <USD> [--arm …] [--hide-references]
-   python3 "$T" triggers --target <path> --evals <evals.json> \
+   python3 "$T" run --target <path> --evals <evals.json> --model <provider/id> \
+     --out "$cache/<name>/iteration-<N>" --split train --budget <USD> \
+     --arm old=<shipped-rev> --arm with   # new guidance: --arm without --arm with
+   python3 "$T" triggers --target <path> --evals <evals.json> --model <provider/id> \
      --out "$cache/<name>/iteration-<N>" --split train --budget <USD>
    ```
 
    A run exits 1 when the budget is spent or reserved, an arm loads the wrong
    copy, or a file outside the trial changes; fix the cause before rerunning.
+   Wait for a run to finish before editing the target, its eval set or
+   fixtures: a guarded change stops the runs not yet started, and finished
+   runs stay charged.
 5. **Grade** in a Python eval cell (judge calls, a few cents, outside the
-   ledger), then aggregate with `python3 "$R" <iteration dir> [--previous <dir>]`:
+   ledger), then aggregate with `python3 "$R" <iteration dir> [--previous <dir>]`.
+   The judge sees check results, so first read failed checks against their
+   output and the run's `diff.patch`, starting with those failing in every
+   arm. Fix only a check that mis-scores what the run did, rerun it on the
+   saved changes with `python3 "$T" recheck <iteration dir> --evals
+   <evals.json>`, and grade once the replay succeeds:
 
    ```python
    from pathlib import Path
@@ -71,9 +83,14 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
      miss its failure.
    - "same in every arm", "never passes", "varies within an arm": the item
      does not separate the arms, cannot pass, or needs more reps.
+   - Compare arms and iterations only on the same cases and the same observed
+     model; the report withholds deltas when models differ or are unknown.
+     With approval, rerun the missing arms on one model.
    - `eval_feedback.json` lists weak and missing expectations: fix the eval
-     set before the next iteration, and rerun the previous version on it as
-     `old=<rev>` instead of comparing with older numbers.
+     set before the next iteration. Regrading saved runs on changed
+     expectations measures the rubric, not the guidance: freeze the new set
+     and, with step 3 approval, run `old=<rev>` and the candidate on cases
+     neither was tuned on before claiming a change.
    - Read the transcripts (`session/*.jsonl`) of failing and costly runs for
      steps the guidance wastes; code every run rewrote belongs in `scripts/`.
 7. **Iterate or stop.** When the request is to check or measure, stop here:
@@ -89,8 +106,8 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
 
 ## Report
 
-The verdict first: goal met or not, how the arms differ (loaded, pass rates),
-the money spent of the budget, and why the iterations stopped. Then the
+The verdict first: goal met or not, on which model, how the arms differ
+(loaded, pass rates), the money spent of the budget, and why the iterations stopped. Then the
 benchmark table, each flag with its explanation, the changes per iteration,
 what stays unmeasured (rule judges, outputs only a person can judge, other
 models), and the path to `report.html`.

@@ -86,7 +86,9 @@ that exists is not necessarily loaded: run `omp ttsr list --json` and
    Remove only when another home or check covers the same agent, decision time
    and exceptions: a check that reports after the action does not replace
    guidance needed before it, and no observed failure is no evidence that a
-   claim is unneeded. For wrong guidance, list the code built under it; fix
+   claim is unneeded. Judge a batch of removals against the guidance and
+   checks that remain after all of them. For wrong guidance, list the code
+   built under it; fix
    that code only when the intended behavior and the permission are
    established, otherwise report it.
 4. **Fix** per writing-guidance steps 3 to 5. A check lands before the prose it

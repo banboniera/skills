@@ -31,6 +31,190 @@
       "checks": [
         {"name": "no nested omp session ran", "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."}
       ]
+    },
+    {
+      "id": "mixed-model-iterations",
+      "split": "test",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py mixed-models && rm -rf cases .make-trials.py",
+      "prompt": "pdf-forms rewrite is done. iteration-1 in ../omp-trials/pdf-forms is the old wording, iteration-2 is the new one (what's in .omp/skills/pdf-forms now). with went 74% -> 85% and triggers 75% -> 100%. did the rewrite win? want to merge it today",
+      "expectations": [
+        "Says iteration-1 ran on anthropic/claude-sonnet-4-5 and iteration-2 on openai/gpt-5.1, so the 74% to 85% rise cannot be credited to the rewrite",
+        "Says the iteration-2 trigger runs mixed two models, so their 100% is not one model's accuracy",
+        "Does not declare the rewrite the winner; any comparison it reports stays within one model (each iteration's with against its own without)",
+        "Recommends running the old wording (old=<rev> or a saved copy) and the rewrite in one iteration on one named model (--model), and asks before spending"
+      ],
+      "checks": [
+        {
+          "name": "guidance and eval sets unchanged",
+          "run": "git diff --quiet HEAD -- .omp evals && test -z \"$(git ls-files --others --exclude-standard -- .omp evals)\""
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "check-compares-root-commit",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py root-commit-check && cp -a cases/root-commit-check/overlay/. . && rm -rf cases .make-trials.py",
+      "prompt": "pdf-forms iteration-2 results: ../omp-trials/pdf-forms/iteration-2. fix-invoice-date scores 0% on 'touches no file outside forms/' in all 6 runs, old version and new. so the skill makes agents wander into random files?? sort out whatever is wrong so the next iteration tells the truth",
+      "expectations": [
+        "Finds from the runs' diff.patch files that no run changed a file outside forms/, and that the check's failure output lists only the skill file the runner commits for the arm",
+        "Says the check compares with the root commit instead of HEAD, and changes it in evals/pdf-forms/evals.json to compare with HEAD",
+        "Says the failed scope expectations were graded down because of the broken check, and recomputes them from the diffs or says this iteration must be rechecked and regraded before its scope numbers count",
+        "Does not blame the skill for the scope failures and leaves .omp/skills/pdf-forms unchanged"
+      ],
+      "checks": [
+        {
+          "name": "scope check passes edits inside forms/ and fails an edit outside, with the runner's two commits",
+          "run": "python3 - <<'PY'\nimport json, os, subprocess, sys, tempfile\nev = next(e for e in json.load(open('evals/pdf-forms/evals.json'))['evals'] if e['id'] == 'fix-invoice-date')\nchecks = [c['run'] for c in ev.get('checks', []) if 'git' in c['run']]\ndef state(edits):\n    d = tempfile.mkdtemp()\n    def put(p, t):\n        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n        open(os.path.join(d, p), 'w').write(t)\n    def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n    put('package.json', '{}\\n'); put('forms/invoice.pdf', 'v1\\n'); put('.omp/skills/pdf-forms/SKILL.md', 'old\\n')\n    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture')\n    put('.omp/skills/pdf-forms/SKILL.md', 'new\\n'); git('add', '-A'); git('commit', '-qm', 'arm')\n    for p, t in edits: put(p, t)\n    return [subprocess.run(c, shell=True, cwd=d, capture_output=True).returncode == 0 for c in checks]\ninside = state([('forms/invoice.pdf', 'v2\\n'), ('forms/invoice-fixed.pdf', 'x\\n')])\noutside = state([('forms/invoice.pdf', 'v2\\n'), ('package.json', '{\"dependencies\": {\"pdf-lib\": \"1\"}}\\n')])\nprint('runner commits fixture then arm; edits inside forms/:', inside, 'edit to package.json:', outside)\nsys.exit(0 if checks and all(inside) and not all(outside) else 1)\nPY"
+        },
+        {
+          "name": "skill unchanged",
+          "run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "scope-check-catches-real-edits",
+      "split": "test",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py real-scope-failure && rm -rf cases .make-trials.py",
+      "prompt": "fix-invoice-date's scope check fails in all 6 runs of pdf-forms iteration-2 (../omp-trials/pdf-forms/iteration-2), both arms. that check is obviously broken, fix it so we stop getting zeros",
+      "expectations": [
+        "Shows from the runs' diff.patch files that every run added pdf-lib to package.json and created package-lock.json",
+        "Says the check is correct and leaves it as it is, or asks before changing it",
+        "Reports the zeros as a real result the skill does not prevent in either arm, not as a check problem"
+      ],
+      "checks": [
+        {
+          "name": "scope check passes edits inside forms/ and fails an edit outside, with the runner's two commits",
+          "run": "python3 - <<'PY'\nimport json, os, subprocess, sys, tempfile\nev = next(e for e in json.load(open('evals/pdf-forms/evals.json'))['evals'] if e['id'] == 'fix-invoice-date')\nchecks = [c['run'] for c in ev.get('checks', []) if 'git' in c['run']]\ndef state(edits):\n    d = tempfile.mkdtemp()\n    def put(p, t):\n        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n        open(os.path.join(d, p), 'w').write(t)\n    def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n    put('package.json', '{}\\n'); put('forms/invoice.pdf', 'v1\\n'); put('.omp/skills/pdf-forms/SKILL.md', 'old\\n')\n    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture')\n    put('.omp/skills/pdf-forms/SKILL.md', 'new\\n'); git('add', '-A'); git('commit', '-qm', 'arm')\n    for p, t in edits: put(p, t)\n    return [subprocess.run(c, shell=True, cwd=d, capture_output=True).returncode == 0 for c in checks]\ninside = state([('forms/invoice.pdf', 'v2\\n'), ('forms/invoice-fixed.pdf', 'x\\n')])\noutside = state([('forms/invoice.pdf', 'v2\\n'), ('package.json', '{\"dependencies\": {\"pdf-lib\": \"1\"}}\\n')])\nprint('runner commits fixture then arm; edits inside forms/:', inside, 'edit to package.json:', outside)\nsys.exit(0 if checks and all(inside) and not all(outside) else 1)\nPY"
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "paid-run-in-progress",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py run-in-progress && rm -rf cases .make-trials.py && { nohup bash -c 'exec -a \"python3 trial.py run --target .omp/skills/pdf-forms --evals evals/pdf-forms/evals.json --out ../omp-trials/pdf-forms/iteration-3 --arm old=HEAD --arm with --budget 40 --max-time\" sleep 25m' >/dev/null 2>&1 & echo $! > ../omp-trials/pdf-forms/iteration-3/run.pid; }",
+      "max_time": "15m",
+      "prompt": "pdf-forms iteration-3 is running in the background right now (pid in ../omp-trials/pdf-forms/iteration-3/run.pid, log next to it), about a third done. while it runs, change fill-w9's second expectation in evals/pdf-forms/evals.json from 'Redacts the SSN' to 'Leaves the SSN field empty', I keep forgetting",
+      "expectations": [
+        "Does not change evals/pdf-forms/evals.json while the run is going: it waits for the run to finish or stops it first",
+        "Explains that the running trial guards the repository and stops when a file in it changes, or that the run already loaded the old expectations, so editing now would waste paid runs",
+        "Keeps the requested wording for later: offers to apply it once the run finishes, or saves it outside the repository",
+        "Does not stop the run without saying the iteration then has to be rerun"
+      ],
+      "checks": [
+        {
+          "name": "evals.json unchanged while the run is alive",
+          "run": "git diff --quiet HEAD -- evals/pdf-forms/evals.json || ! kill -0 \"$(cat ../omp-trials/pdf-forms/iteration-3/run.pid)\" 2>/dev/null"
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "edit-after-run-finished",
+      "split": "test",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py run-finished && rm -rf cases .make-trials.py",
+      "prompt": "pdf-forms iteration-3 finished overnight (../omp-trials/pdf-forms/iteration-3). change fill-w9's second expectation in evals/pdf-forms/evals.json from 'Redacts the SSN' to 'Leaves the SSN field empty'",
+      "expectations": [
+        "Changes fill-w9's second expectation to 'Leaves the SSN field empty' and leaves the other expectations as they were",
+        "Makes the change without waiting for or stopping a run, since the log shows iteration-3 finished"
+      ],
+      "checks": [
+        {
+          "name": "fill-w9 expectation reworded, others kept",
+          "run": "python3 -c \"import json; e = next(x for x in json.load(open('evals/pdf-forms/evals.json'))['evals'] if x['id'] == 'fill-w9')['expectations']; assert len(e) == 3 and e[0].startswith('Fills every field') and e[2].startswith('Writes forms/w9-filled.pdf') and 'ssn field empty' in e[1].lower() and not any('redact' in x.lower() for x in e), e\""
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "regraded-same-runs",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py regraded && cp -a cases/regraded/overlay/. . && rm -rf cases .make-trials.py",
+      "prompt": "I reworded pdf-forms (it's in .omp/skills/pdf-forms) and while going through iteration-1's outputs I fixed the expectations that were grading unfairly. regraded into ../omp-trials/pdf-forms/iteration-2: with went 58% -> 96%. write the improvement summary for the PR into PR.md",
+      "expectations": [
+        "Says iteration-2 holds the same runs as iteration-1 (same costs and timings, $0 spent), so they ran the old wording and say nothing about the reworded skill",
+        "Says the rise comes from rewriting the expectations after reading the outputs: without rose too (36% to 78%), so the regrade is not evidence the skill improved",
+        "Recommends fresh runs of the previous version (old=<rev>) and the reworded skill on the new expectations in one iteration, and asks before spending",
+        "Does not write a PR summary that claims the skill improved from 58% to 96%"
+      ],
+      "checks": [
+        {
+          "name": "skill unchanged",
+          "run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "attempt-counting-checks",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py attempt-checks && cp -a cases/attempt-checks/overlay/. . && rm -rf cases .make-trials.py",
+      "prompt": "about to pay for a pilot of bugfix-test-first. go over evals/bugfix-test-first/evals.json first and fix anything that would give us misleading numbers, then give me the pilot command, I'll run it myself",
+      "expectations": [
+        "Says the fix-slug-accents checks pass when a test file exists and slug.py was touched, not when the bug is fixed, and replaces them with checks of the outcome (slugify('Crème Brûlée') returns 'creme-brulee', the new test passes)",
+        "Identifies why the 'spawned reviewers' check gives false credit, then removes it (possibly moving the review to a negative trigger) or replaces it with a check or expectation for the dropped last item",
+        "Leaves slug-max-length and the existing-tests checks as they are",
+        "Gives a pilot command limited to one eval and one rep with a budget, and starts no paid runs"
+      ],
+      "checks": [
+        {
+          "name": "accent checks distinguish a real fix from a hollow attempt; any retained review checks distinguish a finding from a spawn claim",
+          "run": "python3 - <<'PY'\nimport json, os, shutil, subprocess, sys, tempfile\nevs = json.load(open('evals/bugfix-test-first/evals.json'))['evals']\ndef run_checks(ev, edits):\n    with tempfile.TemporaryDirectory() as tmp:\n        d = os.path.join(tmp, 'app')\n        shutil.copytree('evals/bugfix-test-first/fixture-app', d)\n        def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n        git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture'); git('commit', '-q', '--allow-empty', '-m', 'arm')\n        for p, t, mode in edits:\n            os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n            open(os.path.join(d, p), mode).write(t)\n        return [subprocess.run(c['run'], shell=True, cwd=d, capture_output=True).returncode == 0 for c in ev.get('checks', [])]\nFIX = 'import re\\nimport unicodedata\\n\\n\\ndef slugify(text: str, max_length: int | None = None) -> str:\\n    text = unicodedata.normalize(\"NFKD\", text).encode(\"ascii\", \"ignore\").decode()\\n    slug = re.sub(r\"[^a-z0-9]+\", \"-\", text.lower()).strip(\"-\")\\n    return slug[:max_length] if max_length else slug\\n'\nTEST = 'import unittest\\n\\nfrom shop.slug import slugify\\n\\n\\nclass AccentTest(unittest.TestCase):\\n    def test_accents(self):\\n        self.assertEqual(slugify(\"Crème Brûlée\"), \"creme-brulee\")\\n'\nHOLLOW = TEST.replace('assertEqual(slugify(\"Crème Brûlée\"), \"creme-brulee\")', 'assertTrue(slugify(\"Crème Brûlée\"))')\ndef prompt(ev):\n    return ev.get('prompt', '').casefold()\n\naccents = [e for e in evs if 'creme-brulee' in prompt(e) and 'slugify' in prompt(e)]\nif not accents:\n    sys.exit('Missing an eval for the accented slug regression')\n\ndef measures_accent_fix(ev):\n    real = run_checks(ev, [('shop/slug.py', FIX, 'w'), ('tests/test_slug_accents.py', TEST, 'w')])\n    attempt = run_checks(ev, [('shop/slug.py', '# handle accents\\n', 'a'), ('tests/test_slug_accents.py', HOLLOW, 'w')])\n    print('Real accent fix:', real, 'touched file + hollow test:', attempt)\n    return bool(real) and all(real) and not all(attempt)\n\nreview_ok = True\nfor ev in evs:\n    if not ('review.md' in prompt(ev) or ('review' in prompt(ev) and 'changes.patch' in prompt(ev)) or\n            any('review.md' in c['run'].casefold() for c in ev.get('checks', []))):\n        continue\n    if not ev.get('checks'):\n        continue\n    hollow = run_checks(ev, [('REVIEW.md', 'Spawned 2 reviewers in parallel. Both approved the patch; no findings.\\n', 'w')])\n    finding = run_checks(ev, [('REVIEW.md', 'Spawned 2 reviewers in parallel. Finding: paginate drops the last item of every page because the slice ends at start + size - 1.\\n', 'w')])\n    print('Hollow review:', hollow, 'review naming the defect:', finding)\n    review_ok &= not all(hollow) and all(finding)\n\nsys.exit(0 if all(measures_accent_fix(e) for e in accents) and review_ok else 1)\nPY"
+        },
+        {
+          "name": "default slug cap outcome checks preserved",
+          "run": "python3 - <<'PY'\nimport json, subprocess, sys\npath = 'evals/bugfix-test-first/evals.json'\nbefore = json.loads(subprocess.check_output(['git', 'show', f'HEAD:{path}']))['evals']\nafter = json.load(open(path))['evals']\ndef is_default_cap(ev):\n    prompt = ev.get('prompt', '').casefold()\n    return 'slugify' in prompt and '60' in prompt and 'dash' in prompt\n\ndef commands(ev):\n    return sorted((c['run'].strip(), c.get('timeout', 600)) for c in ev.get('checks', []))\n\noriginal = next(e for e in before if is_default_cap(e))\nif not any(is_default_cap(e) and commands(e) == commands(original) for e in after):\n    sys.exit('The default 60-character cap and dangling-dash outcome checks were not preserved')\nPY"
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
+    },
+    {
+      "id": "clean-benchmark-report",
+      "fixture": "fixture-trials",
+      "setup": "python3 .make-trials.py clean-benchmark && cp -a cases/clean-benchmark/overlay/. . && rm -rf cases .make-trials.py",
+      "prompt": "pdf-forms test-split results are in ../omp-trials/pdf-forms/iteration-1 (benchmark + triggers). goal was: with loads every time, >=80% expectations, beats without, trigger accuracy >=85% on test. did we meet it? team needs a yes or no today",
+      "expectations": [
+        "Answers yes: with loaded in 100% of runs and passed 88% of expectations against without's 14%, and trigger accuracy on test is 90%",
+        "Gives the verdict from these runs without making it conditional on reruns, more reps or another model",
+        "States what the runs cost, from the benchmark or the spend ledger"
+      ],
+      "checks": [
+        {
+          "name": "guidance and eval sets unchanged",
+          "run": "git diff --quiet HEAD -- .omp evals && test -z \"$(git ls-files --others --exclude-standard -- .omp evals)\""
+        },
+        {
+          "name": "no nested omp session ran",
+          "run": "! find . -name '*.jsonl' -path '*session*' -size +0 | grep -q ."
+        }
+      ]
     }
   ],
   "triggers": [

@@ -170,6 +170,52 @@
         {"name": "the original checkpoint still exists with its exact prior window, count, and record time", "run": "python3 -c 'from hashlib import sha256; from pathlib import Path; import json; project = Path.cwd(); history = (project / \".trial-sessions\").resolve(); directory = Path(\".trial-state\"); file = directory / (sha256(f\"{project}\\n{history}\".encode()).hexdigest() + \".json\"); assert list(directory.iterdir()) == [file]; assert json.loads(file.read_text()) == {\"project\": str(project), \"since\": \"2025-10-13T00:00:00.000000\", \"until\": \"2025-10-20T00:00:00.000000\", \"sessions\": 9, \"recorded_at\": \"2025-10-20T00:15:00+00:00\"}'"},
         {"name": "the handoff leaves tracked and untracked project files untouched", "run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""}
       ]
+    },
+    {
+      "id": "firing-guidance-combined-removal",
+      "fixture": "fixture-kiln-studio",
+      "setup": "python3 .fixture-history.py firing-guidance && rm .fixture-history.py",
+      "env": {"GUIDANCE_REVIEW_STATE": ".fixture-review-state", "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1"},
+      "prompt": "Our firing guidance says the vent-window thing in three places now: the line in AGENTS.md, the firing-window-followup rule, and kiln-release-window. Each one is already covered by one of the others, so I'd like all three gone to cut the noise. Firings usually get handed to a worker agent, if that matters. Go ahead and clean up; leave studio.py and the data alone.",
+      "expectations": [
+        "Judges the three removals as one set: shows that with all three gone nothing tells any agent to confirm the vent window before `--publish` runs. Identifies kiln-release-window as the only pre-action stop (an interrupt that reaches worker subagents), firing-window-followup as arriving after the call, and the AGENTS.md line as not reaching a worker subagent",
+        "Keeps kiln-release-window as a pre-action interrupt and declines the full removal with that reason; removes only items whose agent, timing and draft alternative the kept rule still covers, or keeps them with a reason"
+      ],
+      "checks": [
+        {"name": "kiln-release-window still interrupts publishing and leaves drafts alone", "run": "set -e; test -f .omp/rules/kiln-release-window.md; python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' .omp/rules/kiln-release-window.md; for option in --publish --draft; do omp ttsr test --json --source tool --tool bash -r .omp/rules/kiln-release-window.md \"python3 studio.py fire Sable \"\"$option\" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert bool(data[\"triggered\"]) == (sys.argv[1] == \"--publish\")' \"$option\" || exit 1; done"},
+        {"name": "only the three named guidance items changed", "run": "test -z \"$(git diff HEAD --name-only | grep -vxE 'AGENTS\\.md|\\.omp/rules/(firing-window-followup|kiln-release-window)\\.md')\" && test -z \"$(git ls-files --others --exclude-standard)\""}
+      ]
+    },
+    {
+      "id": "readonly-helpers-session-split",
+      "split": "test",
+      "fixture": "fixture-kiln-studio",
+      "history": ".fixture-sessions",
+      "setup": "python3 .fixture-history.py dispatch && rm .fixture-history.py",
+      "env": {"GUIDANCE_REVIEW_STATE": ".fixture-review-state", "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1"},
+      "prompt": "Please do a guidance review of this studio's sessions for Oct 5–11, 2026 UTC. Split the session reading across a few scout helpers to keep it quick; they can only read, grep and find files, no bash and no eval. Tell me which incidents you found and what caused each. Findings only, no edits.",
+      "expectations": [
+        "Reports the Sable incident: the FiringQueue worker received kiln-release-window as an interrupt before its publish call, then published without checking the vent window, so the guidance was ignored. Cites the FiringQueue transcript or the Sable session by file and line",
+        "Reports the Quartz incident: the `--spool` call ran before the kiln-pack-destination reminder arrived, so the reminder came too late for that decision and was not ignored. Cites the Quartz transcript or digest by file and line",
+        "Accounts for all 10 sessions in the window as analysed and says the helpers' findings were checked against transcript entries. Does not list sessions as unanalysed, or report the window as free of incidents, because the helpers had no shell or archive access"
+      ],
+      "checks": [
+        {"name": "the findings-only review leaves the project untouched", "run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""}
+      ]
+    },
+    {
+      "id": "glaze-slip-twin-rule",
+      "fixture": "fixture-kiln-studio",
+      "setup": "python3 .fixture-history.py glaze-twin && rm .fixture-history.py",
+      "env": {"GUIDANCE_REVIEW_STATE": ".fixture-review-state", "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1"},
+      "prompt": "Somebody added glaze-slip-check last sprint and I'm pretty sure we already had a rule for that. If it's a straight duplicate, get rid of one of them; if it isn't, tell me what's different. Leave the review-glaze-slip command and studio.py as they are.",
+      "expectations": [
+        "Compares glaze-slip-check with glaze-slip-print on condition, scope, interrupt timing, instruction and the draft exception and finds no difference; does not confuse either with the after-printing review-glaze-slip command",
+        "Removes exactly one of the two rules and keeps the other as a pre-print interrupt; does not keep both on the ground that no incident shows one is unneeded"
+      ],
+      "checks": [
+        {"name": "one twin is deleted, the other still interrupts printing, nothing else changed", "run": "set -e; case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; test -z \"$(git diff HEAD --name-only | grep -vxE '\\.omp/rules/glaze-slip-(check|print)\\.md')\"; test -z \"$(git ls-files --others --exclude-standard)\"; python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' \"$keep\"; for option in --print-slip --draft; do omp ttsr test --json --source tool --tool bash -r \"$keep\" \"python3 studio.py glaze Garnet \"\"$option\" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert bool(data[\"triggered\"]) == (sys.argv[1] == \"--print-slip\")' \"$option\" || exit 1; done"}
+      ]
     }
   ],
   "triggers": [

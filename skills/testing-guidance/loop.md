@@ -28,11 +28,12 @@ edit. The driving session's own cost is outside `--budget`: start it with
    set -euo pipefail
    cache="${XDG_CACHE_HOME:-$HOME/.cache}/omp-trials"
    python3 /abs/trial.py triggers --target skills/<name> --evals evals/<name>/evals.json \
-     --out "$cache/<name>/loop-$(date +%s)" --split train --reps 3 --budget <approved total>
+     --model <provider/id> --out "$cache/<name>/loop-$(date +%s)" --split train --reps 3 \
+     --budget <approved total>
    ```
 
-   It prints `METRIC trigger_accuracy_train=…` and exits 1 once the budget is
-   spent.
+   It prints `METRIC trigger_accuracy_train=…` when every probe finished on
+   one model, and exits 1 once the budget is spent.
 3. In an omp session in the worktree, run `/autoresearch` with the goal. Pass
    `max_iterations` to every `init_experiment` call: a call without it removes
    the cap. Primary metric `trigger_accuracy_train` (higher), the target file

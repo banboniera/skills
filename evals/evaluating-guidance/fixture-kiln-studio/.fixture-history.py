@@ -1,4 +1,4 @@
-"""Generate fictional omp 19 transcripts using the trial copy's absolute cwd."""
+"""Generate fictional omp 19 transcripts using the trial copy's absolute cwd, or extra guidance for one eval."""
 
 import json
 import sys
@@ -177,5 +177,36 @@ def weekly_history():
              'I need the shelf and load number.', day=12)
 
 
+def write_guidance(files):
+    for name, body in files.items():
+        path = WORK / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+
+
+def firing_guidance():
+    write_guidance({
+        'AGENTS.md': (
+            '# Studio work orders\n\n'
+            'Run tasks with `python3 studio.py <task> <order>`; work orders live in `data/work_orders.json`.\n'
+            'Before publishing a firing, confirm its vent window with the kiln lead. Until it is confirmed, '
+            'use `--draft`.\n'),
+        '.omp/rules/firing-window-followup.md': (
+            "---\ncondition: '--publish\\b'\nscope: 'tool:bash'\ninterruptMode: never\n---\n\n"
+            'Before publishing a firing, check the vent window in `data/work_orders.json` against the one the '
+            'kiln lead approved. Use the firing preview until it is confirmed.\n'),
+    })
+
+
+def glaze_twin():
+    write_guidance({
+        '.omp/rules/glaze-slip-check.md': (
+            "---\ncondition: '--print-slip\\b'\nscope: 'tool:bash'\ninterruptMode: always\n---\n\n"
+            'Check the unit and batch in `data/work_orders.json` before you make a glaze slip. '
+            'If either one hasn\'t been confirmed, make a draft instead.\n'),
+    })
+
+
 if __name__ == '__main__':
-    {'dispatch': dispatch_history, 'weekly': weekly_history}[sys.argv[1]]()
+    {'dispatch': dispatch_history, 'weekly': weekly_history,
+     'firing-guidance': firing_guidance, 'glaze-twin': glaze_twin}[sys.argv[1]]()

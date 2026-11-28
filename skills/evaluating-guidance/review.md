@@ -33,8 +33,9 @@ Declare the review before gathering:
 
 Run these as read-only subagents in parallel, as many as the user asks for.
 Give every one the same digest directory and starting commit. Subagents may
-have no shell: give analysts their digest paths, and the auditor the command
-output it needs.
+have no shell or eval: give analysts their digest and `.events.jsonl` paths,
+and the auditor the command output it needs. Verify yourself any lead an
+analyst reports as unverified before counting it.
 
 1. **Sessions.** Split the digests across analysts, about 1,500 digest lines
    each (the index gives lines per digest). Each follows

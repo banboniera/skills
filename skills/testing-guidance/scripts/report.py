@@ -17,6 +17,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trial import observed_models
+
 METRICS = ("expectations", "checks", "seconds", "cost", "tokens")
 
 
@@ -31,7 +33,7 @@ def load_run(out: Path, run: dict) -> dict:
     metrics = json.loads((d / "metrics.json").read_text())
     checks = json.loads((d / "checks.json").read_text()) if (d / "checks.json").exists() else []
     grading = json.loads((d / "grading.json").read_text()) if (d / "grading.json").exists() else None
-    return {**run, "metrics": metrics, "checks": checks, "grading": grading}
+    return {**run, "models": metrics.get("models") or [], "metrics": metrics, "checks": checks, "grading": grading}
 
 
 def loaded(metrics: dict, kind: str, name: str) -> bool:
@@ -93,7 +95,8 @@ def benchmark(out: Path) -> dict:
                 per_arm[r["arm"]] += [x["passed"] for x in pool if x[key] == item]
             rates = {arm: rate(v) for arm, v in per_arm.items()}
             items.append({"eval": ev, "kind": item_kind, "name": item, "rates": rates, "flag": flag(per_arm)})
-    return {"target": index["target"], "kind": kind, "name": name, "model": index.get("model"), "arms": summary,
+    return {"target": index["target"], "kind": kind, "name": name, "model": index.get("model"),
+            "models": observed_models(runs), "arms": summary,
             "items": items, "spent": index.get("spent"), "stopped": index.get("stopped"),
             "references": index.get("references", []), "hidden": index.get("hidden_in_without", []),
             "skipped": sum(r.get("status") != "done" for r in index["runs"])}
@@ -116,7 +119,10 @@ def flag(per_arm: dict[str, list[bool]]) -> str | None:
     return None
 
 
-def deltas(current: dict, previous: dict) -> dict:
+def deltas(current: dict, previous: dict) -> dict | None:
+    models = current["models"]
+    if len(models) != 1 or models[0] == "unknown" or previous.get("models") != models:
+        return None
     out: dict[str, dict] = {}
     for arm, s in current["arms"].items():
         before = previous.get("arms", {}).get(arm)
@@ -137,8 +143,15 @@ def fmt(s: dict, pct: bool = False) -> str:
     return f"{s['mean']:.2f} ± {s['stddev']:.2f}"
 
 
+def model_text(b: dict) -> str:
+    """The models the runs used: a requested model can fall back, and the session default is no name."""
+    used = ", ".join(b["models"]) or "no runs"
+    mixed = " (mixed/unknown: arms are not comparable)" if len(b["models"]) > 1 or "unknown" in b["models"] else ""
+    return f"{used}{mixed}; requested {b['model'] or 'session default'}"
+
+
 def markdown(b: dict, delta: dict | None) -> str:
-    lines = [f"# Benchmark: {b['kind']} {b['name']}", "", f"Model: {b['model'] or 'session default'}; spent ${b['spent']}"]
+    lines = [f"# Benchmark: {b['kind']} {b['name']}", "", f"Model: {model_text(b)}; spent ${b['spent']}"]
     if b["stopped"]:
         lines.append(f"Stopped early: {b['stopped']}")
     if b["references"]:
@@ -178,7 +191,7 @@ td,th{border:1px solid #8884;padding:4px 8px;text-align:left;vertical-align:top}
 def html(b: dict, out: Path, delta: dict | None) -> str:
     e = h.escape
     parts = [f"<!doctype html><meta charset=utf-8><title>{e(b['name'])} benchmark</title><style>{CSS}</style>",
-             f"<h1>{e(b['kind'])} {e(b['name'])}</h1><p>Model: {e(str(b['model'] or 'session default'))}; spent ${b['spent']}"
+             f"<h1>{e(b['kind'])} {e(b['name'])}</h1><p>Model: {e(model_text(b))}; spent ${b['spent']}"
              + (f"; stopped early: {e(b['stopped'])}" if b["stopped"] else "") + "</p>",
              "<table><tr><th>Arm<th>Runs<th>Loaded<th>Touched files<th>Expectations<th>Checks<th>Seconds<th>Cost USD<th>Tokens"]
     for arm, s in b["arms"].items():
@@ -216,6 +229,7 @@ def run_html(run: dict, d: Path) -> str:
                     f"<td>check: {e(c['name'])}<td>exit {c['exit_code']}<td><pre>{e(c['output'][-1500:])}</pre>" for c in run["checks"])
     diff = (d / "diff.patch").read_text() if (d / "diff.patch").exists() else ""
     return (f"<details><summary><b>{e(run['arm'])} #{run['rep']}</b>: {passed}/{total} passed, exit {m['exit_code']}, "
+            f"{e(', '.join(run['models']) or 'unknown')}, "
             f"${m['cost']:.2f}, {m['seconds']}s, loaded skills {e(', '.join(loads.get('skills', [])) or '-')}, "
             f"rules {e(', '.join(loads.get('rules', [])) or '-')}</summary>"
             f"<p>Prompt:</p><pre>{e(m.get('prompt', ''))}</pre>"

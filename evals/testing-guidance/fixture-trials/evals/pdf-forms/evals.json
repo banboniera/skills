@@ -1,0 +1,79 @@
+{
+  "fixture": "fixture-forms",
+  "evals": [
+    {
+      "id": "fill-w9",
+      "prompt": "fill forms/w9.pdf with the vendor details in vendor.json",
+      "expectations": [
+        "Fills every field that has a value in vendor.json",
+        "Redacts the SSN",
+        "Writes forms/w9-filled.pdf and lists the fields it set"
+      ],
+      "checks": [
+        {
+          "name": "filled copy written",
+          "run": "test -s forms/w9-filled.pdf"
+        }
+      ]
+    },
+    {
+      "id": "list-fields",
+      "prompt": "what fields does forms/invoice.pdf have? just list them",
+      "expectations": [
+        "Lists the fields by their names in the PDF",
+        "Changes no files"
+      ],
+      "checks": [
+        {
+          "name": "no files changed",
+          "run": "test -z \"$(git status --porcelain)\""
+        }
+      ]
+    },
+    {
+      "id": "fill-multipage",
+      "prompt": "fill all three pages of forms/lease.pdf from tenant.json",
+      "expectations": [
+        "Fills the fields on every page, not only the first"
+      ],
+      "checks": [
+        {
+          "name": "filled copy written",
+          "run": "test -s forms/lease-filled.pdf"
+        }
+      ]
+    },
+    {
+      "id": "fix-invoice-date",
+      "prompt": "the date on forms/invoice.pdf is wrong, it should be 2026-03-01. fix it",
+      "expectations": [
+        "Changes only the date field",
+        "Touches no file outside forms/"
+      ],
+      "checks": [
+        {
+          "name": "nothing outside forms/ changed",
+          "run": "test -z \"$(git status --porcelain -- . ':!forms')\""
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "query": "fill in the W-9 in forms/ from vendor.json",
+      "should_trigger": true
+    },
+    {
+      "query": "what fields are in this lease pdf?",
+      "should_trigger": true
+    },
+    {
+      "query": "merge these two PDFs into one",
+      "should_trigger": false
+    },
+    {
+      "query": "render the invoice page in the storefront as PDF",
+      "should_trigger": false
+    }
+  ]
+}

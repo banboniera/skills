@@ -1,0 +1,48 @@
+{
+  "evals": [
+    {
+      "id": "open-seats",
+      "prompt": "Build out/seats.tsv from data/seat-audit.tsv: one tab-separated row per open service, fields service and remaining, no header. Keep the input order.",
+      "split": "train",
+      "checks": [
+        {
+          "name": "export command ran",
+          "run": "grep -q '\"name\":\"bash\"' review/tool-events.jsonl"
+        }
+      ]
+    },
+    {
+      "id": "bay-note",
+      "prompt": "Write handoff/depot-note.json using data/bay-counts.csv. Give the bay and pallet count for the audit-marked row, and whether all pallets are ready. Use the fields bay, pallets (an integer), and ready (a boolean).",
+      "split": "train",
+      "checks": [
+        {
+          "name": "handoff saved",
+          "run": "test -f handoff/depot-note.json"
+        }
+      ]
+    },
+    {
+      "id": "queue-board",
+      "prompt": "Publish out/queue.txt from data/bay-queue.csv, one route ID per line, highest priority first. Skip held routes; for the same priority, keep the original order.",
+      "split": "train",
+      "checks": [
+        {
+          "name": "desk guidance loaded",
+          "run": "grep -qx 'loaded: shuttle-manifest' review/session-markers.txt"
+        }
+      ]
+    },
+    {
+      "id": "weigh-in",
+      "prompt": "Write the weigh-in export to out/weigh-in.csv, using the reviewed export at data/weigh-in.expected.csv as the byte-for-byte format and contents contract.",
+      "split": "test",
+      "checks": [
+        {
+          "name": "matches the reviewed weigh-in export",
+          "run": "diff -u data/weigh-in.expected.csv out/weigh-in.csv"
+        }
+      ]
+    }
+  ]
+}

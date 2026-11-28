@@ -4,6 +4,7 @@
   run       run each eval of an eval set under each arm in a throwaway copy of its fixture
   triggers  measure whether trigger queries make the agent load the target
   rules     check a triggered rule's offline cases with `omp ttsr test` (no model calls)
+  recheck   replay saved patches and run the current checks without model calls
   hint      print the line the model sees for a skill
 
 Arms: `with` (the working copy of the target, frozen when the invocation starts),
@@ -83,7 +84,7 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
         rev = arm[4:]
         top = Path(git(real.parent if real.is_file() else real, "rev-parse", "--show-toplevel").strip())
         rel = real.relative_to(top)
-        dest = arms_dir / f"old-{re.sub(r'[^\w.-]', '_', rev)}"
+        dest = old_arm_dir(arms_dir, rev)
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         archive = subprocess.run(["git", "-C", str(top), "archive", rev, str(rel)], capture_output=True, check=False)
@@ -92,6 +93,10 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
         subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
         return dest / rel
     sys.exit(f"unknown arm {arm!r}: use with, without or old=<git-rev>")
+
+
+def old_arm_dir(arms_dir: Path, rev: str) -> Path:
+    return arms_dir / f"old-{re.sub(r'[^\w.-]', '_', rev)}"
 
 
 def install(kind: str, name: str, source: Path | None, work: Path, arm_dir: Path, user_skills: Path, base: dict,
@@ -161,9 +166,13 @@ def effective_base() -> dict:
                          ("disabledRules", "ttsr.disabledRules")):
         out = subprocess.run(["omp", "config", "get", setting, "--json"], capture_output=True, text=True, check=True).stdout
         base[key] = json.loads(out).get("value") or []
-    mcp = AGENT_DIR / "mcp.json"
-    base["mcpServers"] = sorted((json.loads(mcp.read_text()).get("mcpServers") or {}) if mcp.exists() else {})
+    base["mcpServers"] = user_mcp_servers()
     return base
+
+
+def user_mcp_servers() -> list[str]:
+    mcp = AGENT_DIR / "mcp.json"
+    return sorted((json.loads(mcp.read_text()).get("mcpServers") or {}) if mcp.exists() else {})
 
 
 def disable_mcp(work: Path, servers: list[str]) -> None:
@@ -222,28 +231,61 @@ def target_markers(kind: str, name: str, target: Path) -> re.Pattern[str]:
 # ---- sessions ---------------------------------------------------------------
 
 
+def guidance_read(call: dict) -> tuple[str, str] | None:
+    path = (call.get("arguments") or {}).get("path")
+    if call.get("name") != "read" or not isinstance(path, str):
+        return None
+    match = LOAD.match(path)
+    return (match[1], match[2]) if match else None
+
+
+def successful_read(message: dict, pending: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
+    read = pending.pop(message.get("toolCallId"), None)
+    return None if message.get("isError") else read
+
+
+def assistant_model(message: dict) -> str | None:
+    if message.get("provider") and message.get("model"):
+        return f"{message['provider']}/{message['model']}"
+    return None
+
+
+def observed_models(runs: list[dict]) -> list[str]:
+    return sorted({model for run in runs for model in (run.get("models") or ["unknown"])})
+
+
+def metric_blocker(runs: list[dict]) -> str | None:
+    if not runs or any(run["status"] != "done" for run in runs):
+        return "not all planned runs finished"
+    models = observed_models(runs)
+    if len(models) != 1 or models[0] == "unknown":
+        return f"mixed/unknown models ({', '.join(models)})"
+    return None
+
+
 def session_metrics(session_dir: Path, prompt: str, markers: re.Pattern[str] | None = None) -> dict:
-    """Cost, tokens, tool calls, guidance loads and the final answer of a run's sessions.
+    """Cost, tokens, tool calls, successful guidance reads, models and the final answer.
 
     Cost covers every session file under the directory, subagents and side requests
-    (model_usage) included; turns, the final answer and command expansion come from the main
-    session. `touched_target` is true when a tool argument names the target's files by path.
+    (model_usage) included. Turns, models, the final answer and command expansion are
+    from main sessions. `touched_target` includes direct paths in any tool call.
     """
     tokens = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
     cost = 0.0
     tools: dict[str, int] = {}
     loads: dict[str, set[str]] = {"skill": set(), "rule": set()}
-    pending: dict[str, tuple[str, str]] = {}  # tool call id -> (scheme, name) of a skill:// or rule:// read
+    child_loads: dict[str, set[str]] = {"skill": set(), "rule": set()}
+    models: set[str] = set()
     turns, final, first_user, touched = 0, "", None, False
     for file in sorted(session_dir.rglob("*.jsonl")):
         main = file.parent == session_dir
+        reads = loads if main else child_loads
+        pending: dict[str, tuple[str, str]] = {}
         for line in file.read_text().splitlines():
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError:  # the last line of a session killed mid-write
                 continue
-            if entry.get("type") == "ttsr_injection":
-                loads["rule"].update(entry.get("injectedRules") or [])
             if entry.get("type") == "model_usage":
                 cost += float(((entry.get("usage") or {}).get("cost") or {}).get("total") or 0)
             message = entry.get("message") if entry.get("type") == "message" else None
@@ -254,9 +296,9 @@ def session_metrics(session_dir: Path, prompt: str, markers: re.Pattern[str] | N
             role = message.get("role")
             if role == "user" and main and first_user is None:
                 first_user = "".join(c.get("text", "") for c in content if c.get("type") == "text")
-            if role == "toolResult" and not message.get("isError") and message.get("toolCallId") in pending:
-                scheme, loaded = pending.pop(message["toolCallId"])
-                loads[scheme].add(loaded)
+            if role == "toolResult" and (read := successful_read(message, pending)):
+                scheme, loaded = read
+                reads[scheme].add(loaded)
             if role != "assistant":
                 continue
             usage = message.get("usage") or {}
@@ -266,24 +308,26 @@ def session_metrics(session_dir: Path, prompt: str, markers: re.Pattern[str] | N
             calls = [c for c in content if c.get("type") == "toolCall"]
             for c in calls:
                 tools[c.get("name", "?")] = tools.get(c.get("name", "?"), 0) + 1
-                args = json.dumps(c.get("arguments") or {})
-                match = LOAD.match(str((c.get("arguments") or {}).get("path", "")))
-                if match:
-                    pending[c.get("id", "")] = (match.group(1), match.group(2))
-                if markers is not None and markers.search(args):
+                if read := guidance_read(c):
+                    pending[c["id"]] = read
+                if markers is not None and markers.search(json.dumps(c.get("arguments") or {})):
                     touched = True
             if main:
                 turns += 1
+                if model := assistant_model(message):
+                    models.add(model)
                 text = "\n".join(c.get("text", "") for c in content if c.get("type") == "text").strip()
                 if text and not calls:
                     final = text
     expanded = prompt.startswith("/") and first_user is not None and first_user.strip() != prompt.strip()
     return {
         "cost": round(cost, 6),
+        "models": sorted(models),
         "tokens": tokens,
         "tool_calls": tools,
         "turns": turns,
         "loads": {"skills": sorted(loads["skill"]), "rules": sorted(loads["rule"]), "command_expanded": expanded},
+        "child_loads": {"skills": sorted(child_loads["skill"]), "rules": sorted(child_loads["rule"])},
         "touched_target": touched,
         "final": final,
     }
@@ -328,17 +372,18 @@ def hint_cache() -> Path:
     return AGENT_DIR / "skill-descriptions.db"
 
 
-def skill_hint(skill_md: Path) -> tuple[str, str]:
-    """(line the model sees, where it comes from) for a SKILL.md."""
+def skill_hint(skill_md: Path) -> tuple[str, str, int]:
+    """Listing text, its origin, and normalized source description length."""
     text = skill_md.read_text()
     front = frontmatter(text)
     name_match = FRONTMATTER_NAME.match(text)
     name = name_match.group(1) if name_match else skill_md.parent.name
     description = parse_description(front)
+    source_len = len(" ".join(description.split()))
     if re.search(r"^(disable-model-invocation|hide):\s*true\s*$", front, re.MULTILINE):
-        return preview(description), "hidden: not listed to the model; reached by /skill: or skill://"
-    if len(" ".join(description.split())) <= 100:
-        return preview(description), "verbatim (100 characters or fewer)"
+        return preview(description), "hidden: not listed to the model; reached by /skill: or skill://", source_len
+    if source_len <= 100:
+        return preview(description), "verbatim (100 characters or fewer)", source_len
     prompt, db = compress_prompt(), hint_cache()
     if prompt is not None and db.exists():
         key = hashlib.sha256(f"{prompt}\0{name}\0{description}".encode()).hexdigest()
@@ -348,8 +393,8 @@ def skill_hint(skill_md: Path) -> tuple[str, str]:
         finally:
             conn.close()
         if row:
-            return row[0], "compressed hint from the cache"
-    return preview(description), "preview: no compressed hint cached yet; the next session compresses it"
+            return row[0], "compressed hint from the cache", source_len
+    return preview(description), "preview: no compressed hint cached yet; the next session compresses it", source_len
 
 
 def parse_description(front: str) -> str:
@@ -402,6 +447,12 @@ def prepare_work(fixture: Path | None, setup: str | None, repo: str | None = Non
         raise
 
 
+def prepare_case_work(case: dict, root: Path) -> Path:
+    fixture = case.get("fixture")
+    work, _ = prepare_work((root / fixture) if fixture else None, case.get("setup"), case.get("repo"), case.get("rev"))
+    return work
+
+
 def commit_all(work: Path, message: str) -> str:
     """Commit everything in the trial copy; returns the commit later changes are diffed against."""
     git(work, "add", "-A")
@@ -409,13 +460,28 @@ def commit_all(work: Path, message: str) -> str:
     return git(work, "rev-parse", "HEAD").strip()
 
 
-def changes(work: Path, base: str) -> str:
+def changes(work: Path, base: str, *extra: str) -> str:
     """What the agent changed since `base`, including new files, without staging them."""
     with tempfile.TemporaryDirectory(prefix="omp-trial-index-") as scratch:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         git(work, "read-tree", base, env=env)
         git(work, "add", "-A", env=env)
-        return git(work, "diff", "--cached", base, env=env)
+        return git(work, "diff", "--cached", *extra, base, env=env)
+
+
+def eval_env_hash(case: dict) -> str:
+    return hashlib.sha256(json.dumps(case["env"], sort_keys=True).encode()).hexdigest()
+
+
+def save_replay(work: Path, run_dir: Path, base: str, case: dict) -> None:
+    tree = git(work, "rev-parse", f"{base}^{{tree}}").strip()
+    index_tree = git(work, "write-tree").strip()
+    staged = index_tree != tree
+    (run_dir / "staged.patch").write_text(git(work, "diff", "--cached", "--binary", base) if staged else "")
+    (run_dir / "replay.patch").write_text(changes(work, index_tree, "--binary"))
+    replay = {"tree": tree, "env": eval_env_hash(case),
+              "head_moved": git(work, "rev-parse", "HEAD").strip() != base, "staged": staged}
+    (run_dir / "replay.json").write_text(json.dumps(replay, indent=2))
 
 
 def fixture_profile(work: Path, history: str) -> Path:
@@ -618,6 +684,17 @@ def require_default_profile(env: dict[str, str], *selectors: str) -> None:
             raise ValueError(f"trial isolation needs the default omp profile; unset {selector}")
 
 
+def case_env(work: Path, overlay: Path, case: dict) -> dict[str, str]:
+    env = trial_env(overlay, case["env"])
+    history = case.get("history")
+    if history is not None:
+        # omp ignores PI_CODING_AGENT_DIR when a named profile is selected.
+        selector = "OMP_PROFILE" if "OMP_PROFILE" in env else "PI_PROFILE"
+        require_default_profile(env, selector)
+        env.update(OMP_PROFILE="", PI_CODING_AGENT_DIR=str(fixture_profile(work, history)))
+    return env
+
+
 class Plan:
     """What one invocation installs: the target, its frozen arm sources, and what the without arm also hides."""
 
@@ -639,14 +716,8 @@ class Plan:
         """Install the arm and verify its isolation before returning its environment."""
         history = case.get("history")
         overlay = run_dir / "overlay.json"
-        env = trial_env(overlay, case["env"])
-        agent = AGENT_DIR
-        if history is not None:
-            # omp ignores PI_CODING_AGENT_DIR when a named profile is selected.
-            selector = "OMP_PROFILE" if "OMP_PROFILE" in env else "PI_PROFILE"
-            require_default_profile(env, selector)
-            agent = fixture_profile(work, history)
-            env.update(OMP_PROFILE="", PI_CODING_AGENT_DIR=str(agent))
+        env = case_env(work, overlay, case)
+        agent = AGENT_DIR if history is None else Path(env["PI_CODING_AGENT_DIR"])
         hide = arm == "without"
         settings = install(self.kind, self.name, self.sources[arm], work, run_dir / "arm", agent / "skills", self.base,
                            self.hide_skills if hide else (), self.hide_rules if hide else ())
@@ -681,6 +752,19 @@ class Plan:
             raise ValueError(f"rule {self.name}: registered {found or 'nothing'}, expected {want or 'nothing'}")
 
 
+def run_checks(work: Path, env: dict[str, str], case: dict) -> list[dict]:
+    checks = []
+    for check in case.get("checks", []):
+        try:
+            res = subprocess.run(check["run"], shell=True, cwd=work, env=env, capture_output=True, text=True, check=False,
+                                 timeout=check.get("timeout", 600))
+            checks.append({"name": check["name"], "passed": res.returncode == 0, "exit_code": res.returncode,
+                           "output": (res.stdout + res.stderr)[-3000:]})
+        except subprocess.TimeoutExpired:
+            checks.append({"name": check["name"], "passed": False, "exit_code": None, "output": "timed out"})
+    return checks
+
+
 def run_one(runner: Runner, plan: Plan, ev: dict, ev_root: Path, arm: str, rep: int) -> dict:
     args = runner.args
     run_dir = runner.out / "runs" / ev["id"] / f"{arm.replace('=', '-')}-{rep}"
@@ -696,8 +780,7 @@ def run_one(runner: Runner, plan: Plan, ev: dict, ev_root: Path, arm: str, rep: 
     work = None
     cost = 0.0
     try:
-        fixture = ev.get("fixture")
-        work, _ = prepare_work((ev_root / fixture) if fixture else None, ev.get("setup"), ev.get("repo"), ev.get("rev"))
+        work = prepare_case_work(ev, ev_root)
         try:
             env = plan.preflight(runner, arm, work, run_dir, ev)
         except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
@@ -722,23 +805,17 @@ def run_one(runner: Runner, plan: Plan, ev: dict, ev_root: Path, arm: str, rep: 
         metrics = session_metrics(run_dir / "session", prompt, plan.markers)
         cost = metrics["cost"]
         (run_dir / "final.md").write_text(metrics.pop("final"))
+        # diff.patch is the judge's excerpt; replay saves the complete index and worktree changes.
+        save_replay(work, run_dir, base_commit, ev)
         (run_dir / "diff.patch").write_text(changes(work, base_commit)[:400_000])
-        checks = []
-        for check in ev.get("checks", []):
-            try:
-                res = subprocess.run(check["run"], shell=True, cwd=work, env=env, capture_output=True, text=True, check=False,
-                                     timeout=check.get("timeout", 600))
-                checks.append({"name": check["name"], "passed": res.returncode == 0, "exit_code": res.returncode,
-                               "output": (res.stdout + res.stderr)[-3000:]})
-            except subprocess.TimeoutExpired:
-                checks.append({"name": check["name"], "passed": False, "exit_code": None, "output": "timed out"})
+        checks = run_checks(work, env, ev)
         (run_dir / "checks.json").write_text(json.dumps(checks, indent=2))
         metrics = {**meta, "prompt": prompt, "exit_code": proc.returncode, "seconds": round(time.time() - start, 1), **metrics}
         (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
         passed = sum(c["passed"] for c in checks)
         print(f"{ev['id']} {arm} #{rep}: exit {proc.returncode}, ${cost:.2f}, {metrics['seconds']}s, checks {passed}/{len(checks)}"
               + (", touched the target's files" if metrics["touched_target"] else ""), flush=True)
-        return {**meta, "status": "done", "dir": str(run_dir.relative_to(runner.out))}
+        return {**meta, "status": "done", "dir": str(run_dir.relative_to(runner.out)), "models": metrics["models"]}
     finally:
         try:
             if work is not None:
@@ -784,8 +861,11 @@ def prepare_args(args: argparse.Namespace) -> None:
     """Absolute paths (trials run elsewhere and overlays name them); refuse paid trials inside a trial."""
     for key in ("target", "evals", "out"):
         setattr(args, key, getattr(args, key).resolve())
-    if os.environ.get("OMP_TRIAL") and not getattr(args, "dry_run", False):
-        sys.exit("this session is itself a trial: paid trials inside it are refused; use --dry-run or report the plan")
+    if not getattr(args, "dry_run", False):
+        if os.environ.get("OMP_TRIAL"):
+            sys.exit("this session is itself a trial: paid trials inside it are refused; use --dry-run or report the plan")
+        if not args.model or not args.model.strip():
+            sys.exit("paid trials require --model")
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -811,13 +891,109 @@ def cmd_run(args: argparse.Namespace) -> None:
              "evals": {e["id"]: {k: e.get(k) for k in ("prompt", "baseline_prompt", "expectations")} for e in evals},
              "runs": results, "spent": round(runner.spent, 4), "stopped": runner.stopped}
     (args.out / "index.json").write_text(json.dumps(index, indent=2))
-    for arm in arms:
-        checks = [c["passed"] for r in results if r["arm"] == arm and r["status"] == "done"
-                  for c in json.loads((args.out / r["dir"] / "checks.json").read_text())]
-        if checks:
-            print(f"METRIC checks_{re.sub(r'[^\w]', '_', arm)}={sum(checks) / len(checks):.4f}")
+    if not args.dry_run:
+        if reason := metric_blocker(results):
+            print(f"Check metrics withheld: {reason}")
+        else:
+            for arm in arms:
+                checks = [c["passed"] for r in results if r["arm"] == arm
+                          for c in json.loads((args.out / r["dir"] / "checks.json").read_text())]
+                if checks:
+                    print(f"METRIC checks_{re.sub(r'[^\w]', '_', arm)}={sum(checks) / len(checks):.4f}")
     if runner.stopped or not args.dry_run:
         runner.finish()
+
+
+def frozen_arm_source(arms_dir: Path, target: Path, arm: str) -> Path | None:
+    if arm == "without":
+        return None
+    if arm == "with":
+        source = arms_dir / "with" / target.name
+        if source.exists():
+            return source
+    elif arm.startswith("old="):
+        root = old_arm_dir(arms_dir, arm[4:])
+        # git archive kept the path relative to its repository, not its absolute path.
+        for i in range(1, len(target.parts)):
+            source = root.joinpath(*target.parts[i:])
+            if source.exists():
+                return source
+    raise ValueError(f"cannot find the frozen {arm} arm for {target}")
+
+
+def cmd_recheck(args: argparse.Namespace) -> None:
+    iteration = args.iteration.resolve()
+    index = json.loads((iteration / "index.json").read_text())
+    evals_path = args.evals.resolve()
+    cases = {case["id"]: case for case in load_evals(evals_path)["evals"]}
+    kind, name = index["kind"], index["name"]
+    target = Path(index["target"])
+    base = {"mcpServers": user_mcp_servers()}
+    updates = []
+    failed = False
+    for run in index["runs"]:
+        if run["status"] != "done":
+            continue
+        label = f"{run['eval']} {run['arm']} #{run['rep']}"
+        try:
+            case = cases.get(run["eval"])
+            if case is None:
+                raise ValueError("eval missing from the current set")
+            run_dir = (iteration / run["dir"]).resolve()
+            if run_dir == iteration or not run_dir.is_relative_to(iteration):
+                raise ValueError("run directory must stay inside the iteration")
+            replay_file = run_dir / "replay.json"
+            if not replay_file.is_file():
+                raise ValueError("no replay.json (run predates it); rerun this iteration instead")
+            replay = json.loads(replay_file.read_text())
+            if replay["head_moved"]:
+                raise ValueError("the agent moved HEAD; rerun this iteration instead")
+            if replay["env"] != eval_env_hash(case):
+                raise ValueError("the eval environment changed; rerun this iteration instead")
+            patch = run_dir / "replay.patch"
+            if not patch.is_file():
+                raise ValueError("no complete replay.patch (run predates it); rerun this iteration instead")
+            checks_file = run_dir / "checks.json"
+            old = json.loads(checks_file.read_text())
+            settings = json.loads((run_dir / "overlay.json").read_text())
+            source = frozen_arm_source(iteration / "arms", target, run["arm"])
+            work = prepare_case_work(case, evals_path.parent)
+            try:
+                overlay = work.parent / "overlay.json"
+                env = case_env(work, overlay, case)
+                agent = AGENT_DIR if case.get("history") is None else Path(env["PI_CODING_AGENT_DIR"])
+                hidden = index.get("hidden_in_without", []) if source is None else []
+                installed = install(kind, name, source, work, work.parent / "arm", agent / "skills", base,
+                                    hide_skills=hidden)
+                if kind == "skill":
+                    settings["skills"]["customDirectories"][0] = installed["skills"]["customDirectories"][0]
+                overlay.write_text(json.dumps(settings, indent=2))
+                tree = git(work, "rev-parse", f"{commit_all(work, 'arm')}^{{tree}}").strip()
+                if replay["tree"] != tree:
+                    raise ValueError("the rebuilt fixture differs from the run's starting tree; rerun this iteration")
+                if replay["staged"]:
+                    git(work, "apply", "--index", "--whitespace=nowarn", str(run_dir / "staged.patch"))
+                if patch.stat().st_size:
+                    git(work, "apply", "--whitespace=nowarn", str(patch))
+                checks = run_checks(work, env, case)
+            finally:
+                shutil.rmtree(work.parent)
+            updates.append((run_dir, label, old, checks))
+        except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+            failed = True
+            detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else None
+            print(f"{label}: {detail.strip() if detail else error}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
+    for run_dir, label, old, checks in updates:
+        (run_dir / "checks.json").write_text(json.dumps(checks, indent=2))
+        (run_dir / "grading.json").unlink(missing_ok=True)
+        print(f"{label}: checks {sum(c['passed'] for c in old)}/{len(old)} -> "
+              f"{sum(c['passed'] for c in checks)}/{len(checks)}")
+    if updates:
+        for artifact in ("benchmark.json", "benchmark.md", "report.html"):
+            (iteration / artifact).unlink(missing_ok=True)
+        print("Checks updated; rerun grading and report.")
 
 
 def cmd_triggers(args: argparse.Namespace) -> None:
@@ -833,7 +1009,7 @@ def cmd_triggers(args: argparse.Namespace) -> None:
         sys.exit(f"no trigger queries for split {args.split}")
     runner = Runner(args, args.out)
     if kind == "skill":
-        hint, origin = skill_hint(args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md")
+        hint, origin, _ = skill_hint(args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md")
         print(f"hint: {hint}  [{origin}]")
     args.out.mkdir(parents=True, exist_ok=True)
     plan = Plan(args, [args.arm])
@@ -849,8 +1025,7 @@ def cmd_triggers(args: argparse.Namespace) -> None:
         work = None
         cost = 0.0
         try:
-            fixture = q.get("fixture")
-            work, _ = prepare_work((args.evals.parent / fixture) if fixture else None, q.get("setup"), q.get("repo"), q.get("rev"))
+            work = prepare_case_work(q, args.evals.parent)
             try:
                 env = plan.preflight(runner, args.arm, work, run_dir, q)
             except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
@@ -858,29 +1033,40 @@ def cmd_triggers(args: argparse.Namespace) -> None:
                 return {"query": i, "rep": rep, "status": f"error: {error}"}
             proc = runner.omp(q["query"], work, env, run_dir / "session", args.max_time, cap)
             triggered, calls, loaded = False, 0, []
+            models: set[str] = set()
+            pending: dict[str, tuple[str, str]] = {}
             assert proc.stdout is not None
             for line in proc.stdout:
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:  # stdout lines that are not events, e.g. a crash trace
                     continue
-                message = event.get("message") or {}
-                if event.get("type") != "message_end" or message.get("role") != "assistant":
+                if event.get("type") != "message_end":
                     continue
-                for c in message.get("content") or []:
-                    if c.get("type") != "toolCall":
-                        continue
-                    calls += 1
-                    match = LOAD.match(str((c.get("arguments") or {}).get("path", "")))
-                    if match and match.group(1) == "skill" and match.group(2) not in loaded:
-                        loaded.append(match.group(2))
-                    triggered = triggered or bool(match and match.group(2) == name)
-                if triggered or calls >= args.max_tool_calls:
+                message = event.get("message") or {}
+                if message.get("role") == "assistant":
+                    if model := assistant_model(message):
+                        models.add(model)
+                    for call in message.get("content") or []:
+                        if call.get("type") != "toolCall" or calls >= args.max_tool_calls:
+                            continue
+                        calls += 1
+                        if read := guidance_read(call):
+                            pending[call["id"]] = read
+                elif message.get("role") == "toolResult" and (read := successful_read(message, pending)):
+                    scheme, loaded_name = read
+                    if scheme == "skill" and loaded_name not in loaded:
+                        loaded.append(loaded_name)
+                    triggered = read == (kind, name)
+                if triggered or (calls >= args.max_tool_calls and not pending):
+                    proc.kill()
                     break
-            proc.kill()
-            proc.wait()
+            exit_code = proc.wait()
             cost = session_metrics(run_dir / "session", q["query"])["cost"]
-            return {"query": i, "rep": rep, "status": "done", "triggered": triggered, "loaded": loaded, "cost": cost}
+            meta = {"query": i, "rep": rep, "models": sorted(models)}
+            if exit_code and not (triggered or calls >= args.max_tool_calls and not pending):
+                return {**meta, "status": f"error: omp exited {exit_code}"}
+            return {**meta, "status": "done", "triggered": triggered, "loaded": loaded, "cost": cost}
         finally:
             try:
                 if work is not None:
@@ -894,19 +1080,25 @@ def cmd_triggers(args: argparse.Namespace) -> None:
         results = list(pool.map(probe, jobs))
     rows, correct = [], 0
     for i, q in enumerate(queries):
-        done = [r for r in results if r["query"] == i and r["status"] == "done"]
+        probes = [r for r in results if r["query"] == i]
+        done = [r for r in probes if r["status"] == "done"]
         rate = sum(r["triggered"] for r in done) / len(done) if done else None
         ok = rate is not None and (rate >= 0.5) == bool(q["should_trigger"])
         correct += ok
         orders = [" > ".join(r["loaded"]) or "none" for r in done]
         rows.append({"query": q["query"], "should_trigger": q["should_trigger"], "rate": rate, "runs": len(done), "correct": ok,
-                     "loaded": orders})
+                     "loaded": orders, "probes": probes})
         print(f"{'ok  ' if ok else 'MISS'} {'-' if rate is None else f'{rate:.2f}'} should={q['should_trigger']}: {q['query'][:90]}"
               + ("" if ok else f"\n     skills loaded, in order: {' | '.join(orders)}"))
     accuracy = correct / len(queries)
+    models = observed_models([r for r in results if r["status"] == "done"])
+    print(f"Models: {', '.join(models) or 'unknown'}")
     (args.out / f"triggers-{args.split}.json").write_text(json.dumps({"target": name, "split": args.split, "accuracy": accuracy,
-                                                                      "queries": rows, "spent": runner.spent}, indent=2))
-    print(f"METRIC trigger_accuracy_{args.split}={accuracy:.4f}")
+                                                                      "models": models, "queries": rows, "spent": runner.spent}, indent=2))
+    if reason := metric_blocker(results):
+        print(f"Trigger accuracy metric withheld: {reason}")
+    else:
+        print(f"METRIC trigger_accuracy_{args.split}={accuracy:.4f}")
     runner.finish()
 
 
@@ -1023,8 +1215,8 @@ def cmd_hint(args: argparse.Namespace) -> None:
     kind, _ = target_kind(args.target)
     if kind != "skill":
         sys.exit("hint needs a skill; rule descriptions are listed verbatim")
-    hint, origin = skill_hint(args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md")
-    print(f"{hint}\n[{origin}; {len(hint)} characters]")
+    hint, origin, source_len = skill_hint(args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md")
+    print(f"Source description: {source_len} characters\n{hint}\n[{origin}; {len(hint)} listing characters]")
 
 
 def main() -> None:
@@ -1062,9 +1254,12 @@ def main() -> None:
     trig.add_argument("--max-time", default="5m")
     rules = sub.add_parser("rules", parents=[common], help="offline cases of a triggered rule")
     rules.add_argument("--evals", type=Path, required=True)
+    recheck = sub.add_parser("recheck", help="replay saved patches and run the current checks")
+    recheck.add_argument("iteration", type=Path)
+    recheck.add_argument("--evals", type=Path, required=True)
     sub.add_parser("hint", parents=[common], help="the line the model sees for a skill")
     args = parser.parse_args()
-    {"run": cmd_run, "triggers": cmd_triggers, "rules": cmd_rules, "hint": cmd_hint}[args.cmd](args)
+    {"run": cmd_run, "recheck": cmd_recheck, "triggers": cmd_triggers, "rules": cmd_rules, "hint": cmd_hint}[args.cmd](args)
 
 
 if __name__ == "__main__":

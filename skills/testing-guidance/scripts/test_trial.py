@@ -229,8 +229,9 @@ class Session(unittest.TestCase):
                 {"type": "session"},
                 {"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "expanded body"}]}},
                 assistant([call("read", "a", path="skill://pdf/refs.md"), call("read", "b", path="rule://no-any"),
-                           call("read", "c", path="skill://gone")], 0.5, 100),
-                result("a"), result("b"), result("c", error=True),
+                           call("read", "c", path="skill://gone"), call("grep", "g", path="skill://not-read")], 0.5, 100),
+                result("a"), result("b"), result("c", error=True), result("g"),
+                result("missing"),
                 {"type": "ttsr_injection", "injectedRules": ["guidance-edits"]},
                 {"type": "model_usage", "purpose": "ttsr", "usage": {"cost": {"total": 0.125}}},
                 assistant([{"type": "text", "text": "Draft"}, call("bash", command="ls")], 0.25, 50),
@@ -240,9 +241,11 @@ class Session(unittest.TestCase):
             m = trial.session_metrics(session, prompt="/verify src")
             self.assertEqual(m["cost"], 2.125)
             self.assertEqual(m["tokens"]["input"], 210)
-            self.assertEqual(m["tool_calls"], {"read": 4, "bash": 1})
+            self.assertEqual(m["tool_calls"], {"read": 4, "grep": 1, "bash": 1})
             self.assertEqual(m["turns"], 3)
-            self.assertEqual(m["loads"], {"skills": ["other", "pdf"], "rules": ["guidance-edits", "no-any"], "command_expanded": True})
+            self.assertEqual(m["loads"], {"skills": ["pdf"], "rules": ["no-any"], "command_expanded": True})
+            self.assertEqual(m["child_loads"], {"skills": ["other"], "rules": []})
+            self.assertEqual(m["models"], [])
             self.assertEqual(m["final"], "Done.")
             self.assertFalse(m["touched_target"])
 
@@ -254,6 +257,19 @@ class Session(unittest.TestCase):
             jsonl(Path(d) / "t/main.jsonl", [assistant([call("bash", command="cat skills/pdf-forms/SKILL.md")])])
             self.assertFalse(trial.session_metrics(Path(d) / "t", "x", markers)["touched_target"])
 
+    def test_models_include_all_distinct_main_assistant_models_and_ignore_children(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            main = assistant([{"type": "text", "text": "Done."}])
+            main["message"].update(provider="openai-codex", model="gpt-6.2-sol")
+            switched = assistant([])
+            switched["message"].update(provider="test", model="fallback")
+            sub = assistant([{"type": "text", "text": "ok"}])
+            sub["message"].update(provider="anthropic", model="claude-opus-5-5")
+            jsonl(Path(d) / "s/a/child.jsonl", [sub])
+            jsonl(Path(d) / "s/main.jsonl", [main, switched, main])
+            self.assertEqual(trial.session_metrics(Path(d) / "s", "x")["models"],
+                             ["openai-codex/gpt-6.2-sol", "test/fallback"])
+
 
 class Hint(unittest.TestCase):
     def test_short_description_is_shown_verbatim(self) -> None:
@@ -264,6 +280,16 @@ class Hint(unittest.TestCase):
         self.assertEqual(trial.preview(sentence), "Writes Vitest tests for units and components in this repo.")
         cut = trial.preview("word " * 40)
         self.assertTrue(cut.endswith("…") and len(cut) <= 100 and not cut.endswith(" …"))
+
+    def test_hint_prints_normalized_source_and_listing_lengths(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            skill = write(Path(d) / "hint/SKILL.md", "---\nname: hint\ndescription: Use   for PDFs.\n---\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                trial.cmd_hint(argparse.Namespace(target=skill))
+            self.assertIn("Source description: 13 characters", output.getvalue())
+            self.assertIn("Use for PDFs.", output.getvalue())
+            self.assertIn("[verbatim (100 characters or fewer); 13 listing characters]", output.getvalue())
 
 
 class Budget(unittest.TestCase):
@@ -319,6 +345,7 @@ class RunCLI(unittest.TestCase):
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -341,6 +368,28 @@ elif "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1] == "rpc":
     print(json.dumps({"id": request["id"], "type": "response", "command": request["type"],
                       "success": True, "data": {"sessionFile": str(capture / "trial.jsonl"), "model": {"id": "test"}}}))
 else:
+    prompt = sys.argv[-1]
+    session = Path(sys.argv[sys.argv.index("--session-dir") + 1])
+    session.mkdir(parents=True, exist_ok=True)
+    assistant = {"role": "assistant", "provider": "p", "model": "alternate" if "alternate" in prompt else "test",
+                 "content": []}
+    messages = [assistant]
+    if prompt.startswith("probe"):
+        scheme = "rule" if "wrong-scheme" in prompt else "skill"
+        assistant["content"].append({"type": "toolCall", "name": "read", "id": "read-1",
+                                     "arguments": {"path": f"{scheme}://example"}})
+        messages.append({"role": "toolResult", "toolCallId": "read-1", "isError": "failed" in prompt})
+    (session / "main.jsonl").write_text("".join(json.dumps({"type": "message", "message": m}) + "\\n" for m in messages))
+    if prompt.startswith("probe"):
+        for message in messages:
+            print(json.dumps({"type": "message_end", "message": message}), flush=True)
+        sys.exit(0)
+    if os.getenv("MOVE_HEAD"):
+        subprocess.run(["git", "-c", "user.email=trial@omp", "-c", "user.name=trial", "commit",
+                        "--allow-empty", "-qm", "agent commit"], check=True)
+    if os.getenv("STAGE"):
+        Path("tracked").write_text("staged\\n")
+        subprocess.run(["git", "add", "tracked"], check=True)
     overlay = Path(os.environ["PI_CONFIG_FILES"].split(os.pathsep)[-1])
     observed = {k: os.getenv(k) for k in ("TOP", "LOCAL", "SHARED")}
     observed["lsp"] = json.loads(overlay.read_text()).get("lsp")
@@ -366,18 +415,52 @@ else:
             self.env.pop(name, None)
 
     def cli(self, data: dict, *options: str, command: str = "run", out: Path | None = None,
-            arms: tuple[str, ...] = ("with",)) -> subprocess.CompletedProcess:
+            arms: tuple[str, ...] = ("with",), model: str | None = "p/test") -> subprocess.CompletedProcess:
         self.evals.write_text(json.dumps(data))
         return subprocess.run(
             [sys.executable, trial.__file__, command, "--target", str(self.target), "--evals", str(self.evals),
              "--out", str(out or self.out), "--reps", "1", "--budget", "3",
+             *(("--model", model) if model else ()),
              *(part for arm in arms for part in ("--arm", arm)), *options],
             env=self.env, capture_output=True, text=True,
         )
 
+    def recheck(self, data: dict) -> subprocess.CompletedProcess:
+        self.evals.write_text(json.dumps(data))
+        return subprocess.run([sys.executable, trial.__file__, "recheck", str(self.out), "--evals", str(self.evals)],
+                              env=self.env, capture_output=True, text=True)
+
+    def test_paid_run_and_triggers_require_a_model(self) -> None:
+        for command in ("run", "triggers"):
+            with self.subTest(command=command):
+                res = self.cli({}, command=command, model=None)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("require --model", res.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_triggers_count_only_successful_reads_of_the_right_kind(self) -> None:
+        self.target = write(self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n").parent
+        res = self.cli({"triggers": [{"query": f"probe {mode}", "should_trigger": mode.startswith("success")}
+                                     for mode in ("failed", "wrong-scheme", "success", "success alternate")]},
+                       "--max-tool-calls", "1", "--jobs", "1", command="triggers")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        rows = json.loads((self.out / "triggers-train.json").read_text())["queries"]
+        self.assertEqual([row["rate"] for row in rows], [0.0, 0.0, 1.0, 1.0])
+        self.assertEqual([row["probes"][0]["models"] for row in rows], [["p/test"]] * 3 + [["p/alternate"]])
+        self.assertNotIn("METRIC trigger_accuracy_", res.stdout)
+        self.assertIn("mixed/unknown models", res.stdout)
+
+    def test_run_withholds_metrics_when_models_differ(self) -> None:
+        data = {"evals": [{"id": str(i), "prompt": prompt, "checks": [{"name": "ok", "run": "true"}]}
+                          for i, prompt in enumerate(("go", "alternate"))]}
+        res = self.cli(data, "--max-cost", "1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("METRIC checks_", res.stdout)
+        self.assertIn("mixed/unknown models", res.stdout)
+
     def test_dry_run_fails_isolation(self) -> None:
         self.target = write(self.repo / ".omp/rules/example.md", "---\ncondition: x\n---\n")
-        res = self.cli({"evals": [{"id": "one", "prompt": "go"}]}, "--dry-run")
+        res = self.cli({"evals": [{"id": "one", "prompt": "go"}]}, "--dry-run", model=None)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("isolation failed", res.stdout)
 
@@ -430,10 +513,101 @@ else:
             }],
         })
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("METRIC checks_with=1.0000", res.stdout)
         run = self.out / "runs/one/with-1"
         self.assertEqual(json.loads((run / "checks.json").read_text())[0]["exit_code"], 0)
         addition = next(line[1:] for line in (run / "diff.patch").read_text().splitlines() if line.startswith("+{"))
         self.assertEqual(json.loads(addition), {"TOP": "top", "LOCAL": "local", "SHARED": "eval", "lsp": {"enabled": True}})
+
+    def test_recheck_replays_the_arm_with_current_checks_and_no_omp(self) -> None:
+        fixture = write(self.root / "fixture/seed", "fixture data\n").parent
+        data = {"fixture": fixture.name, "history": "history", "env": {"SHARED": "original", "STAGE": "1"}, "evals": [{
+            "id": "one", "prompt": "go", "setup": "echo base >tracked; mkdir history; touch history/sample.jsonl",
+            "checks": [{"name": "old", "run": "false"}],
+        }]}
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        run = self.out / "runs/one/with-1"
+        grading = write(run / "grading.json", "{}")
+        reports = [write(self.out / name, "stale") for name in ("benchmark.json", "benchmark.md", "report.html")]
+        ledger = self.out.parent / "spend.jsonl"
+        spent = ledger.read_bytes()
+        omp = write(self.root / "bin/omp", f"#!/bin/sh\ntouch {shlex.quote(str(self.root / 'called-omp'))}\nexit 99\n")
+        omp.chmod(0o755)
+        data["evals"][0]["checks"] = [{"name": "current", "run": (
+            'test "$SHARED" = original && test "$OMP_TRIAL" = 1'
+            ' && test -f "$PI_CODING_AGENT_DIR/sessions/sample.jsonl"'
+            ' && git show HEAD:.omp/commands/example.md | grep -qx Example'
+            ' && test "$(cat seed)" = "fixture data" && test "$(cat untracked)" = "new file"'
+            ' && git diff --cached -- tracked | grep -q "^+staged$"'
+            ' && git diff -- tracked | grep -q "^-staged$"'
+        )}]
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("0/1 -> 1/1", res.stdout)
+        self.assertEqual(json.loads((run / "checks.json").read_text()),
+                         [{"name": "current", "passed": True, "exit_code": 0, "output": ""}])
+        self.assertFalse(grading.exists())
+        self.assertFalse((self.root / "called-omp").exists())
+        self.assertEqual(ledger.read_bytes(), spent)
+        self.assertTrue(all(not artifact.exists() for artifact in reports))
+        self.assertIn("rerun grading and report", res.stdout)
+
+    def test_recheck_refuses_a_run_without_a_complete_patch(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go", "checks": [{"name": "old", "run": "false"}]}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        run = self.out / "runs/one/with-1"
+        (run / "replay.patch").unlink()
+        before = (run / "checks.json").read_text()
+        data["evals"][0]["checks"] = [{"name": "current", "run": "true"}]
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("replay.patch", res.stderr)
+        self.assertEqual((run / "checks.json").read_text(), before)
+
+    def test_recheck_refuses_a_fixture_that_changed_since_the_run(self) -> None:
+        fixture = write(self.root / "fixture/seed", "original\n").parent
+        data = {"fixture": fixture.name, "evals": [{"id": "one", "prompt": "go", "checks": [{"name": "old", "run": "false"}]}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        run = self.out / "runs/one/with-1"
+        before = (run / "checks.json").read_text()
+        write(fixture / "seed", "changed in the fixture only\n")
+        data["evals"][0]["checks"] = [{"name": "current", "run": "true"}]
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("starting tree", res.stderr)
+        self.assertEqual((run / "checks.json").read_text(), before)
+
+    def test_recheck_refusal_preserves_every_run_and_the_reports(self) -> None:
+        data = {"evals": [{"id": name, "prompt": "go", "checks": [{"name": "old", "run": "false"}],
+                           "env": {"MOVE_HEAD": "1"} if name == "moved" else {}}
+                          for name in ("first", "moved")]}
+        res = self.cli(data, "--jobs", "1", "--max-cost", "1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        example, moved = (self.out / f"runs/{name}/with-1" for name in ("first", "moved"))
+        paths = [example / "checks.json", moved / "checks.json", write(example / "grading.json", "{}"),
+                 write(moved / "grading.json", "{}"), write(self.out / "benchmark.md", "keep")]
+        before = [path.read_bytes() for path in paths]
+        data["evals"][0]["checks"] = [{"name": "new", "run": "true"}]
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("moved HEAD", res.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+        replay = moved / "replay.json"
+        replay.unlink()
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no replay.json", res.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_recheck_refuses_a_changed_merged_eval_environment(self) -> None:
+        data = {"env": {"SHARED": "original"}, "evals": [{"id": "one", "prompt": "go"}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        data["evals"][0]["env"] = {"SHARED": "changed"}
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("eval environment changed", res.stderr)
 
     def test_both_arms_and_checks_use_private_fixture_history(self) -> None:
         self.target = write(self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n").parent
