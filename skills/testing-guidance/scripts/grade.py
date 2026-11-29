@@ -13,11 +13,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 UNCERTAIN = (0.2, 0.8)
+FINAL_ANSWER_CHAR_LIMIT = 20_000
+DIFF_CHAR_LIMIT = 30_000
+PASS_PROBABILITY = 0.5
 RUBRIC = (
     "The state shows a coding agent's task, its final answer, the diff of the files it changed and the "
     "results of automated checks. Judge only from that evidence. Answer yes only when the evidence shows "
@@ -32,15 +37,35 @@ SECOND = {
 CRITIQUE = {
     "type": "object",
     "properties": {
-        "weak": {"type": "array", "items": {"type": "object", "properties": {"expectation": {"type": "string"}, "reason": {"type": "string"}},
-                                            "required": ["expectation", "reason"]}},
+        "weak": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "expectation": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["expectation", "reason"],
+            },
+        },
         "missing": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["weak", "missing"],
 }
 
 
-LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock", "go.sum"}
+LOCKFILES = {
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "Gemfile.lock",
+    "go.sum",
+}
 
 
 def without_lockfiles(diff: str) -> str:
@@ -59,18 +84,40 @@ def without_lockfiles(diff: str) -> str:
 def state(run_dir: Path, target: str) -> dict:
     """What the grader sees of one run: never the arm, and the target's name masked."""
     metrics = json.loads((run_dir / "metrics.json").read_text())
-    checks = json.loads((run_dir / "checks.json").read_text()) if (run_dir / "checks.json").exists() else []
-    diff = without_lockfiles((run_dir / "diff.patch").read_text()) if (run_dir / "diff.patch").exists() else ""
+    checks = (
+        json.loads((run_dir / "checks.json").read_text())
+        if (run_dir / "checks.json").exists()
+        else []
+    )
+    diff = (
+        without_lockfiles((run_dir / "diff.patch").read_text())
+        if (run_dir / "diff.patch").exists()
+        else ""
+    )
     mask = re.compile(re.escape(target), re.IGNORECASE)
-    final = mask.sub("[the guidance]", (run_dir / "final.md").read_text()[:20_000])
-    changes = mask.sub("[the guidance]", diff[:30_000]) + ("\n[diff truncated]" if len(diff) > 30_000 else "")
-    return {"task": metrics.get("prompt", ""), "final_answer": final, "changes": changes,
-            "checks": [{"name": c["name"], "passed": c["passed"]} for c in checks]}
+    final = mask.sub(
+        "[the guidance]", (run_dir / "final.md").read_text()[:FINAL_ANSWER_CHAR_LIMIT]
+    )
+    changes = mask.sub("[the guidance]", diff[:DIFF_CHAR_LIMIT]) + (
+        "\n[diff truncated]" if len(diff) > DIFF_CHAR_LIMIT else ""
+    )
+    return {
+        "task": metrics.get("prompt", ""),
+        "final_answer": final,
+        "changes": changes,
+        "checks": [{"name": c["name"], "passed": c["passed"]} for c in checks],
+    }
 
 
 def question(text: str) -> dict:
-    return {"type": "bool", "instructions": RUBRIC + text,
-            "criteria": {"true": "The evidence shows it holds.", "false": "It does not hold, or the evidence does not show it."}}
+    return {
+        "type": "bool",
+        "instructions": RUBRIC + text,
+        "criteria": {
+            "true": "The evidence shows it holds.",
+            "false": "It does not hold, or the evidence does not show it.",
+        },
+    }
 
 
 def ask_slow(completion: Callable, prompt: str, system: str, schema: dict) -> Any:
@@ -78,42 +125,95 @@ def ask_slow(completion: Callable, prompt: str, system: str, schema: dict) -> An
     return completion(prompt, model="slow", system=system, schema=schema).wait()
 
 
-async def grade(out: Path, judge_batch: Callable, completion: Callable, critique: bool = True) -> None:
+async def _judge_runs(
+    judge_batch: Callable, states: dict, expectations: list[str], ev_id: str
+) -> dict[str, dict]:
+    questions = {f"e{i}": question(t) for i, t in enumerate(expectations)}
+    batch = judge_batch(states, questions, intent=f"Grading {ev_id}")
+    verdicts: dict[str, dict] = {}
+    async for key, item in batch.drain_iter(1800):
+        if not item.ok:
+            msg = f"judge failed on {key}: {item.error}"
+            raise RuntimeError(msg)
+        verdicts[key] = item.answers
+    return verdicts
+
+
+def _grade_expectations(
+    expectations: list[str], verdict: dict, run_state: dict, completion: Callable
+) -> list[dict]:
+    graded = []
+    for i, text in enumerate(expectations):
+        p = float(verdict[f"e{i}"]["bool"])
+        entry = {
+            "text": text,
+            "passed": p >= PASS_PROBABILITY,
+            "p_yes": round(p, 3),
+            "evidence": "",
+        }
+        if UNCERTAIN[0] < p < UNCERTAIN[1]:
+            prompt = json.dumps({"state": run_state, "expectation": text})
+            second = ask_slow(
+                completion, prompt, RUBRIC + "the one in the input.", SECOND
+            )
+            entry.update(
+                passed=bool(second["passed"]),
+                evidence=second["evidence"],
+                second_opinion=True,
+            )
+        graded.append(entry)
+    return graded
+
+
+async def grade(
+    out: Path, judge_batch: Callable, completion: Callable, *, critique: bool = True
+) -> None:
     out = Path(out)
     index = json.loads((out / "index.json").read_text())
     feedback: dict[str, Any] = {}
     for ev_id, spec in index["evals"].items():
         expectations = spec.get("expectations") or []
-        runs = [r["dir"] for r in index["runs"] if r["eval"] == ev_id and r.get("status") == "done"]
+        runs = [
+            r["dir"]
+            for r in index["runs"]
+            if r["eval"] == ev_id and r.get("status") == "done"
+        ]
         if not expectations or not runs:
             continue
         states = {d: state(out / d, index["name"]) for d in runs}
-        questions = {f"e{i}": question(t) for i, t in enumerate(expectations)}
-        batch = judge_batch(states, questions, intent=f"Grading {ev_id}")
-        verdicts: dict[str, dict] = {}
-        async for key, item in batch.drain_iter(1800):
-            if not item.ok:
-                raise RuntimeError(f"judge failed on {key}: {item.error}")
-            verdicts[key] = item.answers
+        verdicts = await _judge_runs(judge_batch, states, expectations, ev_id)
         for d in runs:
             if d not in verdicts:
-                raise RuntimeError(f"the judge returned no verdict for {d}; rerun grade()")
-            graded = []
-            for i, text in enumerate(expectations):
-                p = float(verdicts[d][f"e{i}"]["bool"])
-                entry = {"text": text, "passed": p >= 0.5, "p_yes": round(p, 3), "evidence": ""}
-                if UNCERTAIN[0] < p < UNCERTAIN[1]:
-                    prompt = json.dumps({"state": states[d], "expectation": text})
-                    second = ask_slow(completion, prompt, RUBRIC + "the one in the input.", SECOND)
-                    entry.update(passed=bool(second["passed"]), evidence=second["evidence"], second_opinion=True)
-                graded.append(entry)
-            (out / d / "grading.json").write_text(json.dumps({"expectations": graded}, indent=2))
+                msg = f"the judge returned no verdict for {d}; rerun grade()"
+                raise RuntimeError(msg)
+            graded = _grade_expectations(
+                expectations, verdicts[d], states[d], completion
+            )
+            (out / d / "grading.json").write_text(
+                json.dumps({"expectations": graded}, indent=2)
+            )
         if critique:
-            sample = [{"state": states[d], "verdicts": json.loads((out / d / "grading.json").read_text())["expectations"]} for d in runs[:4]]
-            prompt = json.dumps({"task": spec["prompt"], "expectations": expectations, "graded_runs": sample})
-            system = ("You review an eval's expectations. List expectations that a wrong or lazy output would also pass "
-                      "(weak), and important outcomes visible in the runs that no expectation checks (missing). "
-                      "Raise only gaps the eval author would act on.")
+            sample = [
+                {
+                    "state": states[d],
+                    "verdicts": json.loads((out / d / "grading.json").read_text())[
+                        "expectations"
+                    ],
+                }
+                for d in runs[:4]
+            ]
+            prompt = json.dumps(
+                {
+                    "task": spec["prompt"],
+                    "expectations": expectations,
+                    "graded_runs": sample,
+                }
+            )
+            system = (
+                "You review an eval's expectations. List expectations that a wrong or lazy output would also pass "
+                "(weak), and important outcomes visible in the runs that no expectation checks (missing). "
+                "Raise only gaps the eval author would act on."
+            )
             feedback[ev_id] = ask_slow(completion, prompt, system, CRITIQUE)
     if critique:
         (out / "eval_feedback.json").write_text(json.dumps(feedback, indent=2))

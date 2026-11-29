@@ -1,0 +1,99 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": {
+					"level": "on",
+					"options": {
+						"groups": [
+							[":BUN:", ":NODE:", ":PACKAGE:"],
+							":BLANK_LINE:",
+							":ALIAS:",
+							":BLANK_LINE:",
+							":PATH:"
+						]
+					}
+				},
+				"useSortedAttributes": "on",
+				"useSortedKeys": "on",
+				"useSortedProperties": "on"
+			}
+		}
+	},
+	"files": {
+		"includes": [
+			"**/*.{cjs,js,json,jsonc,ts}",
+			"!evals/**/fixture-*",
+			"!evals/*/gold",
+			"!evals/*/review",
+			"!evals/*/review_spec.ts"
+		]
+	},
+	"javascript": {
+		"formatter": {
+			"semicolons": "asNeeded"
+		}
+	},
+	"linter": {
+		"rules": {
+			"a11y": "error",
+			"complexity": "error",
+			"correctness": "error",
+			"nursery": "error",
+			"performance": "error",
+			"security": "error",
+			"style": "error",
+			"suspicious": "error"
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["**"],
+			"linter": {
+				"rules": {
+					"correctness": {
+						"noNodejsModules": "off",
+						"useQwikValidLexicalScope": "off"
+					},
+					"nursery": {
+						"noNull": "off",
+						"useConsistentFunctionStyle": {
+							"level": "error",
+							"options": { "allowArrowFunctions": true, "style": "declaration" }
+						},
+						"useExplicitReturnType": "off",
+						"useExplicitType": "off"
+					},
+					"security": {
+						"noSecrets": "off"
+					},
+					"style": {
+						"noExcessiveLinesPerFile": "off",
+						"noTernary": "off",
+						"useBlockStatements": "off",
+						"useExportsLast": "off",
+						"useImportType": {
+							"level": "error",
+							"options": { "style": "separatedType" }
+						}
+					}
+				}
+			}
+		},
+		{
+			"includes": ["omp/extensions/**"],
+			"linter": {
+				"rules": {
+					"correctness": { "noUndeclaredDependencies": "off" },
+					"style": { "noDefaultExport": "off" }
+				}
+			}
+		}
+	],
+	"vcs": {
+		"clientKind": "git",
+		"enabled": true,
+		"useIgnoreFile": true
+	}
+}

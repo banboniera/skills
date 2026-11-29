@@ -4,10 +4,13 @@ import asyncio
 import json
 import tempfile
 import unittest
-from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import grade
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 class FakeItem:
@@ -17,10 +20,23 @@ class FakeItem:
 
 class FakeBatch:
     def __init__(self, states: dict, questions: dict, answers: dict) -> None:
-        self.items = [(k, FakeItem({q: {"type": "bool", "bool": answers[(k, questions[q]["instructions"])]} for q in questions}))
-                      for k in states]
+        self.items = [
+            (
+                k,
+                FakeItem(
+                    {
+                        q: {
+                            "type": "bool",
+                            "bool": answers[(k, questions[q]["instructions"])],
+                        }
+                        for q in questions
+                    }
+                ),
+            )
+            for k in states
+        ]
 
-    async def drain_iter(self, timeout: float) -> AsyncIterator[tuple[str, FakeItem]]:
+    async def drain_iter(self, _timeout: float) -> AsyncIterator[tuple[str, FakeItem]]:
         for item in self.items:
             yield item
 
@@ -41,13 +57,34 @@ class Grade(unittest.TestCase):
         for arm in ("without", "with"):
             d = self.out / "runs/e1" / f"{arm}-1"
             d.mkdir(parents=True)
-            (d / "metrics.json").write_text(json.dumps({"arm": arm, "prompt": "Add a rule"}))
+            (d / "metrics.json").write_text(
+                json.dumps({"arm": arm, "prompt": "Add a rule"})
+            )
             (d / "final.md").write_text(f"answer {arm}")
             (d / "diff.patch").write_text("+rule")
             (d / "checks.json").write_text("[]")
-            runs.append({"eval": "e1", "arm": arm, "rep": 1, "status": "done", "dir": f"runs/e1/{arm}-1"})
-        runs.append({"eval": "e1", "arm": "with", "rep": 2, "status": "skipped: budget"})
-        index = {"name": "pdf-forms", "evals": {"e1": {"prompt": "Add a rule", "expectations": ["names the file", "cites evidence"]}}, "runs": runs}
+            runs.append(
+                {
+                    "eval": "e1",
+                    "arm": arm,
+                    "rep": 1,
+                    "status": "done",
+                    "dir": f"runs/e1/{arm}-1",
+                }
+            )
+        runs.append(
+            {"eval": "e1", "arm": "with", "rep": 2, "status": "skipped: budget"}
+        )
+        index = {
+            "name": "pdf-forms",
+            "evals": {
+                "e1": {
+                    "prompt": "Add a rule",
+                    "expectations": ["names the file", "cites evidence"],
+                }
+            },
+            "runs": runs,
+        }
         (self.out / "index.json").write_text(json.dumps(index))
 
     def tearDown(self) -> None:
@@ -62,9 +99,13 @@ class Grade(unittest.TestCase):
         d = self.out / "runs/e1/with-1"
         (d / "final.md").write_text("Using the PDF-Forms skill, I fixed it.")
         lock = "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 50_000
-        (d / "diff.patch").write_text(lock + "diff --git a/src/a.ts b/src/a.ts\n+fixed\n")
+        (d / "diff.patch").write_text(
+            lock + "diff --git a/src/a.ts b/src/a.ts\n+fixed\n"
+        )
         state = grade.state(d, "pdf-forms")
-        self.assertEqual(state["final_answer"], "Using the [the guidance] skill, I fixed it.")
+        self.assertEqual(
+            state["final_answer"], "Using the [the guidance] skill, I fixed it."
+        )
         self.assertIn("+fixed", state["changes"])
         self.assertIn("package-lock.json", state["changes"])
         self.assertLess(len(state["changes"]), 1000)
@@ -77,21 +118,36 @@ class Grade(unittest.TestCase):
             answers[(key, grade.question("cites evidence")["instructions"])] = p[1]
         second: list[str] = []
 
-        def judge_batch(states: dict, questions: dict, intent: str) -> FakeBatch:
+        def judge_batch(states: dict, questions: dict, **_kwargs: str) -> FakeBatch:
             return FakeBatch(states, questions, answers)
 
-        def completion(prompt: str, model: str, system: str, schema: dict) -> FakeHandle:
+        def completion(prompt: str, *, schema: dict, **_kwargs: str) -> FakeHandle:
             second.append(prompt)
             if "weak" in schema["properties"]:
-                return FakeHandle({"weak": [], "missing": ["no check that the rule loads"]})
+                return FakeHandle(
+                    {"weak": [], "missing": ["no check that the rule loads"]}
+                )
             return FakeHandle({"passed": True, "evidence": "line 3 names it"})
 
         asyncio.run(grade.grade(self.out, judge_batch, completion))
-        without = json.loads((self.out / "runs/e1/without-1/grading.json").read_text())["expectations"]
-        self.assertEqual([(g["text"], g["passed"]) for g in without], [("names the file", False), ("cites evidence", True)])
+        without = json.loads((self.out / "runs/e1/without-1/grading.json").read_text())[
+            "expectations"
+        ]
+        self.assertEqual(
+            [(g["text"], g["passed"]) for g in without],
+            [("names the file", False), ("cites evidence", True)],
+        )
         self.assertEqual(without[1]["evidence"], "line 3 names it")
-        opinions = [json.loads(p)["expectation"] for p in second if "expectation" in json.loads(p)]
-        self.assertEqual(opinions, ["cites evidence"], "only the uncertain verdict gets a second opinion")
+        opinions = [
+            json.loads(p)["expectation"]
+            for p in second
+            if "expectation" in json.loads(p)
+        ]
+        self.assertEqual(
+            opinions,
+            ["cites evidence"],
+            "only the uncertain verdict gets a second opinion",
+        )
         feedback = json.loads((self.out / "eval_feedback.json").read_text())
         self.assertEqual(feedback["e1"]["missing"], ["no check that the rule loads"])
 
