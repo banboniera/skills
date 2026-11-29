@@ -2,7 +2,6 @@ export const escape = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
 let toastTimer
-/** Announces a short message in the page's status region. */
 export const toast = (message) => {
   const region = document.getElementById('toast')
   region.textContent = message
@@ -10,7 +9,6 @@ export const toast = (message) => {
   toastTimer = setTimeout(() => { region.textContent = '' }, 5000)
 }
 
-/** Opens a modal confirmation and resolves to true when the user confirms. */
 export const confirmDialog = (question, confirmLabel) =>
   new Promise((resolve) => {
     const dialog = document.createElement('dialog')

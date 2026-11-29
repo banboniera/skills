@@ -1,4 +1,3 @@
-// Serves the app; every path that is not a file gets index.html. The API is not served here.
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'

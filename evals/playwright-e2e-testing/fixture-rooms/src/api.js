@@ -8,7 +8,6 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls the backend with the session token. A 401 ends the session and sends the user to the login page. */
 export const api = async (method, path, { query, body } = {}) => {
   const url = new URL(`/api${path}`, location.origin)
   for (const [key, value] of Object.entries(query ?? {})) {

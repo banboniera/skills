@@ -12,7 +12,6 @@ const order = (id: number, plate: string, extra: Partial<Order> = {}): Order => 
 })
 type Order = { id: number; customer: string; plate: string; status: 'open' | 'done'; due_date: string }
 
-/** GET /orders/ answered by `pick(query)`; everything else falls through. */
 const ordersApi =
   (pick: (query: Record<string, string>) => { count: number; results: Order[] }): ApiHandler =>
   async (route, request) => {

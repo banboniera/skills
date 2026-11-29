@@ -42,9 +42,6 @@ CACHE_DIRS = {"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".gi
 MIN_RUN_BUDGET = 0.05  # USD; below this a run cannot get past its first request
 
 
-# ---- target and arms ------------------------------------------------------
-
-
 def target_kind(path: Path) -> tuple[str, str]:
     """(kind, name) of a skill directory or SKILL.md, a rules/*.md file or a commands/*.md file."""
     if path.name == "SKILL.md":
@@ -228,9 +225,6 @@ def target_markers(kind: str, name: str, target: Path) -> re.Pattern[str]:
     return re.compile(rf"{rel}|{re.escape(str(target.resolve()))}")
 
 
-# ---- sessions ---------------------------------------------------------------
-
-
 def guidance_read(call: dict) -> tuple[str, str] | None:
     path = (call.get("arguments") or {}).get("path")
     if call.get("name") != "read" or not isinstance(path, str):
@@ -333,9 +327,6 @@ def session_metrics(session_dir: Path, prompt: str, markers: re.Pattern[str] | N
     }
 
 
-# ---- skill routing hint -----------------------------------------------------
-
-
 def preview(description: str) -> str:
     """omp's routing hint for a description while no compressed hint is cached (skill-descriptions.ts)."""
     text = " ".join(description.split())
@@ -412,9 +403,6 @@ def parse_description(front: str) -> str:
                 return (" " if value.startswith(">") else "\n").join(b for b in block if b)
             return value.strip("'\"")
     return ""
-
-
-# ---- working copies and guard ----------------------------------------------------
 
 
 def git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -552,9 +540,6 @@ def duration_seconds(text: str) -> int:
     if not match:
         sys.exit(f"bad duration {text!r}: use e.g. 600, 15m or 1h")
     return int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
-
-
-# ---- runner -------------------------------------------------------------------
 
 
 class Runner:
@@ -824,9 +809,6 @@ def run_one(runner: Runner, plan: Plan, ev: dict, ev_root: Path, arm: str, rep: 
         finally:
             if not args.dry_run:
                 runner.charge(cost, cap)
-
-
-# ---- commands -----------------------------------------------------------------
 
 
 def eval_env(item: dict) -> dict[str, str]:
