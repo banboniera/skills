@@ -52,8 +52,10 @@ def run_specs(project: Path) -> tuple[set[str], set[str], str]:
     if report.exists():
         for suite in json.loads(report.read_text()).get("suites", []):
             collect(suite, suite.get("file", ""), [], results)
+    if not results:
+        return set(), {"no tests ran"}, out
     passing = {n for n, ok in results.items() if ok}
-    return passing, set(results) - passing or ({"no tests ran"} if not results else set()), out
+    return passing, set(results) - passing, out
 
 
 def project_with(fixture: Path, ws: Path, spec: dict, target_source: str, dest: Path) -> Path:
