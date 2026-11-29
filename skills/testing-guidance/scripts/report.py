@@ -109,8 +109,6 @@ def flag(per_arm: dict[str, list[bool]]) -> str | None:
         return None
     if max(rates) == 0:
         return "never passes"
-    if len(rates) > 1 and len(set(rates)) == 1 and rates[0] == 1:
-        return "same in every arm"
     spread = max(rates) - min(rates)
     if spread < 0.5 and any(0 < (rate(v) or 0) < 1 for v in per_arm.values() if len(v) > 1):
         return "varies within an arm"

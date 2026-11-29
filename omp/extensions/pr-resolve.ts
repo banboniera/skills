@@ -294,8 +294,7 @@ export function buildPrompt(template: string, target: PrTarget, data: PrData, id
   return `${renderPrData(data, id)}\n\n---\n\n${instructions}`
 }
 
-// Takes only the API it uses, so a test can drive the command end to end.
-export default function (pi: Pick<ExtensionAPI, "registerCommand" | "exec" | "sendUserMessage">) {
+export default function (pi: ExtensionAPI) {
   pi.registerCommand("pr-resolve", {
     description: "Judge PR review comments and failed checks, fix the true ones locally, reply or resolve on GitHub. No commit or push.",
     handler: async (args, ctx) => {

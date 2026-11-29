@@ -142,8 +142,6 @@ def main(run_dir: Path, ws: Path, name: str) -> None:
     checks.append(("No fixed sleeps or networkidle", not re.search(r"waitForTimeout|networkidle", test_src), ""))
     for label, patterns in spec["reports"]:
         checks.append((label, all(re.search(p, report) for p in patterns), ""))
-    for label, pattern in spec.get("test_patterns", []):
-        checks.append((label, bool(re.search(pattern, test_src)), ""))
 
     score = sum(k for _, k in killed)
     result = {

@@ -421,36 +421,32 @@ def git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], env=env, capture_output=True, text=True, check=True).stdout
 
 
-def prepare_work(fixture: Path | None, setup: str | None, repo: str | None = None, rev: str | None = None) -> tuple[Path, str]:
-    """A throwaway git repository outside $HOME holding the fixture; returns (path, base commit).
+def prepare_work(case: dict, root: Path) -> Path:
+    """A throwaway git repository outside $HOME holding the case's fixture (relative to `root`).
 
     A `repo` fixture is a real repository on this machine: only its tracked files at `rev`
     (default HEAD) are copied, so untracked secrets and build output stay out of the trial.
     """
-    root = Path(tempfile.mkdtemp(prefix="omp-trial-", dir="/tmp"))
-    work = root / "project"
+    scratch = Path(tempfile.mkdtemp(prefix="omp-trial-", dir="/tmp"))
+    work = scratch / "project"
     try:
-        if repo is not None:
+        if (repo := case.get("repo")) is not None:
             work.mkdir()
-            archive = subprocess.run(["git", "-C", str(Path(repo).expanduser()), "archive", rev or "HEAD"], capture_output=True, check=True)
+            rev = case.get("rev") or "HEAD"
+            archive = subprocess.run(["git", "-C", str(Path(repo).expanduser()), "archive", rev], capture_output=True, check=True)
             subprocess.run(["tar", "-x", "-C", str(work)], input=archive.stdout, check=True)
-        elif fixture is not None:
-            shutil.copytree(fixture, work, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        elif fixture := case.get("fixture"):
+            shutil.copytree(root / fixture, work, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         else:
             work.mkdir()
-        if setup:
+        if setup := case.get("setup"):
             subprocess.run(setup, shell=True, cwd=work, check=True)
         git(work, "init", "-q")
-        return work, commit_all(work, "fixture")
+        commit_all(work, "fixture")
+        return work
     except BaseException:
-        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
         raise
-
-
-def prepare_case_work(case: dict, root: Path) -> Path:
-    fixture = case.get("fixture")
-    work, _ = prepare_work((root / fixture) if fixture else None, case.get("setup"), case.get("repo"), case.get("rev"))
-    return work
 
 
 def commit_all(work: Path, message: str) -> str:
@@ -780,7 +776,7 @@ def run_one(runner: Runner, plan: Plan, ev: dict, ev_root: Path, arm: str, rep: 
     work = None
     cost = 0.0
     try:
-        work = prepare_case_work(ev, ev_root)
+        work = prepare_work(ev, ev_root)
         try:
             env = plan.preflight(runner, arm, work, run_dir, ev)
         except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
@@ -957,7 +953,7 @@ def cmd_recheck(args: argparse.Namespace) -> None:
             old = json.loads(checks_file.read_text())
             settings = json.loads((run_dir / "overlay.json").read_text())
             source = frozen_arm_source(iteration / "arms", target, run["arm"])
-            work = prepare_case_work(case, evals_path.parent)
+            work = prepare_work(case, evals_path.parent)
             try:
                 overlay = work.parent / "overlay.json"
                 env = case_env(work, overlay, case)
@@ -1025,7 +1021,7 @@ def cmd_triggers(args: argparse.Namespace) -> None:
         work = None
         cost = 0.0
         try:
-            work = prepare_case_work(q, args.evals.parent)
+            work = prepare_work(q, args.evals.parent)
             try:
                 env = plan.preflight(runner, args.arm, work, run_dir, q)
             except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:

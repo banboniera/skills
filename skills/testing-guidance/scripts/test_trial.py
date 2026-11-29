@@ -154,7 +154,7 @@ class Overlay(unittest.TestCase):
 
 class Diff(unittest.TestCase):
     def test_diff_shows_the_agents_changes_but_not_the_arm(self) -> None:
-        work, _ = trial.prepare_work(None, None)
+        work = trial.prepare_work({}, Path())
         try:
             write(work / ".omp/rules/no-any.md", "arm copy")
             base = trial.commit_all(work, "arm")
@@ -172,7 +172,8 @@ class Diff(unittest.TestCase):
             shutil.rmtree(work.parent)
 
     def test_diff_does_not_replace_the_agents_staged_content(self) -> None:
-        work, base = trial.prepare_work(None, None)
+        work = trial.prepare_work({}, Path())
+        base = trial.git(work, "rev-parse", "HEAD").strip()
         try:
             write(work / "artifact", "staged\n")
             trial.git(work, "add", "artifact")
@@ -183,13 +184,13 @@ class Diff(unittest.TestCase):
             shutil.rmtree(work.parent)
 
     def test_a_real_repository_fixture_copies_only_tracked_files_at_the_revision(self) -> None:
-        repo, _ = trial.prepare_work(None, None)
+        repo = trial.prepare_work({}, Path())
         try:
             write(repo / "src/app.py", "v1")
             rev = trial.commit_all(repo, "v1")
             write(repo / "src/app.py", "v2")
             write(repo / ".env", "SECRET=1")
-            work, _ = trial.prepare_work(None, None, repo=str(repo), rev=rev)
+            work = trial.prepare_work({"repo": str(repo), "rev": rev}, Path())
             try:
                 self.assertEqual((work / "src/app.py").read_text(), "v1")
                 self.assertFalse((work / ".env").exists())
@@ -202,7 +203,7 @@ class Diff(unittest.TestCase):
 class Guard(unittest.TestCase):
     def test_sees_a_second_edit_of_an_already_modified_file_and_files_behind_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            repo, _ = trial.prepare_work(None, None)
+            repo = trial.prepare_work({}, Path())
             try:
                 write(repo / "a.md", "one")
                 trial.commit_all(repo, "a")
@@ -692,7 +693,7 @@ class Setup(unittest.TestCase):
             root.mkdir()
             with patch.object(trial.tempfile, "mkdtemp", return_value=str(root)):
                 with self.assertRaises(subprocess.CalledProcessError):
-                    trial.prepare_work(None, "touch setup-started && exit 9")
+                    trial.prepare_work({"setup": "touch setup-started && exit 9"}, Path())
             self.assertFalse(root.exists())
 
 

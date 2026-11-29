@@ -11,7 +11,6 @@ one critique of its expectations (eval_feedback.json). Writes grading.json into 
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 from collections.abc import Callable
@@ -74,14 +73,9 @@ def question(text: str) -> dict:
             "criteria": {"true": "The evidence shows it holds.", "false": "It does not hold, or the evidence does not show it."}}
 
 
-async def resolve(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value
-
-
-async def ask_slow(completion: Callable, prompt: str, system: str, schema: dict) -> Any:
-    """One `completion` call on the slow model; its handle's `wait()` is sync in Python eval, async in tests."""
-    handle = completion(prompt, model="slow", system=system, schema=schema)
-    return await resolve(handle.wait())
+def ask_slow(completion: Callable, prompt: str, system: str, schema: dict) -> Any:
+    """One `completion` call on the slow model; its handle's `wait()` blocks until the parsed answer."""
+    return completion(prompt, model="slow", system=system, schema=schema).wait()
 
 
 async def grade(out: Path, judge_batch: Callable, completion: Callable, critique: bool = True) -> None:
@@ -110,7 +104,7 @@ async def grade(out: Path, judge_batch: Callable, completion: Callable, critique
                 entry = {"text": text, "passed": p >= 0.5, "p_yes": round(p, 3), "evidence": ""}
                 if UNCERTAIN[0] < p < UNCERTAIN[1]:
                     prompt = json.dumps({"state": states[d], "expectation": text})
-                    second = await ask_slow(completion, prompt, RUBRIC + "the one in the input.", SECOND)
+                    second = ask_slow(completion, prompt, RUBRIC + "the one in the input.", SECOND)
                     entry.update(passed=bool(second["passed"]), evidence=second["evidence"], second_opinion=True)
                 graded.append(entry)
             (out / d / "grading.json").write_text(json.dumps({"expectations": graded}, indent=2))
@@ -120,6 +114,6 @@ async def grade(out: Path, judge_batch: Callable, completion: Callable, critique
             system = ("You review an eval's expectations. List expectations that a wrong or lazy output would also pass "
                       "(weak), and important outcomes visible in the runs that no expectation checks (missing). "
                       "Raise only gaps the eval author would act on.")
-            feedback[ev_id] = await ask_slow(completion, prompt, system, CRITIQUE)
+            feedback[ev_id] = ask_slow(completion, prompt, system, CRITIQUE)
     if critique:
         (out / "eval_feedback.json").write_text(json.dumps(feedback, indent=2))

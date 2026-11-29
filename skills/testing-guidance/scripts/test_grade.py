@@ -29,7 +29,7 @@ class FakeHandle:
     def __init__(self, value: dict) -> None:
         self.value = value
 
-    async def wait(self) -> dict:
+    def wait(self) -> dict:
         return self.value
 
 
