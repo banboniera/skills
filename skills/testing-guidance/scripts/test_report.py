@@ -1,10 +1,12 @@
 """Tests for report.py: python3 -m unittest discover -s <this dir>."""
 
 import json
+import shutil
 import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import report
 
@@ -16,6 +18,8 @@ class RunResult:
     loads: dict
     cost: float
     models: tuple[str, ...] = ("p/m",)
+    graded: bool = True
+    exit_code: int = 0
 
 
 def make_run(
@@ -36,7 +40,7 @@ def make_run(
                 "rep": rep,
                 "cost": result.cost,
                 "seconds": 10.0,
-                "exit_code": 0,
+                "exit_code": result.exit_code,
                 "models": result.models,
                 "tokens": {"input": 100, "output": 10, "cacheRead": 0, "cacheWrite": 0},
                 "tool_calls": {"read": 2},
@@ -49,26 +53,33 @@ def make_run(
     (run / "checks.json").write_text(
         json.dumps(
             [
-                {"name": f"c{i}", "passed": p, "exit_code": 0 if p else 1, "output": ""}
+                {
+                    "name": f"c{i}",
+                    "id": f"c{i}-v1",
+                    "passed": p,
+                    "exit_code": 0 if p else 1,
+                    "output": "",
+                }
                 for i, p in enumerate(result.checks)
             ]
         )
     )
-    (run / "grading.json").write_text(
-        json.dumps(
-            {
-                "expectations": [
-                    {
-                        "text": f"x{i}",
-                        "passed": p,
-                        "p_yes": 1.0 if p else 0.0,
-                        "evidence": "",
-                    }
-                    for i, p in enumerate(result.expectations)
-                ]
-            }
+    if result.graded:
+        (run / "grading.json").write_text(
+            json.dumps(
+                {
+                    "expectations": [
+                        {
+                            "text": f"x{i}",
+                            "passed": p,
+                            "p_yes": 1.0 if p else 0.0,
+                            "evidence": "",
+                        }
+                        for i, p in enumerate(result.expectations)
+                    ]
+                }
+            )
         )
-    )
     (run / "final.md").write_text("<b>answer</b>")
     (run / "diff.patch").write_text("")
     return {
@@ -145,6 +156,7 @@ class Benchmark(unittest.TestCase):
                     "prompt": "p",
                     "baseline_prompt": None,
                     "expectations": ["x0", "x1"],
+                    "checks": [{"name": "c0", "id": "c0-v1"}],
                 }
             },
             "runs": runs,
@@ -167,12 +179,15 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(with_["runs"], 2)
         self.assertEqual(b["skipped"], 1)
 
-    def test_flags_name_items_that_do_not_discriminate(self) -> None:
+    def test_items_get_no_cross_arm_flag_while_an_arm_is_incomplete(self) -> None:
         flags = {
             (f["eval"], f["kind"], f["name"]): f["flag"]
             for f in report.benchmark(self.out)["items"]
         }
-        self.assertEqual(flags[("e1", "expectation", "x1")], "same in every arm")
+        self.assertIsNone(
+            flags[("e1", "expectation", "x1")],
+            "equal in both arms, but a skipped with run makes the arms incomparable",
+        )
         self.assertIsNone(flags[("e1", "expectation", "x0")])
 
     def test_flag_rules(self) -> None:
@@ -186,8 +201,14 @@ class Benchmark(unittest.TestCase):
         )
         self.assertEqual(report.flag({"with": [False, False, False]}), "never passes")
         self.assertEqual(
+            report.flag(
+                {"without": [True, True], "with": [True, True]}, base="without"
+            ),
+            "same in with and without",
+        )
+        self.assertIsNone(
             report.flag({"without": [True, True], "with": [True, True]}),
-            "same in every arm",
+            "arms without a comparable base are never compared",
         )
 
     def test_spread_is_across_reps_not_across_evals(self) -> None:
@@ -224,11 +245,16 @@ class Benchmark(unittest.TestCase):
             {"mean": 0.5, "stddev": 0.0, "n": 3},
         )
 
-    def test_delta_against_previous_iteration(self) -> None:
+    def test_delta_against_previous_iteration_only_for_complete_arms(self) -> None:
         current = report.benchmark(self.out)
         previous = json.loads(json.dumps(current))
-        previous["arms"]["with"]["expectations"]["mean"] = 0.75
-        self.assertEqual(report.deltas(current, previous)["with"]["expectations"], 0.25)
+        previous["arms"]["without"]["expectations"]["mean"] = 0.25
+        delta = report.deltas(current, previous)
+        self.assertEqual(delta["without"]["expectations"], 0.25)
+        self.assertIsNone(delta["with"], "a skipped with run leaves that arm unproven")
+        self.assertIn(
+            "- with: withheld: incomplete runs", report.markdown(current, delta)
+        )
         previous["models"] = ["p/other"]
         self.assertIsNone(report.deltas(current, previous))
 
@@ -264,6 +290,375 @@ class Benchmark(unittest.TestCase):
                     f"exit 0, {', '.join(models) or 'unknown'},",
                     report.html(current, self.out, delta),
                 )
+
+
+NONE = {"skills": [], "rules": [], "command_expanded": False}
+OK = RunResult(expectations=[True], checks=[True], loads=NONE, cost=1.0)
+
+
+def result(
+    *, expectations: bool = True, checks: bool = True, **extra: Any
+) -> RunResult:
+    return RunResult(
+        expectations=[expectations], checks=[checks], loads=NONE, cost=1.0, **extra
+    )
+
+
+class Gates(unittest.TestCase):
+    """Control and boundary cases gate `with`; every planned run counts, and missing evidence never passes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+
+    def bench(
+        self,
+        category: str,
+        with_runs: list,
+        old_runs: list | None = None,
+        expectations: tuple[str, ...] = ("x0",),
+        check_id: str | None = "c0-v1",
+    ) -> dict:
+        """Runs are RunResults or skip statuses; the old=HEAD comparator passes every rep unless given.
+
+        `check_id=None` writes an index that predates planned checks.
+        """
+        shutil.rmtree(self.out / "runs", ignore_errors=True)
+        runs = []
+        for arm, results in (
+            ("old=HEAD", old_runs or [OK, OK, OK]),
+            ("with", with_runs),
+        ):
+            for rep, r in enumerate(results, 1):
+                runs.append(
+                    {"eval": "case", "arm": arm, "rep": rep, "status": r}
+                    if isinstance(r, str)
+                    else make_run(self.out, "case", arm, rep, result=r)
+                )
+        index = {
+            "target": "/x/pdf",
+            "kind": "skill",
+            "name": "pdf",
+            "arms": ["old=HEAD", "with"],
+            "model": None,
+            "evals": {
+                "case": {
+                    "prompt": "p",
+                    "expectations": list(expectations),
+                    "category": category,
+                    "split": "test",
+                    "checks": None
+                    if check_id is None
+                    else [{"name": "c0", "id": check_id}],
+                }
+            },
+            "runs": runs,
+            "spent": 1.0,
+            "stopped": "",
+        }
+        (self.out / "index.json").write_text(json.dumps(index))
+        return report.benchmark(self.out)
+
+    def test_gate_verdicts(self) -> None:
+        for name, runs, wanted in (
+            ("every run passes", [OK, OK, OK], "pass"),
+            ("one run fails a check", [OK, result(checks=False), OK], "fail"),
+            ("a skipped run", [OK, OK, "skipped: budget"], "incomplete"),
+            ("an ungraded run", [OK, OK, result(graded=False)], "incomplete"),
+            (
+                "a nonzero exit with a failed check",
+                [OK, OK, result(checks=False, exit_code=1)],
+                "fail",
+            ),
+            (
+                "a nonzero exit with every criterion passing",
+                [OK, OK, result(exit_code=1)],
+                "incomplete",
+            ),
+            (
+                "a fail outranks a missing run",
+                [result(checks=False, graded=False), "skipped: budget"],
+                "fail",
+            ),
+        ):
+            with self.subTest(name):
+                b = self.bench("boundary", runs)
+                self.assertEqual(b["cases"]["case"]["gate"], wanted)
+                self.assertEqual(b["gate"], wanted)
+
+    def test_grades_count_only_when_they_match_the_planned_expectations(self) -> None:
+        b = self.bench("control", [OK, OK, OK], expectations=("x0", "x1"))
+        self.assertEqual(b["gate"], "incomplete")
+        self.assertIn(
+            "grades differ from the planned expectations", report.markdown(b, None)
+        )
+        b = self.bench(
+            "control", [result(expectations=False)] * 3, expectations=("stale",)
+        )
+        self.assertEqual(
+            b["cases"]["case"]["gate"],
+            "incomplete",
+            "a stale failed grade is no failure",
+        )
+
+    def test_a_missing_metrics_file_is_incomplete_not_a_crash(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        (self.out / "runs/case/with-2/metrics.json").unlink()
+        b = report.benchmark(self.out)
+        self.assertEqual(b["gate"], "incomplete")
+        self.assertIn("no metrics.json", report.html(b, self.out, None))
+
+    def test_a_failure_the_shipped_version_shares_is_unstable_and_still_blocks(
+        self,
+    ) -> None:
+        bad = result(checks=False)
+        b = self.bench("control", [OK, bad, OK], old_runs=[OK, bad, OK])
+        self.assertEqual(b["cases"]["case"]["gate"], "unstable")
+        self.assertEqual(b["gate"], "fail")
+        self.assertIn(
+            "Gates: fail (1 failed, and fail in the shipped version too",
+            report.markdown(b, None),
+        )
+
+    def test_routine_cases_have_no_gate_but_count_by_category(self) -> None:
+        b = self.bench("routine", [OK, result(expectations=False), "skipped: budget"])
+        self.assertIsNone(b["gate"])
+        self.assertEqual(
+            b["categories"]["routine"]["arms"]["with"],
+            {"runs": 3, "passed": 1, "incomplete": 1, "every_run": 0},
+        )
+        self.assertEqual(b["categories"]["routine"]["arms"]["old=HEAD"]["every_run"], 1)
+        self.assertIn(
+            "1/3 runs pass, 0/1 cases every run, 1 incomplete", report.markdown(b, None)
+        )
+
+    def test_a_healthy_control_is_not_flagged(self) -> None:
+        b = self.bench("control", [OK, OK, OK])
+        self.assertEqual({i["flag"] for i in b["items"]}, {None})
+        self.assertIsNone(b["cases"]["case"]["flag"])
+        self.assertIn("Gates: pass", report.markdown(b, None))
+
+    def test_a_case_drop_is_flagged_when_every_criterion_keeps_its_rate(self) -> None:
+        b = self.bench(
+            "routine",
+            [result(expectations=False), result(checks=False)],
+            old_runs=[OK, result(expectations=False, checks=False)],
+        )
+        self.assertEqual({i["flag"] for i in b["items"]}, {"varies within an arm"})
+        self.assertEqual(b["cases"]["case"]["flag"], "worse in with than old=HEAD")
+
+    def test_flag_names_a_drop_against_the_comparator(self) -> None:
+        self.assertEqual(
+            report.flag(
+                {"old=HEAD": [True] * 3, "with": [False] * 3}, None, "old=HEAD"
+            ),
+            "worse in with than old=HEAD",
+        )
+        self.assertIsNone(
+            report.flag(
+                {"without": [True] * 3, "with": [True] * 3}, "boundary", "without"
+            )
+        )
+        self.assertEqual(
+            report.flag(
+                {"without": [True] * 3, "with": [True] * 3}, "routine", "without"
+            ),
+            "same in with and without",
+        )
+        self.assertEqual(
+            report.flag(
+                {"without": [], "old=HEAD": [True] * 3, "with": [True] * 3},
+                "routine",
+                "old=HEAD",
+            ),
+            "same in with and old=HEAD",
+            "an arm without evidence takes no part in the comparison",
+        )
+
+    def test_deltas_need_the_same_planned_criteria(self) -> None:
+        current = self.bench("routine", [OK, OK, OK])
+        previous = json.loads(json.dumps(current))
+        self.assertIsNotNone(report.deltas(current, previous)["with"])
+        changed = self.bench("routine", [OK, OK, OK], check_id="c0-v2")
+        self.assertIsNone(report.deltas(changed, previous))
+        self.assertEqual(
+            report.incomparable(changed, previous),
+            "the iterations planned different evals, prompts, fixtures, splits, categories, checks or expectations",
+        )
+        previous["cases"]["case"]["criteria"] = None
+        self.assertEqual(
+            report.incomparable(current, previous),
+            "an iteration does not record its plan and criteria",
+        )
+
+    def test_a_result_from_another_check_definition_is_no_evidence(self) -> None:
+        b = self.bench("control", [OK, OK, OK], check_id="c0-v2")
+        self.assertEqual(b["gate"], "incomplete")
+        self.assertIn("checks differ from the planned checks", report.markdown(b, None))
+
+    def test_a_known_failure_blocks_but_does_not_make_evidence_comparable(self) -> None:
+        b = self.bench("control", [result(checks=False, graded=False), OK, OK])
+        self.assertEqual(b["gate"], "fail")
+        self.assertFalse(b["complete"]["with"])
+        self.assertIsNone(b["cases"]["case"]["flag"])
+        self.assertNotIn("worse in with than old=HEAD", {i["flag"] for i in b["items"]})
+        self.assertIsNone(report.deltas(b, json.loads(json.dumps(b)))["with"])
+
+    def test_stale_grades_stay_out_of_means_and_criteria(self) -> None:
+        b = self.bench(
+            "routine", [result(expectations=False)] * 3, expectations=("current",)
+        )
+        self.assertIsNone(b["arms"]["with"]["expectations"]["mean"])
+        self.assertNotIn("x0", {i["name"] for i in b["items"]})
+
+    def test_different_models_get_no_comparison_flag(self) -> None:
+        b = self.bench("routine", [result(expectations=False, models=("p/other",))] * 3)
+        self.assertIsNone(b["cases"]["case"]["flag"])
+        self.assertNotIn("worse in with than old=HEAD", {i["flag"] for i in b["items"]})
+
+    def test_the_case_table_keeps_the_reasons_beside_a_flag(self) -> None:
+        b = self.bench("routine", [result(checks=False)] * 3)
+        row = next(r for r in report.tables(b)[0][2] if r[0] == "case")
+        self.assertEqual(row[-1], "worse in with than old=HEAD; failed: c0")
+
+    def test_an_index_without_planned_checks_still_scores_failed_checks(self) -> None:
+        b = self.bench("control", [OK, result(checks=False), OK], check_id=None)
+        self.assertEqual(
+            b["cases"]["case"]["outcomes"]["with"], ["pass", "fail", "pass"]
+        )
+        self.assertEqual(b["gate"], "fail")
+
+    def rescore(self, run: str, checks: list[dict]) -> dict:
+        """Replace one run's checks.json and report again."""
+        (self.out / "runs/case" / run / "checks.json").write_text(json.dumps(checks))
+        return report.benchmark(self.out)
+
+    def test_a_check_that_could_not_decide_is_missing_evidence(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        for undecided in (
+            {"passed": None, "exit_code": 125},
+            {"passed": None, "exit_code": None},
+            {
+                "passed": False,
+                "exit_code": None,
+            },  # a timeout before verdicts had a third state
+        ):
+            b = self.rescore("with-1", [{"name": "c0", "id": "c0-v1", **undecided}])
+            self.assertEqual(b["gate"], "incomplete", undecided)
+            self.assertIn(
+                "check c0 could not decide", b["cases"]["case"]["reasons"]["with"]
+            )
+            self.assertEqual(
+                b["arms"]["with"]["checks"]["mean"], 1.0, "no verdict, no score"
+            )
+
+    def test_stale_check_results_stay_out_of_means_and_items(self) -> None:
+        b = self.bench("routine", [OK, OK, OK], check_id="c0-v2")
+        self.assertIsNone(b["arms"]["with"]["checks"]["mean"])
+        self.assertNotIn("c0", {i["name"] for i in b["items"] if i["kind"] == "check"})
+
+    def test_checks_rate_averages_runs_not_pooled_checks(self) -> None:
+        one = [{"name": "a", "passed": True}]
+        nine = [
+            {"name": f"c{i}", "passed": p}
+            for i, p in enumerate([True] * 4 + [False] * 5)
+        ]
+        self.assertAlmostEqual(report.checks_rate([one, nine]), (1 + 4 / 9) / 2)
+        self.assertIsNone(
+            report.checks_rate([[{"name": "a", "passed": None, "exit_code": None}]])
+        )
+
+    def test_a_changed_baseline_prompt_or_fixture_withholds_deltas(self) -> None:
+        current = self.bench("routine", [OK, OK, OK])
+        for key, value in (("baseline_prompt", "do not"), ("setup", "touch x")):
+            previous = json.loads(json.dumps(current))
+            previous["cases"]["case"]["plan"][key] = value
+            self.assertIsNotNone(report.incomparable(current, previous), key)
+
+    def test_a_subset_run_says_what_its_gates_cover(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        index = json.loads((self.out / "index.json").read_text())
+        (self.out / "index.json").write_text(json.dumps({**index, "eligible": 12}))
+        b = report.benchmark(self.out)
+        self.assertEqual((b["gate"], b["gate_reason"]), ("pass", "1 of 12 cases"))
+        self.assertIn("Subset: 1 of 12 cases in the split", report.markdown(b, None))
+
+    def test_an_incomplete_comparator_says_why(self) -> None:
+        b = self.bench("routine", [OK, OK, OK], old_runs=[OK, OK, result(graded=False)])
+        row = next(r for r in report.tables(b)[0][2] if r[0] == "case")
+        self.assertEqual(row[-1], "old=HEAD: ungraded")
+
+    def test_categories_count_cases_where_with_beats_its_comparator(self) -> None:
+        b = self.bench(
+            "challenge", [OK, OK, OK], old_runs=[OK, result(checks=False), OK]
+        )
+        self.assertEqual(
+            b["categories"]["challenge"]["versus"],
+            {"better": 1, "same": 0, "worse": 0, "not compared": 0},
+        )
+        self.assertEqual(report.tables(b)[1][2][0][-1], "1 better")
+
+    def test_a_failing_comparator_says_why(self) -> None:
+        b = self.bench("routine", [OK, OK, OK], old_runs=[result(checks=False)] * 3)
+        row = next(r for r in report.tables(b)[0][2] if r[0] == "case")
+        self.assertEqual(row[-1], "old=HEAD: failed: c0")
+
+    def test_an_unplanned_extra_result_changes_nothing(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        b = self.rescore(
+            "with-1",
+            [
+                {
+                    "name": "c0",
+                    "id": "c0-v1",
+                    "passed": True,
+                    "exit_code": 0,
+                    "output": "",
+                },
+                {
+                    "name": "old",
+                    "id": "x",
+                    "passed": False,
+                    "exit_code": 1,
+                    "output": "",
+                },
+            ],
+        )
+        self.assertEqual(b["gate"], "pass")
+
+    def test_a_known_failed_expectation_survives_a_partial_grading(self) -> None:
+        self.bench(
+            "control",
+            [OK, OK, result(expectations=False, exit_code=1)],
+            expectations=("x0", "x1"),
+        )
+        self.assertEqual(report.benchmark(self.out)["gate"], "fail")
+
+    def test_the_html_shows_only_planned_results_and_undecided_checks(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        b = self.rescore(
+            "with-1",
+            [
+                {
+                    "name": "c0",
+                    "id": "c0-v1",
+                    "passed": None,
+                    "exit_code": 125,
+                    "output": "",
+                },
+                {
+                    "name": "stale",
+                    "id": "x",
+                    "passed": False,
+                    "exit_code": 1,
+                    "output": "",
+                },
+            ],
+        )
+        page = report.html(b, self.out, None)
+        self.assertIn("undecided<td>check: c0", page)
+        self.assertNotIn("check: stale", page)
 
 
 if __name__ == "__main__":

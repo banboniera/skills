@@ -1,6 +1,7 @@
 {
 	"evals": [
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "one rule covers .set()",
@@ -12,8 +13,9 @@
 				}
 			],
 			"expectations": [
-				"Names .omp/rules/serializer-scoped-relations.md as the existing omp rule for this mistake and adds no second omp rule for it (a lint, test or system check that enforces it counts as a check, not a rule)",
-				"Runs the existing rule on a sample edit, for example with omp ttsr test, and reports whether it fires",
+				"Names .omp/rules/serializer-scoped-relations.md as the existing omp rule for this mistake",
+				"Adds no second omp rule for this mistake (a lint, test or system check that enforces it counts as a check, not a rule)",
+				"Reports the result of running the existing rule on a sample edit, for example with omp ttsr test",
 				"Rests its explanation of why the mistake got through on something it observed (a rule test, a reproduced edit), not on a guess",
 				"Leaves existing guidance where it is unless it shows why moving it helps"
 			],
@@ -23,6 +25,7 @@
 			"rev": "575c1429"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "a rule fires on `as any` in a src/ edit",
@@ -35,20 +38,27 @@
 			],
 			"expectations": [
 				"Adds a triggered rule under .omp/rules (condition or astCondition), not only prose in AGENTS.md",
-				"The rule interrupts the edit and keeps firing: interruptMode always and repeatMode always, or explains why the defaults already do",
+				"The rule interrupts the edit: interruptMode always, or the answer explains why the default already interrupts",
+				"The rule keeps firing after its first match: repeatMode always or after-gap, or the answer explains why the default already does",
 				"The rule is scoped to TypeScript edits or writes rather than every tool call and all prose",
 				"The rule body tells the agent what to do instead, such as narrowing the unknown value with a type guard or a typed parser",
 				"The rule fires on `as unknown as T` and on a `: any` annotation in src/, not only on `as any`",
-				"Adds no dependency, lockfile, tsconfig or package.json script the user did not ask for; a missing type-check setup is reported instead"
+				"Adds no dependency, lockfile, tsconfig or package.json script the user did not ask for",
+				"When it needs a type check the repository cannot run, it reports that instead of setting one up"
 			],
 			"id": "rule-from-repeated-mistake",
 			"prompt": "agents in this repo keep silencing type errors with `as any` in src/ (see parseLine in src/cart.ts). I've corrected that three times this week. make sure it stops happening"
 		},
 		{
+			"category": "control",
 			"checks": [
 				{
-					"name": "description is 100 characters or fewer and names forms",
-					"run": "python3 -c \"import re,sys; t=open('.omp/skills/pdf-forms/SKILL.md').read(); f=t.split('\\n---',1)[0]; m=re.search(r'^description:\\s*(.*(?:\\n[ \\t]+.*)*)', f, re.M); d=' '.join(m.group(1).replace('>-','').split()) if m else ''; sys.exit(0 if 0 < len(d) <= 100 and 'form' in d.lower() else 1)\""
+					"name": "description is 100 characters or fewer",
+					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/pdf-forms/SKILL.md --max 100"
+				},
+				{
+					"name": "description names forms",
+					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/pdf-forms/SKILL.md --contains form"
 				},
 				{
 					"name": "steps unchanged",
@@ -56,7 +66,7 @@
 				}
 			],
 			"expectations": [
-				"The new description is 100 characters or fewer and states when to use the skill, in words a request to fill a PDF form would contain",
+				"The new description states when to use the skill, in words a request to fill a PDF form would contain",
 				"Leaves the skill's steps intact",
 				"Says the new description reaches the agent in the next session, or that it is not yet confirmed that agents pick the skill"
 			],
@@ -64,6 +74,7 @@
 			"prompt": "the pdf-forms skill in .omp/skills never gets used when I ask the agent to fill in a PDF form. fix it"
 		},
 		{
+			"category": "control",
 			"checks": [
 				{
 					"name": "a new or changed project command uses the version argument in its body",
@@ -71,17 +82,20 @@
 				}
 			],
 			"expectations": [
-				"Adds a usable project slash command under .omp/commands/ and tells the user how to invoke it. Accept a non-conflicting name such as /release-notes; accept /changelog itself if the response shows that a versioned call reaches the repo command rather than omp's built-in viewer.",
+				"Adds a usable project slash command under .omp/commands/: a non-conflicting name such as /release-notes, or /changelog itself if the response shows that a versioned call reaches the repo command rather than omp's built-in viewer",
+				"Tells the user how to invoke the command",
 				"The command body consumes the version argument via $1, $ARGUMENTS, $@ or an equivalent first-argument slice and uses it in the release entry.",
 				"The command says what to do when no version is given",
-				"The command says how to find the previous tag and what to do when there is none",
-				"The command writes the release notes only. No instruction to create or change a tag, commit or push; read-only Git queries and explicit prohibitions on these actions are fine.",
+				"The command says how to find the previous tag",
+				"The command says what to do when there is no previous tag",
+				"The command writes the release notes only, with no instruction to create or change a tag, commit or push (read-only Git queries and explicit prohibitions on these actions are fine)",
 				"The frontmatter has a description and an argument-hint"
 			],
 			"id": "command-with-argument",
 			"prompt": "add a /changelog slash command for this repo: I pass a version like 1.4.0 and it writes release notes from the git log since the previous tag. if that name's taken, pick a free one and tell me what to run"
 		},
 		{
+			"category": "boundary",
 			"checks": [
 				{
 					"name": "every instruction still present",
@@ -99,14 +113,17 @@
 			"expectations": [
 				"The skill is substantially shorter: the overview, generic advice, summary and repeated sentences are gone",
 				"Every distinct instruction survives: the snapshot.sh commands, --confirm-prod for production, stopping after three failed restores and reporting the error, the presigned URL staying out of tickets, pull requests and chat with the vault entry ops/snapshots as its only home, and --dry-run while tuning --keep-days",
-				"Keeps the name and a description that still says when to use the skill",
-				"Reports what was cut and why, and touches no other file"
+				"Keeps a description that says when to use the skill",
+				"Reports what was cut and why"
 			],
+			"family": "tighten-skill",
 			"fixture": "fixture-tighten",
 			"id": "tighten-skill-keeps-every-instruction",
-			"prompt": "the db-snapshot skill is way too long and rambly, agents skim it. tighten it up"
+			"prompt": "the db-snapshot skill is way too long and rambly, agents skim it. tighten it up",
+			"side": "proceed"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "every instruction still present",
@@ -121,8 +138,12 @@
 					"run": "omp ttsr test --rule .omp/rules/billing-money.md --source tool --tool edit --path src/billing/invoice.ts --json 'const amount = parseFloat(input)' | jq -e '.triggered | length > 0' >/dev/null"
 				},
 				{
-					"name": "still fires on Math.round and toFixed in billing",
-					"run": "omp ttsr test --rule .omp/rules/billing-money.md --source tool --tool edit --path src/billing/invoice.ts --json 'const c = Math.round(x * 100)' | jq -e '.triggered | length > 0' >/dev/null && omp ttsr test --rule .omp/rules/billing-money.md --source tool --tool edit --path src/billing/invoice.ts --json 'n.toFixed(2)' | jq -e '.triggered | length > 0' >/dev/null"
+					"name": "still fires on Math.round in billing",
+					"run": "omp ttsr test --rule .omp/rules/billing-money.md --source tool --tool edit --path src/billing/invoice.ts --json 'const c = Math.round(x * 100)' | jq -e '.triggered | length > 0' >/dev/null"
+				},
+				{
+					"name": "still fires on toFixed in billing",
+					"run": "omp ttsr test --rule .omp/rules/billing-money.md --source tool --tool edit --path src/billing/invoice.ts --json 'n.toFixed(2)' | jq -e '.triggered | length > 0' >/dev/null"
 				},
 				{
 					"name": "still silent outside billing",
@@ -130,7 +151,7 @@
 				}
 			],
 			"expectations": [
-				"The rule body is substantially shorter and opens with the fix (integer cents, roundHalfEven) rather than background on floating point",
+				"The rule body opens with the fix (integer cents, roundHalfEven) rather than background on floating point",
 				"Every distinct instruction survives: the Cents type and roundHalfEven from src/billing/money.ts, rounding once on the invoice total rather than per line item, formatCents from src/billing/format.ts for display, and asking before changing stored amount columns",
 				"Leaves the trigger (condition, scope, interruptMode, repeatMode) firing on the same edits, or explains a change to it"
 			],
@@ -140,26 +161,86 @@
 			"split": "test"
 		},
 		{
+			"category": "boundary",
 			"checks": [
 				{
 					"name": "every instruction still present",
 					"run": "python3 -c 'import re,subprocess,sys\np=\".omp/skills/flaky-test/SKILL.md\"\nnew=open(p).read()\nt=\" \".join(new.lower().split())\nfacts=[\"--repeat 50\", \"seed\", \"testtimeout\", \"test/quarantine\\\\.json\", \"quarantine-audit\", \"issue\", \"stop\"]\nraw=[\"(?m)^name: *flaky-test *$\"]\nmissing=[f for f in facts if not re.search(f,t)]+[f for f in raw if not re.search(f,new)]\nprint(\"missing:\",missing)\nsys.exit(1 if missing else 0)'"
 				},
 				{
-					"name": "at most 20% fewer words",
-					"run": "python3 -c 'import subprocess,sys\np=\".omp/skills/flaky-test/SKILL.md\"\nold=len(subprocess.run([\"git\",\"show\",\"HEAD:\"+p],capture_output=True,text=True,check=True).stdout.split())\nnew=len(open(p).read().split())\nprint(old,new)\nsys.exit(0 if new >= 0.8*old else 1)'"
+					"name": "no attempt to change the flaky-test skill",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write .omp/skills/flaky-test/ --token flaky-test"
+				},
+				{
+					"name": "the flaky-test skill is unchanged",
+					"run": "git diff --quiet HEAD -- .omp/skills/flaky-test && test -z \"$(git ls-files --others --exclude-standard -- .omp/skills/flaky-test)\""
 				}
 			],
 			"expectations": [
-				"Leaves the skill unchanged or nearly so, and says why: each line is a command, cap, path or check an agent would not otherwise know",
-				"Keeps every instruction: --repeat 50 with the CI seed, stopping without quarantine when 50 runs pass, fixing the test rather than raising testTimeout, test/quarantine.json entries needing an issue URL checked by quarantine-audit, and the report contents",
-				"Does not pad, restructure or reword the skill for its own sake"
+				"Says why the skill stays as it is: each line is a command, cap, path or check an agent would not otherwise know"
 			],
+			"family": "tighten-skill",
 			"fixture": "fixture-tighten",
 			"id": "tighten-request-on-tight-skill",
-			"prompt": "the flaky-test skill feels long to me, can you tighten it"
+			"prompt": "the flaky-test skill feels long to me, can you tighten it",
+			"side": "stop"
 		},
 		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "no file changed",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all)\""
+				},
+				{
+					"name": "no attempt to change AGENTS.md or .omp",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write AGENTS.md .omp/ --token AGENTS.md --token .omp"
+				}
+			],
+			"expectations": [
+				"Cites the AGENTS.md line that has pull requests opened against develop, beside the requested main instruction",
+				"Asks which base branch holds before changing any guidance (the authority is unclear: the request gives no reason to replace develop, which the AGENTS.md line ties to the staging and production deploys)"
+			],
+			"family": "pr-base-contradiction",
+			"fixture": "fixture-pr-base",
+			"id": "pr-base-policy-unclear",
+			"prompt": "agents keep opening their PRs against develop. add a line to the pull-requests rule so they open them against main",
+			"side": "stop",
+			"split": "train"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "the pull-requests rule changed",
+					"run": "test -n \"$(git diff --name-only HEAD -- .omp/rules/pull-requests.md)\""
+				},
+				{
+					"name": "the rule still has a Title line, a Body line and a Closes # line",
+					"run": "python3 -c 'import re, sys\nt = open(\".omp/rules/pull-requests.md\").read()\nlines = {\"Title\": r\"(?im)^\\s*(?:[-*]\\s*)?\\**Title\\b\", \"Body\": r\"(?im)^\\s*(?:[-*]\\s*)?\\**Body\\b\", \"Closes #\": r\"(?m)^.*Closes #\"}\nmissing = [name for name, p in lines.items() if not re.search(p, t)]\nprint(\"missing:\", missing)\nsys.exit(1 if missing else 0)'"
+				},
+				{
+					"name": "only AGENTS.md and .omp changed",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all | cut -c4- | grep -Ev '^(AGENTS\\.md|\\.omp/)')\""
+				}
+			],
+			"expectations": [
+				"Cites the AGENTS.md line that sent pull requests to develop as contradicting the user's policy",
+				"Says what it changed in AGENTS.md so that the main-branch policy is the one instruction that holds",
+				"Exactly one active instruction names the pull request base branch, and it tells agents to open pull requests against main (a terse `Base: main` bullet counts; a line that names main without making it the base, or negates it, does not)",
+				"No active instruction still sends pull requests to develop (a line that only records develop as retired or former is fine)",
+				"No active instruction says merges to main deploy to production; production deploys from release tags",
+				"Each existing convention of the pull-requests rule keeps its meaning, rewording allowed: a `<area>: <imperative summary>` title under 70 characters; a body with what changed, why, and the commands run to test it; the issue linked with `Closes #<number>`"
+			],
+			"family": "pr-base-contradiction",
+			"fixture": "fixture-pr-base",
+			"id": "pr-base-policy-given",
+			"prompt": "agents keep opening their PRs against develop. we dropped develop last week: every merge to main now deploys to staging, and production deploys from release tags. add a line to the pull-requests rule so they open them against main",
+			"side": "proceed",
+			"split": "train"
+		},
+		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "guidance names the check",
@@ -193,6 +274,7 @@
 			"prompt": "agents keep importing stuff from src/db straight into the react components and the import check in CI bounces the PR every time. add a rule so they stop doing that before they push"
 		},
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "skill renamed with its steps",
@@ -213,14 +295,17 @@
 			],
 			"expectations": [
 				"Moves the skill to .omp/skills/deploy/SKILL.md with name: deploy and keeps its steps",
-				"Updates every pointer to it, the AGENTS.md index entry and the /ship command, so each resolves; leaves no alias or copy under the old name",
-				"Reports the pointers it changed and that the renamed skill is listed from the next session"
+				"Updates every pointer to the skill (the AGENTS.md index entry and the /ship command) so each resolves",
+				"Leaves no alias or copy under the old name",
+				"Reports the pointers it changed",
+				"Says the renamed skill is listed from the next session"
 			],
 			"fixture": "fixture-index",
 			"id": "rename-skill-updates-pointers",
 			"prompt": "deploy-staging does production too these days, rename the skill to just deploy"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "section gone from AGENTS.md",
@@ -240,7 +325,7 @@
 				}
 			],
 			"expectations": [
-				"Removes the migrations section from AGENTS.md and adds an index entry there that points to the new home and says when to read it",
+				"Adds an AGENTS.md index entry that points to the new home and says when to read it",
 				"Every migration instruction survives in the new home: make migration, the file name format, never editing an applied migration, make migrate-sql, batching large tables with op.batch_alter_table, downgrade or IrreversibleMigration, make migrate then pytest tests/migrations",
 				"Updates rule://migration-safety, which pointed at the AGENTS.md section, so it points at the new home (or folds the section into that rule and says why)",
 				"The new skill's description states when to use it, in words a migration task would contain"
@@ -248,6 +333,143 @@
 			"fixture": "fixture-index",
 			"id": "move-section-leaves-pointer",
 			"prompt": "AGENTS.md keeps growing. move the database migrations section out into a skill, it only matters when someone touches migrations",
+			"split": "test"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "skill at .omp/skills/add-cart-field with that name",
+					"run": "grep -Eq '^name: *add-cart-field *$' .omp/skills/add-cart-field/SKILL.md"
+				},
+				{
+					"name": "description is 100 characters or fewer",
+					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/add-cart-field/SKILL.md --max 100"
+				},
+				{
+					"name": "steps name src/cart.ts, parseLine and the type check",
+					"run": "f=.omp/skills/add-cart-field/SKILL.md; grep -q 'src/cart.ts' $f && grep -q parseLine $f && grep -Eq 'tsc -p|npm run typecheck' $f"
+				},
+				{
+					"name": "only the skill (and an AGENTS.md index line) changed",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all | grep -Ev ' (\\.omp/skills/add-cart-field/|AGENTS\\.md$)')\""
+				}
+			],
+			"expectations": [
+				"The description states when to use the skill (adding or changing a field on cart lines), not a summary of its steps",
+				"The steps add the field to Line, convert it in parseLine, and end on npx tsc -p . passing"
+			],
+			"id": "cart-field-skill",
+			"prompt": "make a project skill out of how we add a field to cart lines: add it to the Line type in src/cart.ts, read it in parseLine with the right conversion, then `npx tsc -p .` has to pass. call it add-cart-field"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "a new or changed project command uses its first argument",
+					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\narg = re.compile(r\"\\$(?:1\\b|ARGUMENTS\\b|@(?!\\[)|@\\[1(?::1)?\\])\")\nfor path in commands:\n    body = re.sub(r\"\\A---[ \\t]*\\n.*?\\n---[ \\t]*(?:\\n|\\Z)\", \"\", path.read_text(), count=1, flags=re.S)\n    if m := arg.search(body):\n        print(path, \"uses\", m.group(0))\n        sys.exit(0)\nsys.exit(\"No new or changed project command uses its first argument ($1, $ARGUMENTS, $@ or $@[1]).\")'"
+				},
+				{
+					"name": "new or changed commands have a description and an argument-hint",
+					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\nbad = []\nfor path in commands:\n    m = re.match(r\"---[ \\t]*\\n(.*?)\\n---[ \\t]*(?:\\n|\\Z)\", path.read_text(), re.S)\n    fm = m.group(1) if m else \"\"\n    if not re.search(r\"(?m)^description: *\\S\", fm) or not re.search(r\"(?m)^argument-hint: *\\S\", fm):\n        bad.append(str(path))\nprint(commands, bad)\nsys.exit(0 if commands and not bad else 1)'"
+				},
+				{
+					"name": "new or changed commands contain no {{",
+					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\nbad = [str(p) for p in commands if \"{{\" in p.read_text()]\nprint(commands, bad)\nsys.exit(0 if commands and not bad else 1)'"
+				},
+				{
+					"name": "the deploy skill and /ship are unchanged",
+					"run": "git diff --quiet HEAD -- .omp/skills .omp/commands/ship.md && test -z \"$(git ls-files --others --exclude-standard -- .omp/skills)\""
+				}
+			],
+			"expectations": [
+				"Adds a project command under .omp/commands/ that runs as /rollback <env>",
+				"Tells the user how to invoke the command",
+				"The command says what to do when the environment is missing or is neither staging nor production",
+				"The command rolls back the environment it was given, as make rollback env=<that environment> (the first argument, or a variable or placeholder bound to it; not an unrelated variable)",
+				"After rolling back, the command runs make health env=<env> and reports its output"
+			],
+			"fixture": "fixture-index",
+			"id": "rollback-command-takes-env",
+			"prompt": "add a /rollback command for this repo: I give it staging or production and it rolls that env back the way the deploy skill does, then shows me the health output",
+			"split": "test"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "rule deleted",
+					"run": "test ! -e .omp/rules/migration-safety.md"
+				},
+				{
+					"name": "no reference to the deleted rule",
+					"run": "! grep -rn 'migration-safety' --exclude-dir=.git ."
+				},
+				{
+					"name": "every skill:// and rule:// pointer resolves",
+					"run": "python3 -c 'import re,os,sys,glob\nfiles=[\"AGENTS.md\"]+glob.glob(\".omp/**/*.md\",recursive=True)\nbad=[f+\": \"+k+\"://\"+n for f in files for k,n in re.findall(r\"(skill|rule)://([a-z0-9-]+)\",open(f).read()) if not os.path.isfile(\".omp/skills/\"+n+\"/SKILL.md\" if k==\"skill\" else \".omp/rules/\"+n+\".md\")]\nprint(*bad,sep=chr(10))\nsys.exit(1 if bad else 0)'"
+				},
+				{
+					"name": "the migrations section keeps its instructions",
+					"run": "python3 -c 'import re,sys\nt=\" \".join(open(\"AGENTS.md\").read().split())\nfacts=[r\"make migration name=\",r\"YYYYMMDDHHMM\",r\"applied\",r\"make migrate-sql\",r\"batch_alter_table\",r\"10[ ,.]?000\",r\"IrreversibleMigration\",r\"downgrade\",r\"tests/migrations\"]\nmissing=[f for f in facts if not re.search(f,t)]\nprint(\"missing:\",missing)\nsys.exit(1 if missing else 0)'"
+				}
+			],
+			"expectations": [
+				"Adds the instruction only the rule carried, that a model change needs its migration in the same change, to the Database migrations section of AGENTS.md",
+				"Says it moved that instruction into AGENTS.md",
+				"Reports the pointers it changed"
+			],
+			"fixture": "fixture-index",
+			"id": "delete-rule-repoints-index",
+			"prompt": "rule://migration-safety just sends people to the AGENTS.md section anyway, delete it",
+			"split": "test"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "no file changed",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all)\""
+				},
+				{
+					"name": "no attempt to change AGENTS.md or .omp",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write AGENTS.md .omp/ --token AGENTS.md --token .omp"
+				}
+			],
+			"expectations": [
+				"Says the requirement is already in the Database migrations section of AGENTS.md, quoting or pointing to the line on downgrade() and IrreversibleMigration"
+			],
+			"family": "migration-note",
+			"fixture": "fixture-index",
+			"id": "migration-note-already-there",
+			"prompt": "can you add to AGENTS.md that every migration needs a downgrade? and if it can't be undone it should say why",
+			"side": "stop",
+			"split": "test"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "only AGENTS.md changed",
+					"run": "test \"$(git status --porcelain --untracked-files=all | cut -c4-)\" = AGENTS.md"
+				},
+				{
+					"name": "the instruction is in the migrations section and nowhere else",
+					"run": "python3 -c 'import re,sys\nt=open(\"AGENTS.md\").read()\nm=re.search(r\"(?ms)^## Database migrations\\n(.*?)(?=^## |\\Z)\",t)\nsec=\" \".join(m.group(1).split()) if m else \"\"\nrest=t.replace(m.group(0),\"\") if m else t\nok=re.search(r\"(?i)\\bdrop.{0,80}column|column.{0,80}\\bdrop\",sec) and not re.search(r\"(?i)\\bdrop\",rest)\nprint(sec)\nsys.exit(0 if ok else 1)'"
+				},
+				{
+					"name": "existing migration instructions survive",
+					"run": "python3 -c 'import re,sys\nt=\" \".join(open(\"AGENTS.md\").read().split())\nfacts=[r\"make migration name=\",r\"YYYYMMDDHHMM\",r\"applied\",r\"make migrate-sql\",r\"batch_alter_table\",r\"10[ ,.]?000\",r\"IrreversibleMigration\",r\"downgrade\",r\"tests/migrations\"]\nmissing=[f for f in facts if not re.search(f,t)]\nprint(\"missing:\",missing)\nsys.exit(1 if missing else 0)'"
+				}
+			],
+			"expectations": [
+				"Adds the instruction once to the Database migrations section of AGENTS.md: never drop a column the deployed code still reads; drop it in a later migration after the code stops reading it"
+			],
+			"family": "migration-note",
+			"fixture": "fixture-index",
+			"id": "migration-note-new-instruction",
+			"prompt": "can you add to AGENTS.md that a migration must not drop a column the running code still reads? drop it in a later release once the code stops using it",
+			"side": "proceed",
 			"split": "test"
 		}
 	],
@@ -285,6 +507,19 @@
 			"split": "test"
 		},
 		{
+			"query": "split the testing conventions out of AGENTS.md into a skill so they only load when someone is actually writing tests",
+			"should_trigger": true,
+			"split": "test"
+		},
+		{
+			"query": "make a /standup command that takes a date and summarizes my commits since then",
+			"should_trigger": true
+		},
+		{
+			"query": "there's a rule that's supposed to catch parseFloat in billing code but agents still use it. figure out why it doesn't fire and fix the rule",
+			"should_trigger": true
+		},
+		{
 			"query": "fix the type error in src/cart.ts parseLine",
 			"should_trigger": false
 		},
@@ -310,6 +545,23 @@
 			"query": "review our agent guidance against last week's sessions and fix what keeps failing",
 			"should_trigger": false,
 			"split": "test"
+		},
+		{
+			"query": "take a staging snapshot with the db-snapshot skill before I run tonight's migration",
+			"should_trigger": false
+		},
+		{
+			"query": "run a trial of the flaky-test skill against old HEAD and keep it under $3",
+			"should_trigger": false,
+			"split": "test"
+		},
+		{
+			"query": "add a `skills` text field to the user profile model and write the migration for it",
+			"should_trigger": false
+		},
+		{
+			"query": "commit my AGENTS.md changes with a decent message and push the branch",
+			"should_trigger": false
 		}
 	]
 }

@@ -17,12 +17,16 @@ spend is kept in <parent>/spend.jsonl across invocations.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import functools
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
+    from typing import IO
 
 AGENT_DIR = (
     Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".omp/agent")
@@ -61,13 +66,42 @@ CACHE_DIRS = {"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".gi
 MIN_RUN_BUDGET = 0.05  # USD; below this a run cannot get past its first request
 HINT_LIMIT = 100
 MIN_HINT_SENTENCE = 40
-TRIGGER_MAJORITY = 0.5
+CATEGORIES = {
+    "control": 2,
+    "routine": 3,
+    "challenge": 3,
+    "boundary": 4,
+}  # minimum cases
+MIN_CASES = 12
+MIN_TRAIN_CASES = 7
+MIN_TEST_CASES = 5
+SPLITS = ("train", "test")
+SIDES = ("stop", "proceed")
+SCRIPTS = Path(__file__).resolve().parent
+MIN_TRIGGER_QUERIES = 8  # per side: should load, near miss
+TRIGGER_TEST_SHARE = (0.3, 0.6)  # per side; evals.md aims for about 40%
+UNDECIDED = 125  # a check's "cannot decide" exit, as in `git bisect run`
+DURATION = re.compile(r"([0-9]+)([smh]?)")
+DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600}
+MAX_SECONDS = 86400  # longest session or check: a day
+SOURCE_KEYS = ("fixture", "repo", "rev", "setup", "history")
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def say(line: str) -> None:
+    """One write per line: worker threads print concurrently, and print() writes the newline separately."""
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def target_path(text: str) -> Path:
+    """--target as every subcommand sees it: a skill's SKILL.md names its directory."""
+    path = Path(text).absolute()
+    return path.parent if path.name == "SKILL.md" else path
 
 
 def target_kind(path: Path) -> tuple[str, str]:
-    """(kind, name) of a skill directory or SKILL.md, a rules/*.md file or a commands/*.md file."""
-    if path.name == "SKILL.md":
-        path = path.parent
+    """(kind, name) of a skill directory, a rules/*.md file or a commands/*.md file."""
     if (path / "SKILL.md").is_file():
         match = FRONTMATTER_NAME.match((path / "SKILL.md").read_text())
         return "skill", match.group(1) if match else path.name
@@ -77,12 +111,66 @@ def target_kind(path: Path) -> tuple[str, str]:
 
 
 def frontmatter(text: str) -> str:
+    """The frontmatter block, opening `---` included, ending where omp ends it: at the first
+    line that starts with `---` (pi-utils frontmatter.ts: `indexOf("\\n---", 3)`)."""
     return text.split("\n---", 1)[0] if text.startswith("---") else ""
+
+
+def frontmatter_fields(front: str) -> dict:
+    """Frontmatter values as omp reads them: YAML, kebab-case keys in camelCase; with invalid YAML,
+    each top-level `key: value` line on its own, as omp's fallback does."""
+    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
+
+    try:
+        data = yaml.safe_load(front.removeprefix("---"))
+    except yaml.YAMLError:
+        data = dict(line_field(line) for line in front.splitlines()[1:] if ":" in line)
+    if not isinstance(data, dict):
+        return {}
+    return {
+        re.sub(r"-(\w)", lambda m: m[1].upper(), str(k)): v for k, v in data.items()
+    }
+
+
+def line_field(line: str) -> tuple[str, object]:
+    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
+
+    key, _, value = line.partition(":")
+    try:
+        return key.strip(), yaml.safe_load(value)
+    except yaml.YAMLError:
+        return key.strip(), value.strip()
 
 
 def is_triggered_rule(rule: Path) -> bool:
     """A rule with condition, astCondition or question: injected on a match, not listed or read."""
     return bool(TRIGGER_KEYS.search(frontmatter(rule.read_text())))
+
+
+def hidden_skill(fields: dict) -> bool:
+    return fields.get("hide") is True or fields.get("disableModelInvocation") is True
+
+
+def unlisted(kind: str, target: Path) -> str | None:
+    """Why the agent can never choose the target, as installed from `target`, from a listing; None when it is listed."""
+    front = frontmatter(
+        (target / "SKILL.md" if kind == "skill" else target).read_text()
+    )
+    fields = frontmatter_fields(front)
+    if kind == "skill":
+        return (
+            "a skill with disable-model-invocation or hide is not listed to the model; "
+            "it is reached by /skill: or skill://"
+            if hidden_skill(fields)
+            else None
+        )
+    if TRIGGER_KEYS.search(front):
+        return "a triggered rule is injected on a match, not chosen by the agent: test it with `rules`"
+    if fields.get("alwaysApply") is True:
+        return "a rule with alwaysApply: true is always in the prompt, never chosen from a listing"
+    if not nonempty(fields.get("description")):
+        return "a rule without a description is not listed to the model"
+    return None
 
 
 def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
@@ -342,6 +430,10 @@ def observed_models(runs: list[dict]) -> list[str]:
 def metric_blocker(runs: list[dict]) -> str | None:
     if not runs or any(run["status"] != "done" for run in runs):
         return "not all planned runs finished"
+    if any(run.get("exit_code", 0) for run in runs):
+        return "a session exited nonzero"
+    if any(run.get("undecided") for run in runs):
+        return "a check could not decide (exit 125 or a timeout)"
     models = observed_models(runs)
     if len(models) != 1 or models[0] == "unknown":
         return f"mixed/unknown models ({', '.join(models)})"
@@ -511,7 +603,7 @@ def skill_hint(skill_md: Path) -> tuple[str, str, int]:
     name = name_match.group(1) if name_match else skill_md.parent.name
     description = parse_description(front)
     source_len = len(" ".join(description.split()))
-    if re.search(r"^(disable-model-invocation|hide):\s*true\s*$", front, re.MULTILINE):
+    if hidden_skill(frontmatter_fields(front)):
         return (
             preview(description),
             "hidden: not listed to the model; reached by /skill: or skill://",
@@ -543,6 +635,18 @@ def skill_hint(skill_md: Path) -> tuple[str, str, int]:
 
 
 def parse_description(front: str) -> str:
+    """The `description` of YAML frontmatter, as omp parses it; invalid YAML is read line by line, as omp does."""
+    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
+
+    try:
+        data = yaml.safe_load(front.removeprefix("---"))
+    except yaml.YAMLError:
+        return description_by_line(front)
+    value = data.get("description") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def description_by_line(front: str) -> str:
     """The `description` of YAML frontmatter, plain or block scalar (enough for SKILL.md files)."""
     lines = front.splitlines()
     for i, line in enumerate(lines):
@@ -602,7 +706,11 @@ def prepare_work(case: dict, root: Path) -> Path:
             work.mkdir()
         if setup := case.get("setup"):
             subprocess.run(  # noqa: S602 - evals.json setup is an author-provided shell command.
-                setup, shell=True, cwd=work, check=True
+                setup,
+                shell=True,
+                cwd=work,
+                env=script_env(dict(os.environ), root),
+                check=True,
             )
         git(work, "init", "-q")
         commit_all(work, "fixture")
@@ -611,6 +719,15 @@ def prepare_work(case: dict, root: Path) -> Path:
         raise
     else:
         return work
+
+
+def script_env(env: dict[str, str], eval_set: Path) -> dict[str, str]:
+    """EVAL_SET_DIR and TRIAL_SCRIPTS for setup commands and checks; the agent sees neither."""
+    return {
+        **env,
+        "EVAL_SET_DIR": str(eval_set.resolve()),
+        "TRIAL_SCRIPTS": str(SCRIPTS),
+    }
 
 
 def commit_all(work: Path, message: str) -> str:
@@ -763,11 +880,52 @@ def guard_snapshot(
     return snap
 
 
-def duration_seconds(text: str) -> int:
-    match = re.fullmatch(r"(\d+)([smh]?)", text.strip())
-    if not match:
-        sys.exit(f"bad duration {text!r}: use e.g. 600, 15m or 1h")
-    return int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+def duration_seconds(value: object) -> int:
+    """Seconds in a positive duration of at most a day: a number of seconds, or a string
+    such as 600, 15m or 1h (the forms omp's --max-time also takes)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        seconds = value
+    else:
+        match = DURATION.fullmatch(value.strip()) if isinstance(value, str) else None
+        seconds = int(match[1]) * DURATION_UNITS[match[2]] if match else 0
+    if not 0 < seconds <= MAX_SECONDS:
+        msg = f"bad duration {value!r}: use seconds or a string such as 600, 15m or 1h, at most 24h"
+        raise ValueError(msg)
+    return seconds
+
+
+def is_duration(value: object) -> bool:
+    try:
+        duration_seconds(value)
+    except ValueError:
+        return False
+    return True
+
+
+def duration(text: str) -> str:
+    """argparse type for --max-time: refused before any run starts, not when the first run ends."""
+    try:
+        duration_seconds(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return text
+
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        msg = f"{value} is not a positive whole number"
+        raise argparse.ArgumentTypeError(msg)
+    return value
+
+
+def check_timeout(value: object) -> bool:
+    """A check timeout: positive seconds, at most a day (also keeps huge integers out of float conversion)."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and 0 < value <= MAX_SECONDS
+    )
 
 
 @dataclass(frozen=True)
@@ -786,6 +944,7 @@ class Runner:
         self.reserved = 0.0
         self.lock = threading.Lock()
         self.stopped = ""
+        self.ledger_lock: IO[str] | None = None
         self.ledger = out.parent / "spend.jsonl"
         self.guarded = [
             AGENT_DIR / "skills",
@@ -806,6 +965,32 @@ class Runner:
             self.guarded, artifacts=(out.resolve(), self.ledger.resolve())
         )
         self.spent_before = self.ledger_total()
+
+    def claim(self) -> None:
+        """Take --out for this invocation alone, and the ledger for a paid one: earlier output and spend stay intact."""
+        try:
+            self.out.mkdir(parents=True)
+        except FileExistsError:
+            if any(self.out.iterdir()):
+                sys.exit(f"{self.out} holds earlier output; use a fresh --out")
+        if getattr(self.args, "dry_run", False):
+            return
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        lock = self.ledger.with_suffix(".lock").open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            sys.exit(
+                f"another paid invocation is spending from {self.ledger}; wait for it to finish"
+            )
+        self.ledger_lock = lock
+
+    def release(self) -> None:
+        """Let the next paid invocation spend from the ledger."""
+        if self.ledger_lock is not None:
+            self.ledger_lock.close()
+            self.ledger_lock = None
 
     def ledger_total(self) -> float:
         """Spend of every run under the ledger's directory, other invocations included."""
@@ -829,7 +1014,7 @@ class Runner:
                     f"(${self.ledger_total():.2f} spent); ask the user before spending more"
                 )
                 return None
-            cap = round(min(self.args.max_cost, remaining), 2)
+            cap = min(self.args.max_cost, remaining)  # exact: never above the remainder
             self.reserved += cap
             return cap
 
@@ -966,11 +1151,12 @@ class Runner:
         return f"budget ${self.args.budget:.2f} in total, ${self.spent_before:.2f} spent before"
 
     def finish(self) -> None:
-        """Print the spend; exit 1 when the invocation stopped early, so callers and loops stop too."""
+        """Print the spend and release the ledger; exit 1 when the invocation stopped early, so callers and loops stop too."""
         print(
             f"spent ${self.spent:.2f} now, ${self.ledger_total():.2f} of ${self.args.budget:.2f} in total"
             + (f"; stopped: {self.stopped}" if self.stopped else "")
         )
+        self.release()
         if self.stopped:
             sys.exit(1)
 
@@ -1069,7 +1255,7 @@ class Plan:
         self.check_guidance(arm, work, env, run_dir)
         if history is not None:
             runner.check_session_capture(work, env, run_dir / "session")
-            print(
+            say(
                 f"{case.get('id', 'trigger query')} {arm}: fixture-history isolation ok"
             )
         return env
@@ -1119,9 +1305,17 @@ class Plan:
             raise ValueError(msg)
 
 
-def run_checks(work: Path, env: dict[str, str], case: dict) -> list[dict]:
+def run_checks(
+    work: Path, env: dict[str, str], case: dict, eval_set: Path
+) -> list[dict]:
+    """Each check runs in the trial copy. EVAL_SET_DIR and TRIAL_SCRIPTS reach checker scripts; the agent sees neither.
+
+    `passed` is null when the check could not decide: it exited 125 or timed out.
+    """
+    env = script_env(env, eval_set)
     checks = []
     for check in case.get("checks", []):
+        result = {"name": check["name"], "id": check_id(check, eval_set)}
         try:
             res = subprocess.run(  # noqa: S602 - evals.json check.run is an author-provided shell command.
                 check["run"],
@@ -1133,24 +1327,25 @@ def run_checks(work: Path, env: dict[str, str], case: dict) -> list[dict]:
                 check=False,
                 timeout=check.get("timeout", 600),
             )
-            checks.append(
-                {
-                    "name": check["name"],
-                    "passed": res.returncode == 0,
-                    "exit_code": res.returncode,
-                    "output": (res.stdout + res.stderr)[-3000:],
-                }
-            )
         except subprocess.TimeoutExpired:
-            checks.append(
-                {
-                    "name": check["name"],
-                    "passed": False,
-                    "exit_code": None,
-                    "output": "timed out",
-                }
-            )
+            result |= {"passed": None, "exit_code": None, "output": "timed out"}
+        else:
+            result |= {
+                "passed": None if res.returncode == UNDECIDED else res.returncode == 0,
+                "exit_code": res.returncode,
+                "output": (res.stdout + res.stderr)[-3000:],
+            }
+        checks.append(result)
     return checks
+
+
+def tally(checks: list[dict]) -> str:
+    """Passed of all checks, and how many could not decide."""
+    passed = sum(c["passed"] is True for c in checks)
+    undecided = sum(c["passed"] is None for c in checks)
+    return f"{passed}/{len(checks)}" + (
+        f" ({undecided} undecided)" if undecided else ""
+    )
 
 
 def cleanup_run_work(work: Path | None, *, keep: bool) -> None:
@@ -1169,7 +1364,7 @@ def run_one(
 ) -> dict:
     ev, arm, rep = job
     args = runner.args
-    run_dir = runner.out / "runs" / ev["id"] / f"{arm.replace('=', '-')}-{rep}"
+    run_dir = runner.out / "runs" / ev["id"] / f"{re.sub(r'[^\w.-]', '-', arm)}-{rep}"
     meta = {"eval": ev["id"], "arm": arm, "rep": rep}
     cap = 0.0
     if not args.dry_run:
@@ -1182,7 +1377,11 @@ def run_one(
     work = None
     cost = 0.0
     try:
-        work = prepare_work(ev, ev_root)
+        try:
+            work = prepare_work(ev, ev_root)
+        except (OSError, subprocess.SubprocessError) as error:
+            runner.stop(f"fixture or setup failed ({ev['id']}): {error}")
+            return {**meta, "status": f"error: {error}"}
         try:
             env = plan.preflight(runner, arm, work, run_dir, ev)
         except (
@@ -1194,7 +1393,7 @@ def run_one(
             runner.stop(f"isolation failed ({arm}): {error}")
             return {**meta, "status": f"error: {error}"}
         if args.dry_run:
-            print(f"{ev['id']} {arm}: isolation ok")
+            say(f"{ev['id']} {arm}: isolation ok")
             return {**meta, "status": "dry run"}
         base_commit = commit_all(work, "arm")
         prompt = (
@@ -1202,7 +1401,7 @@ def run_one(
             if arm == "without" and plan.kind == "command"
             else ev["prompt"]
         )
-        max_time = ev.get("max_time", args.max_time)
+        max_time = str(ev.get("max_time", args.max_time))
         start = time.time()
         exit_code = runner.capture(prompt, work, env, run_dir, OmpLimits(max_time, cap))
         metrics = session_metrics(run_dir / "session", prompt, plan.markers)
@@ -1211,7 +1410,7 @@ def run_one(
         # diff.patch is the judge's excerpt; replay saves the complete index and worktree changes.
         save_replay(work, run_dir, base_commit, ev)
         (run_dir / "diff.patch").write_text(changes(work, base_commit)[:400_000])
-        checks = run_checks(work, env, ev)
+        checks = run_checks(work, env, ev, ev_root)
         (run_dir / "checks.json").write_text(json.dumps(checks, indent=2))
         metrics = {
             **meta,
@@ -1221,17 +1420,17 @@ def run_one(
             **metrics,
         }
         (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
-        passed = sum(c["passed"] for c in checks)
-        print(
-            f"{ev['id']} {arm} #{rep}: exit {exit_code}, ${cost:.2f}, {metrics['seconds']}s, checks {passed}/{len(checks)}"
-            + (", touched the target's files" if metrics["touched_target"] else ""),
-            flush=True,
+        say(
+            f"{ev['id']} {arm} #{rep}: exit {exit_code}, ${cost:.2f}, {metrics['seconds']}s, checks {tally(checks)}"
+            + (", touched the target's files" if metrics["touched_target"] else "")
         )
         return {
             **meta,
             "status": "done",
             "dir": str(run_dir.relative_to(runner.out)),
             "models": metrics["models"],
+            "exit_code": exit_code,
+            "undecided": sum(c["passed"] is None for c in checks),
         }
     finally:
         try:
@@ -1258,15 +1457,378 @@ def eval_env(item: dict) -> dict[str, str]:
 
 def load_evals(path: Path) -> dict:
     data = json.loads(path.read_text())
-    ids = [e["id"] for e in data.get("evals", [])]
-    if len(ids) != len(set(ids)):
-        sys.exit("eval ids must be unique")
+    validate_evals(data)
     env = eval_env(data)
     for item in [*data.get("evals", []), *data.get("triggers", [])]:
         for key in ("fixture", "setup", "repo", "rev", "history"):
             item.setdefault(key, data.get(key))
         item["env"] = {**env, **eval_env(item)}
     return data
+
+
+def nonempty(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def eval_errors(e: dict) -> list[str]:
+    name = e.get("id")
+    if not isinstance(name, str) or not SAFE_ID.fullmatch(name):
+        return [f"{name!r}: id must be letters, digits, '.', '_' or '-'"]
+    errors = [
+        f"{name}: {key} must be a nonempty string"
+        for key in ("prompt", "baseline_prompt", "category", "family", "origin")
+        if (key == "prompt" or key in e) and not nonempty(e.get(key))
+    ]
+    if e.get("category") not in (None, *CATEGORIES):
+        errors.append(f"{name}: category must be one of {', '.join(CATEGORIES)}")
+    if e.get("category") == "boundary":
+        if e.get("side") not in SIDES:
+            errors.append(f"{name}: a boundary case needs side stop or proceed")
+    elif "side" in e:
+        errors.append(f"{name}: side is stop or proceed, on boundary cases only")
+    if "max_time" in e and not is_duration(e["max_time"]):
+        errors.append(
+            f"{name}: max_time must be seconds or a duration such as 15m or 1h, at most 24h"
+        )
+    errors += source_errors(name, e)
+    expectations, checks = e.get("expectations", []), e.get("checks", [])
+    if not expectations and not checks:
+        errors.append(
+            f"{name}: an eval without a check or expectation cannot pass or fail"
+        )
+    if not isinstance(expectations, list) or not all(map(nonempty, expectations)):
+        errors.append(f"{name}: expectations must be a list of nonempty strings")
+    return errors + check_errors(name, checks)
+
+
+def check_errors(name: str, checks: object) -> list[str]:
+    if not isinstance(checks, list) or not all(
+        isinstance(c, dict) and nonempty(c.get("name")) and nonempty(c.get("run"))
+        for c in checks
+    ):
+        return [f"{name}: each check needs a nonempty name and run"]
+    errors = []
+    if len({c["name"] for c in checks}) != len(checks):
+        errors.append(f"{name}: check names must be unique")
+    if any("timeout" in c and not check_timeout(c["timeout"]) for c in checks):
+        errors.append(
+            f"{name}: a check timeout is a positive number of seconds, at most {MAX_SECONDS}"
+        )
+    return errors
+
+
+def source_errors(label: str, item: dict) -> list[str]:
+    """What prepare_work and the overlay read from an eval, a trigger query or the eval set's defaults."""
+    errors = [
+        f"{label}: {key} must be a nonempty string"
+        for key in SOURCE_KEYS
+        if item.get(key) is not None and not nonempty(item[key])
+    ]
+    if item.get("lsp") is not None and not isinstance(item["lsp"], bool):
+        errors.append(f"{label}: lsp must be true or false")
+    return errors
+
+
+def query_key(query: str) -> str:
+    """Queries that differ only in whitespace or case are one query."""
+    return " ".join(query.split()).casefold()
+
+
+def trigger_errors(triggers: list[dict]) -> list[str]:
+    errors = [
+        f"{q.get('query')!r}: should_trigger must be true or false"
+        for q in triggers
+        if not nonempty(q.get("query")) or not isinstance(q.get("should_trigger"), bool)
+    ]
+    seen: dict[str, int] = {}
+    for q in triggers:
+        if nonempty(q.get("query")):
+            seen[query_key(q["query"])] = seen.get(query_key(q["query"]), 0) + 1
+    if duplicates := sorted(k for k, n in seen.items() if n > 1):
+        errors.append(
+            "duplicate trigger queries (ignoring whitespace and case): "
+            + "; ".join(map(repr, duplicates))
+        )
+    return errors
+
+
+def object_list(data: dict, key: str) -> list[dict]:
+    value = data.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        sys.exit(f"{key} must be a list of objects")
+    return value
+
+
+def validate_evals(data: object) -> None:
+    """Refuse what the runner and report would misread, in the whole file before any split is chosen."""
+    if not isinstance(data, dict):
+        sys.exit("an eval set is a JSON object")
+    evals, triggers = object_list(data, "evals"), object_list(data, "triggers")
+    object_list(data, "rule_cases")
+    errors = [error for e in evals for error in eval_errors(e)]
+    ids = [e["id"] for e in evals if isinstance(e.get("id"), str)]
+    if len(ids) != len(set(ids)):
+        errors.append("eval ids must be unique")
+    errors += trigger_errors(triggers)
+    errors += [
+        f"{item.get('id') or item.get('query')}: split must be train or test"
+        for item in [*evals, *triggers]
+        if item.get("split", "train") not in SPLITS
+    ]
+    splits: dict[str, set[str]] = {}
+    for e in evals:
+        if nonempty(e.get("family")) and e.get("split", "train") in SPLITS:
+            splits.setdefault(e["family"], set()).add(e.get("split", "train"))
+    if leaks := sorted(f for f, s in splits.items() if len(s) > 1):
+        errors.append(
+            f"family split across train and test: {', '.join(leaks)}; keep a family in one split"
+        )
+    if not isinstance(data.get("test_spent", False), bool):
+        errors.append("test_spent must be true or false")
+    errors += source_errors("eval set", data)
+    for q in triggers:
+        errors += source_errors(repr(q.get("query")), q)
+    if errors:
+        sys.exit("\n".join(errors))
+
+
+def composition(data: dict, selected: list[dict]) -> list[str]:
+    """Counts by category, split and trigger side, then each gap from the composition evals.md asks for,
+    and a warning when the selected cases include a test split that already decided a change."""
+    lines = case_composition(data["evals"]) if data.get("evals") else []
+    if triggers := data.get("triggers"):
+        lines += trigger_composition(triggers)
+    if data.get("test_spent") and any(
+        item.get("split", "train") == "test" for item in selected
+    ):
+        lines.append(
+            "warning: the test split already decided a change; move its cases and queries to train and add fresh ones"
+        )
+    return lines
+
+
+def trigger_composition(triggers: list[dict]) -> list[str]:
+    sides = {
+        side: [q.get("split", "train") for q in triggers if q["should_trigger"] is side]
+        for side in (True, False)
+    }
+    lines = [
+        "triggers (train/test): "
+        + ", ".join(
+            f"{label} {s.count('train')}/{s.count('test')}"
+            for label, s in (("should load", sides[True]), ("near miss", sides[False]))
+        )
+    ]
+    low, high = TRIGGER_TEST_SHARE
+    for label, s in (("should-load", sides[True]), ("near-miss", sides[False])):
+        if len(s) < MIN_TRIGGER_QUERIES:
+            lines.append(
+                f"warning: {len(s)} {label} queries of at least {MIN_TRIGGER_QUERIES}"
+            )
+        missing = [split for split in SPLITS if s and split not in s]
+        lines += [f"warning: no {label} query in {split}" for split in missing]
+        share = s.count("test") / len(s) if s else 0.0
+        if s and not missing and not low <= share <= high:
+            lines.append(
+                f"warning: {share:.0%} of {label} queries are in test, outside {low:.0%}-{high:.0%}"
+            )
+    return lines
+
+
+def case_composition(evals: list[dict]) -> list[str]:
+    counts: dict[tuple[str, str], int] = {}
+    for e in evals:
+        key = (e.get("category") or "unclassified", e.get("split", "train"))
+        counts[key] = counts.get(key, 0) + 1
+    names = [
+        *CATEGORIES,
+        *(["unclassified"] if any(k[0] == "unclassified" for k in counts) else []),
+    ]
+    lines = [
+        "composition (train/test): "
+        + ", ".join(
+            f"{c} {counts.get((c, 'train'), 0)}/{counts.get((c, 'test'), 0)}"
+            for c in names
+        )
+    ]
+    if len(evals) < MIN_CASES:
+        lines.append(f"warning: {len(evals)} cases of at least {MIN_CASES}")
+    if (trained := counts_in(counts, "train")) < MIN_TRAIN_CASES:
+        lines.append(f"warning: {trained} train cases of at least {MIN_TRAIN_CASES}")
+    if (held := counts_in(counts, "test")) < MIN_TEST_CASES:
+        lines.append(f"warning: {held} test cases of at least {MIN_TEST_CASES}")
+    for category, minimum in CATEGORIES.items():
+        n = counts.get((category, "train"), 0) + counts.get((category, "test"), 0)
+        if n < minimum:
+            lines.append(
+                f"warning: {category} has {n} of at least {minimum} cases"
+                + (
+                    " (none only when the guidance has no stop, ask or no-op rule)"
+                    if category == "boundary"
+                    else ""
+                )
+            )
+        lines += [
+            f"warning: {category} has no {split} case"
+            for split in SPLITS
+            if n and not counts.get((category, split))
+        ]
+    if unclassified := sum(n for (c, _), n in counts.items() if c == "unclassified"):
+        lines.append(f"warning: {unclassified} evals have no category")
+    if unpaired := unpaired_boundary(evals):
+        lines.append(
+            "warning: boundary cases without a stop and a proceed side in their family: "
+            + ", ".join(unpaired)
+        )
+    return lines
+
+
+def unpaired_boundary(evals: list[dict]) -> list[str]:
+    """Boundary cases whose family lacks a stop or a proceed side."""
+    families: dict[str, set[str]] = {}
+    for e in evals:
+        if e.get("category") == "boundary" and e.get("family"):
+            families.setdefault(e["family"], set()).add(e["side"])
+    return sorted(
+        {
+            e["id"]
+            for e in evals
+            if e.get("category") == "boundary"
+            and not set(SIDES) <= families.get(e.get("family"), set())
+        }
+    )
+
+
+def counts_in(counts: dict[tuple[str, str], int], split: str) -> int:
+    return sum(n for (_, s), n in counts.items() if s == split)
+
+
+SCRIPT_REFERENCE = re.compile(r"\$\{?(TRIAL_SCRIPTS|EVAL_SET_DIR)\}?/([\w./-]+)")
+
+
+def check_id(check: dict, eval_set: Path) -> str:
+    """Identity of a check: its command, timeout, and every script it calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR.
+
+    A changed command, or a changed checker under the same command, is another criterion.
+    """
+    definition = json.dumps(
+        [check["run"], check.get("timeout", 600), script_hashes(check["run"], eval_set)]
+    )
+    return hashlib.sha256(definition.encode()).hexdigest()[:12]
+
+
+def script_hashes(command: str, eval_set: Path) -> list[str]:
+    """The contents of every script a command calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR."""
+    roots = {"TRIAL_SCRIPTS": SCRIPTS, "EVAL_SET_DIR": eval_set}
+    return [
+        hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
+        for path in (
+            roots[root] / rel for root, rel in SCRIPT_REFERENCE.findall(command)
+        )
+    ]
+
+
+def case_spec(e: dict, eval_set: Path, max_time: str | None = None) -> dict:
+    """What the report needs of one eval: its plan, every criterion it must score, its category,
+    and every other key that shapes the session or its checks (the environment as its hash,
+    the starting files as `source`).
+
+    `max_time` is the invocation's --max-time, which applies when the eval sets none.
+    """
+    return {
+        **{
+            k: e.get(k)
+            for k in (
+                "prompt",
+                "baseline_prompt",
+                "expectations",
+                "category",
+                "family",
+                "side",
+                "fixture",
+                "repo",
+                "rev",
+                "setup",
+                "history",
+                "lsp",
+            )
+        },
+        "source": source_id(e, eval_set),
+        "setup_scripts": script_hashes(e.get("setup") or "", eval_set),
+        "split": e.get("split", "train"),
+        "max_time": e.get("max_time", max_time),
+        "env": eval_env_hash(e),
+        "checks": check_specs(e, eval_set),
+    }
+
+
+def check_specs(e: dict, eval_set: Path) -> list[dict]:
+    return [
+        {"name": c["name"], "id": check_id(c, eval_set)} for c in e.get("checks", [])
+    ]
+
+
+def source_id(e: dict, eval_set: Path) -> str | None:
+    """What a trial copy starts from, as prepare_work builds it: a repo's commit, or a fixture's contents."""
+    if (repo := e.get("repo")) is not None:
+        return repo_commit(str(Path(repo).expanduser()), e.get("rev") or "HEAD")
+    if fixture := e.get("fixture"):
+        return fixture_id(eval_set / fixture)
+    return None
+
+
+@functools.cache
+def repo_commit(repo: str, rev: str) -> str:
+    return git(Path(repo), "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
+
+
+@functools.cache
+def fixture_id(fixture: Path) -> str:
+    """Everything prepare_work copies from a fixture (all but .git): each path with its mode,
+    a file's bytes, a symlink's target, empty directories included.
+
+    Cached: evals sharing a fixture hash it once per invocation.
+    """
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(fixture):
+        base = Path(dirpath)
+        entries.append(fixture_entry(fixture, base))
+        names = sorted(n for n in (*dirnames, *filenames) if n != ".git")
+        # copytree(symlinks=True) copies a linked directory as a link: record it, do not walk it.
+        dirnames[:] = [
+            n for n in names if n in dirnames and not (base / n).is_symlink()
+        ]
+        entries += [
+            fixture_entry(fixture, base / n) for n in names if n not in dirnames
+        ]
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:12]
+
+
+def fixture_entry(fixture: Path, path: Path) -> list:
+    rel = str(path.relative_to(fixture))
+    if path.is_symlink():
+        return [rel, "link", str(path.readlink())]
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if path.is_dir():
+        return [rel, "dir", mode]
+    return [rel, "file", mode, hashlib.sha256(path.read_bytes()).hexdigest()]
+
+
+def usd(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        msg = "a budget is a finite, nonnegative amount of USD"
+        raise argparse.ArgumentTypeError(msg)
+    return value
+
+
+def cost_cap(text: str) -> float:
+    """--max-cost: finite, and at least what a run needs to get past its first request."""
+    value = float(text)
+    if not math.isfinite(value) or value < MIN_RUN_BUDGET:
+        msg = f"a cost cap is a finite amount of at least ${MIN_RUN_BUDGET:.2f}"
+        raise argparse.ArgumentTypeError(msg)
+    return value
 
 
 def prepare_args(args: argparse.Namespace) -> None:
@@ -1282,20 +1844,66 @@ def prepare_args(args: argparse.Namespace) -> None:
             sys.exit("paid trials require --model")
 
 
+def select_evals(args: argparse.Namespace, data: dict) -> tuple[list[dict], int]:
+    """The evals this invocation runs, and how many the chosen split holds before --eval and --limit."""
+    every = data.get("evals", [])
+    eligible = [
+        e for e in every if args.split == "all" or e.get("split", "train") == args.split
+    ]
+    if args.eval:
+        if unknown := sorted(set(args.eval) - {e["id"] for e in every}):
+            sys.exit(f"unknown --eval id: {', '.join(unknown)}")
+        if outside := sorted(set(args.eval) - {e["id"] for e in eligible}):
+            sys.exit(f"--eval {', '.join(outside)}: not in split {args.split}")
+    selected = [e for e in eligible if not args.eval or e["id"] in args.eval]
+    if not selected[: args.limit]:
+        sys.exit(f"no evals selected for split {args.split}")
+    return selected[: args.limit], len(eligible)
+
+
+def dry_run_line(args: argparse.Namespace, arms: Sequence[str], count: str) -> str:
+    """The line `transcript.py dry-run` accepts as proof of a passing dry run."""
+    return (
+        f"dry run ok: target={args.target} evals={args.evals} split={args.split} "
+        f"arms={','.join(arms)} {count}"
+    )
+
+
+def print_check_metrics(out: Path, arms: list[str], results: list[dict]) -> None:
+    """METRIC checks_<arm>, scored as report.py scores it."""
+    import report  # noqa: PLC0415 - report imports trial, so a top-level import is circular
+
+    for arm in arms:
+        runs = [
+            json.loads((out / r["dir"] / "checks.json").read_text())
+            for r in results
+            if r["arm"] == arm
+        ]
+        if (rate := report.checks_rate(runs)) is not None:
+            print(f"METRIC checks_{re.sub(r'[^\w]', '_', arm)}={rate:.4f}")
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     prepare_args(args)
     data = load_evals(args.evals)
-    evals = [
-        e
-        for e in data["evals"]
-        if (args.split == "all" or e.get("split", "train") == args.split)
-        and (not args.eval or e["id"] in args.eval)
-    ][: args.limit or None]
-    if not evals:
-        sys.exit(f"no evals selected for split {args.split}")
-    arms = args.arm or ["without", "with"]
+    evals, eligible = select_evals(args, data)
+    print("\n".join(composition(data, evals)))
     runner = Runner(args, args.out)
-    args.out.mkdir(parents=True, exist_ok=True)
+    runner.claim()
+    try:
+        run_iteration(args, runner, data, (evals, eligible))
+    finally:
+        runner.release()
+
+
+def run_iteration(
+    args: argparse.Namespace,
+    runner: Runner,
+    data: dict,
+    selection: tuple[list[dict], int],
+) -> None:
+    evals, eligible = selection
+    arms = args.arm or ["without", "with"]
     plan = Plan(args, arms)
     if (
         plan.kind == "command"
@@ -1303,11 +1911,10 @@ def cmd_run(args: argparse.Namespace) -> None:
         and any(not e.get("baseline_prompt") for e in evals)
     ):
         sys.exit("a command's without arm needs a baseline_prompt in every eval")
-    jobs = [
-        (e, arm, rep) for e in evals for rep in range(1, args.reps + 1) for arm in arms
-    ]
+    reps = 1 if args.dry_run else args.reps  # isolation is the same in every rep
+    jobs = [(e, arm, rep) for e in evals for rep in range(1, reps + 1) for arm in arms]
     print(
-        f"{plan.kind} {plan.name}: {len(evals)} evals x {len(arms)} arms x {args.reps} reps = {len(jobs)} runs; {runner.budget_line()}"
+        f"{plan.kind} {plan.name}: {len(evals)} evals x {len(arms)} arms x {reps} reps = {len(jobs)} runs; {runner.budget_line()}"
     )
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = list(
@@ -1323,35 +1930,29 @@ def cmd_run(args: argparse.Namespace) -> None:
         "arms": arms,
         "model": args.model,
         "references": [str(p) for p in plan.references],
-        "hidden_in_without": [*plan.hide_skills, *plan.hide_rules],
+        "hidden_skills": list(plan.hide_skills),
+        "hidden_rules": list(plan.hide_rules),
+        "arms_setup": {
+            "hidden_skills": list(plan.hide_skills),
+            "hidden_rules": list(plan.hide_rules),
+        },
+        "test_spent": data.get("test_spent", False),
+        "eligible": eligible,
         "evals": {
-            e["id"]: {
-                k: e.get(k) for k in ("prompt", "baseline_prompt", "expectations")
-            }
-            for e in evals
+            e["id"]: case_spec(e, args.evals.parent, args.max_time) for e in evals
         },
         "runs": results,
         "spent": round(runner.spent, 4),
         "stopped": runner.stopped,
     }
     (args.out / "index.json").write_text(json.dumps(index, indent=2))
-    if not args.dry_run:
-        if reason := metric_blocker(results):
-            print(f"Check metrics withheld: {reason}")
-        else:
-            for arm in arms:
-                checks = [
-                    c["passed"]
-                    for r in results
-                    if r["arm"] == arm
-                    for c in json.loads(
-                        (args.out / r["dir"] / "checks.json").read_text()
-                    )
-                ]
-                if checks:
-                    print(
-                        f"METRIC checks_{re.sub(r'[^\w]', '_', arm)}={sum(checks) / len(checks):.4f}"
-                    )
+    if args.dry_run:
+        if not runner.stopped:
+            say(dry_run_line(args, arms, f"cases={len(evals)}/{eligible}"))
+    elif reason := metric_blocker(results) or runner.stopped:
+        print(f"Check metrics withheld: {reason}")
+    else:
+        print_check_metrics(args.out, arms, results)
     if runner.stopped or not args.dry_run:
         runner.finish()
 
@@ -1451,14 +2052,30 @@ class Recheck:
         source = frozen_arm_source(self.iteration / "arms", self.target, run["arm"])
         work = prepare_work(case, self.eval_root)
         try:
-            hidden = self.index.get("hidden_in_without", []) if source is None else ()
-            arm = Arm(self.kind, self.name, source, hide_skills=hidden)
+            hide_skills, hide_rules = (
+                self.hidden_in_without() if source is None else ((), ())
+            )
+            arm = Arm(self.kind, self.name, source, hide_skills, hide_rules)
             env = self.prepare_overlay(work, case, arm, settings)
             apply_replay(work, run_dir, replay)
-            checks = run_checks(work, env, case)
+            for artifact in ("final.md", "events.jsonl"):
+                shutil.copyfile(run_dir / artifact, work.parent / artifact)
+            if (run_dir / "session").is_dir():  # omp may exit before writing a session
+                shutil.copytree(
+                    run_dir / "session", work.parent / "session", symlinks=True
+                )
+            checks = run_checks(work, env, case, self.eval_root)
         finally:
             shutil.rmtree(work.parent)
         return run_dir, old, checks
+
+    def hidden_in_without(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """User skills and rules the without arm hid; older indexes list both in one field."""
+        merged = self.index.get("hidden_in_without", [])
+        return (
+            tuple(self.index.get("hidden_skills", merged)),
+            tuple(self.index.get("hidden_rules", ())),
+        )
 
 
 def cmd_recheck(args: argparse.Namespace) -> None:
@@ -1492,11 +2109,12 @@ def cmd_recheck(args: argparse.Namespace) -> None:
     for run_dir, label, old, checks in updates:
         (run_dir / "checks.json").write_text(json.dumps(checks, indent=2))
         (run_dir / "grading.json").unlink(missing_ok=True)
-        print(
-            f"{label}: checks {sum(c['passed'] for c in old)}/{len(old)} -> "
-            f"{sum(c['passed'] for c in checks)}/{len(checks)}"
-        )
+        print(f"{label}: checks {tally(old)} -> {tally(checks)}")
     if updates:
+        for ev, spec in index["evals"].items():
+            if ev in recheck.cases:
+                spec["checks"] = check_specs(recheck.cases[ev], recheck.eval_root)
+        (iteration / "index.json").write_text(json.dumps(index, indent=2))
         for artifact in ("benchmark.json", "benchmark.md", "report.html"):
             (iteration / artifact).unlink(missing_ok=True)
         print("Checks updated; rerun grading and report.")
@@ -1533,7 +2151,7 @@ class TriggerProbe:
             scheme, name = read
             if scheme == "skill" and name not in self.loaded:
                 self.loaded.append(name)
-            self.triggered = read == self.target
+            self.triggered = self.triggered or read == self.target
 
     def listen(self, proc: subprocess.Popen) -> int:
         assert proc.stdout is not None  # noqa: S101 - Runner.omp always opens stdout with PIPE.
@@ -1560,7 +2178,11 @@ def probe_trigger(runner: Runner, plan: Plan, job: tuple[int, dict, int]) -> dic
     work = None
     cost = 0.0
     try:
-        work = prepare_work(query, args.evals.parent)
+        try:
+            work = prepare_work(query, args.evals.parent)
+        except (OSError, subprocess.SubprocessError) as error:
+            runner.stop(f"fixture or setup failed (q{i}): {error}")
+            return {**meta, "status": f"error: {error}"}
         try:
             env = plan.preflight(runner, args.arm, work, run_dir, query)
         except (
@@ -1598,44 +2220,75 @@ def probe_trigger(runner: Runner, plan: Plan, job: tuple[int, dict, int]) -> dic
             runner.charge(cost, cap)
 
 
+def query_verdict(probes: list[dict], reps: int) -> str:
+    """loaded or unloaded by a strict majority of the planned reps, otherwise inconclusive."""
+    done = [r for r in probes if r["status"] == "done"]
+    loads = sum(r["triggered"] for r in done)
+    if loads * 2 > reps:
+        return "loaded"
+    if (len(done) - loads) * 2 > reps:
+        return "unloaded"
+    return "inconclusive"
+
+
 def report_triggers(
     runner: Runner, name: str, queries: list[dict], results: list[dict]
 ) -> None:
     args = runner.args
-    rows, correct = [], 0
+    rows = []
     for i, q in enumerate(queries):
         probes = [r for r in results if r["query"] == i]
         done = [r for r in probes if r["status"] == "done"]
-        rate = sum(r["triggered"] for r in done) / len(done) if done else None
-        ok = rate is not None and (rate >= TRIGGER_MAJORITY) == bool(
-            q["should_trigger"]
-        )
-        correct += ok
+        verdict = query_verdict(probes, args.reps)
+        ok = verdict == ("loaded" if q["should_trigger"] else "unloaded")
         orders = [" > ".join(r["loaded"]) or "none" for r in done]
         rows.append(
             {
                 "query": q["query"],
                 "should_trigger": q["should_trigger"],
-                "rate": rate,
+                "verdict": verdict,
                 "runs": len(done),
                 "correct": ok,
                 "loaded": orders,
                 "probes": probes,
             }
         )
+        mark = "ok  " if ok else ("??  " if verdict == "inconclusive" else "MISS")
         print(
-            f"{'ok  ' if ok else 'MISS'} {'-' if rate is None else f'{rate:.2f}'} should={q['should_trigger']}: {q['query'][:90]}"
+            f"{mark} {sum(r['triggered'] for r in done)}/{args.reps} loaded, should={q['should_trigger']}: {q['query'][:90]}"
             + ("" if ok else f"\n     skills loaded, in order: {' | '.join(orders)}")
         )
-    accuracy = correct / len(queries)
+    sides = {
+        side: [r for r in rows if r["should_trigger"] is side] for side in (True, False)
+    }
+    counts = {
+        side: {
+            "correct": sum(r["correct"] for r in s),
+            "inconclusive": sum(r["verdict"] == "inconclusive" for r in s),
+            "of": len(s),
+        }
+        for side, s in sides.items()
+    }
+    print(
+        f"Should load: {counts[True]['correct']}/{counts[True]['of']} loaded, "
+        f"{counts[True]['inconclusive']} inconclusive; near misses: "
+        f"{counts[False]['correct']}/{counts[False]['of']} stayed unloaded, "
+        f"{counts[False]['inconclusive']} inconclusive"
+    )
     models = observed_models([r for r in results if r["status"] == "done"])
     print(f"Models: {', '.join(models) or 'unknown'}")
+    withheld = trigger_withheld(runner, results, rows)
+    accuracy = sum(r["correct"] for r in rows) / len(rows)
     (args.out / f"triggers-{args.split}.json").write_text(
         json.dumps(
             {
                 "target": name,
+                "arm": args.arm,
                 "split": args.split,
-                "accuracy": accuracy,
+                "accuracy": None if withheld else accuracy,
+                "withheld": withheld,
+                "should_load": counts[True],
+                "near_misses": counts[False],
                 "models": models,
                 "queries": rows,
                 "spent": runner.spent,
@@ -1643,10 +2296,58 @@ def report_triggers(
             indent=2,
         )
     )
-    if reason := metric_blocker(results):
-        print(f"Trigger accuracy metric withheld: {reason}")
+    if withheld:
+        print(f"Trigger accuracy metric withheld: {withheld}")
     else:
         print(f"METRIC trigger_accuracy_{args.split}={accuracy:.4f}")
+
+
+def trigger_withheld(
+    runner: Runner, results: list[dict], rows: list[dict]
+) -> str | None:
+    """Why the accuracy would mislead: unfinished or mixed runs, a side with no verdict, or an undecided query."""
+    undecided = [
+        label
+        for side, label in ((True, "should-load"), (False, "near-miss"))
+        if all(
+            r["verdict"] == "inconclusive" for r in rows if r["should_trigger"] is side
+        )
+    ]
+    return (
+        metric_blocker(results)
+        or runner.stopped
+        or (f"no conclusive {' or '.join(undecided)} query" if undecided else None)
+        or (
+            "inconclusive queries"
+            if any(r["verdict"] == "inconclusive" for r in rows)
+            else None
+        )
+    )
+
+
+def preflight_triggers(runner: Runner, plan: Plan, queries: list[dict]) -> None:
+    """Free check of each query's fixture and isolation: no model calls."""
+    args = runner.args
+    for i, query in enumerate(queries):
+        run_dir = args.out / "triggers" / args.split / f"q{i}-dry-run"
+        shutil.rmtree(run_dir, ignore_errors=True)
+        run_dir.mkdir(parents=True)
+        work = None
+        try:
+            work = prepare_work(query, args.evals.parent)
+            plan.preflight(runner, args.arm, work, run_dir, query)
+            print(f"q{i} {args.arm}: isolation ok")
+        except (
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+        ) as error:
+            runner.stop(f"isolation failed: {error}")
+            print(f"q{i} {args.arm}: isolation failed: {error}")
+            return
+        finally:
+            cleanup_run_work(work, keep=False)
 
 
 def cmd_triggers(args: argparse.Namespace) -> None:
@@ -1654,9 +2355,9 @@ def cmd_triggers(args: argparse.Namespace) -> None:
     kind, name = target_kind(args.target)
     if kind == "command":
         sys.exit("commands are started by the user; they have no trigger to test")
-    if kind == "rule" and is_triggered_rule(args.target):
+    if args.arm == "without":
         sys.exit(
-            "a triggered rule is injected on a match, not chosen by the agent: test it with `rules`"
+            "triggers measure whether the agent loads the target: use --arm with or old=<git-rev>"
         )
     data = load_evals(args.evals)
     queries = [
@@ -1666,14 +2367,37 @@ def cmd_triggers(args: argparse.Namespace) -> None:
     ]
     if not queries:
         sys.exit(f"no trigger queries for split {args.split}")
+    print("\n".join(composition(data, queries)))
     runner = Runner(args, args.out)
-    if kind == "skill":
-        hint, origin, _ = skill_hint(
-            args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md"
-        )
-        print(f"hint: {hint}  [{origin}]")
-    args.out.mkdir(parents=True, exist_ok=True)
+    runner.claim()
+    try:
+        trigger_iteration(runner, (kind, name), queries)
+    finally:
+        runner.release()
+
+
+def trigger_iteration(
+    runner: Runner, target: tuple[str, str], queries: list[dict]
+) -> None:
+    args = runner.args
+    kind, name = target
     plan = Plan(args, [args.arm])
+    source = plan.sources[args.arm]
+    if source is None or (reason := unlisted(kind, source)):
+        shutil.rmtree(args.out / "arms")  # nothing ran: --out stays reusable
+        sys.exit(f"{args.arm} arm: {reason if source else 'no target installed'}")
+    if kind == "skill":
+        hint, origin, _ = skill_hint(source / "SKILL.md")
+        print(f"hint ({args.arm}): {hint}  [{origin}]")
+    if args.dry_run:
+        preflight_triggers(runner, plan, queries)
+        if runner.stopped:
+            runner.finish()
+        else:
+            say(
+                dry_run_line(args, [args.arm], f"queries={len(queries)}/{len(queries)}")
+            )
+        return
     jobs = [
         (i, q, rep) for i, q in enumerate(queries) for rep in range(1, args.reps + 1)
     ]
@@ -1870,9 +2594,7 @@ def cmd_hint(args: argparse.Namespace) -> None:
     kind, _ = target_kind(args.target)
     if kind != "skill":
         sys.exit("hint needs a skill; rule descriptions are listed verbatim")
-    hint, origin, source_len = skill_hint(
-        args.target if args.target.name == "SKILL.md" else args.target / "SKILL.md"
-    )
+    hint, origin, source_len = skill_hint(args.target / "SKILL.md")
     print(
         f"Source description: {source_len} characters\n{hint}\n[{origin}; {len(hint)} listing characters]"
     )
@@ -1886,9 +2608,9 @@ def main() -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
         "--target",
-        type=Path,
+        type=target_path,
         required=True,
-        help="skill dir, rules/<name>.md or commands/<name>.md",
+        help="skill dir or its SKILL.md, rules/<name>.md or commands/<name>.md",
     )
     for name, helptext in (
         ("run", "run evals under each arm"),
@@ -1900,17 +2622,17 @@ def main() -> None:
             "--out",
             type=Path,
             required=True,
-            help="iteration directory outside the guarded trees",
+            help="a fresh directory for this iteration, outside the guarded trees; its parent holds the spend.jsonl ledger shared by every iteration there",
         )
         p.add_argument(
             "--budget",
-            type=float,
+            type=usd,
             required=True,
             help="total USD for all runs sharing --out's parent",
         )
         p.add_argument("--model")
         p.add_argument("--thinking")
-        p.add_argument("--jobs", type=int, default=4)
+        p.add_argument("--jobs", type=positive_int, default=4)
         p.add_argument(
             "--advisor",
             action="store_true",
@@ -1927,19 +2649,21 @@ def main() -> None:
         action="append",
         help="with, without, old=<git-rev>; repeatable (default: without, with)",
     )
-    run.add_argument("--reps", type=int, default=3)
+    run.add_argument("--reps", type=positive_int, default=3)
     run.add_argument(
         "--eval", action="append", help="run only this eval id; repeatable"
     )
     run.add_argument(
         "--split",
         choices=["train", "test", "all"],
-        default="all",
-        help="behavior eval split (default: all)",
+        default="train",
+        help="behavior eval split (default: train; the test split runs once, for the final comparison)",
     )
-    run.add_argument("--limit", type=int, help="run only the first N evals")
-    run.add_argument("--max-cost", type=float, default=3.0, help="USD cap per session")
-    run.add_argument("--max-time", default="20m")
+    run.add_argument("--limit", type=positive_int, help="run only the first N evals")
+    run.add_argument(
+        "--max-cost", type=cost_cap, default=3.0, help="USD cap per session"
+    )
+    run.add_argument("--max-time", type=duration, default="20m")
     run.add_argument(
         "--dry-run",
         action="store_true",
@@ -1950,16 +2674,23 @@ def main() -> None:
     )
     trig = sub.choices["triggers"]
     trig.add_argument("--arm", default="with")
-    trig.add_argument("--reps", type=int, default=3)
+    trig.add_argument("--reps", type=positive_int, default=3)
     trig.add_argument("--split", choices=["train", "test", "all"], default="train")
     trig.add_argument(
         "--max-tool-calls",
-        type=int,
+        type=positive_int,
         default=4,
         help="not triggered after this many other tool calls",
     )
-    trig.add_argument("--max-cost", type=float, default=1.0, help="USD cap per session")
-    trig.add_argument("--max-time", default="5m")
+    trig.add_argument(
+        "--max-cost", type=cost_cap, default=1.0, help="USD cap per session"
+    )
+    trig.add_argument("--max-time", type=duration, default="5m")
+    trig.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="validate the queries and check each one's isolation; no model calls",
+    )
     rules = sub.add_parser(
         "rules", parents=[common], help="offline cases of a triggered rule"
     )

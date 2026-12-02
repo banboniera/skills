@@ -1,0 +1,18 @@
+{
+	"rule_cases": [
+		{
+			"fires": true,
+			"path": "src/palette.py",
+			"snippet": "[src/palette.py#4F2A]\nDEFAULT_INK = \"#1f3a93\"",
+			"source": "tool",
+			"tool": "edit"
+		},
+		{
+			"fires": false,
+			"path": "src/poster.py",
+			"snippet": "[src/poster.py#9C1D]\nDEFAULT_INK = \"#1f3a93\"",
+			"source": "tool",
+			"tool": "edit"
+		}
+	]
+}

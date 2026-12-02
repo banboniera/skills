@@ -1,0 +1,106 @@
+"""Unit tests for description.py: python3 -m unittest test_description (from this directory)."""
+
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("description", HERE / "description.py")
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+
+WORDS_100 = "Use when adding or changing a field on cart lines, the Line type, parseLine and the type check."
+
+
+class Parse(unittest.TestCase):
+    def test_value_without_its_yaml_syntax(self):
+        self.assertEqual(len(WORDS_100), 95)
+        forms = {
+            "plain": f"description: {WORDS_100}",
+            "double-quoted": f'description: "{WORDS_100}"',
+            "single-quoted": f"description: '{WORDS_100}'",
+            "folded": "description: >-\n  "
+            + WORDS_100.replace(" the Line", "\n  the Line"),
+            "folded keep": "description: >\n  " + WORDS_100,
+            "literal": "description: |-\n  " + WORDS_100,
+            "plain continued": "description: Use when adding or changing a field on cart lines,\n  the Line type, parseLine and the type check.",
+        }
+        for name, line in forms.items():
+            with self.subTest(name):
+                text = f"---\nname: add-cart-field\n{line}\n---\n\n# Body\n"
+                self.assertEqual(checker.description(text), WORDS_100)
+
+    def test_indented_dashes_stay_inside_a_block_scalar(self):
+        text = (
+            "---\nname: x\ndescription: |\n  Use before a release.\n  ---\n"
+            f"  {WORDS_100}\n---\n\n# Body\n"
+        )
+        self.assertEqual(
+            checker.description(text), f"Use before a release. --- {WORDS_100}"
+        )
+
+    def test_refuses_what_omp_would_misread(self):
+        bad = {
+            "no frontmatter": "# Title\n",
+            "unclosed": "---\nname: x\ndescription: y\n",
+            "invalid yaml": "---\nname: x\ndescription: Use when: a, b: c\n---\n",
+            "missing": "---\nname: x\n---\n",
+            "not a string": "---\nname: x\ndescription: [a, b]\n---\n",
+        }
+        for name, text in bad.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                checker.description(text)
+
+
+class Cli(unittest.TestCase):
+    def run_cli(self, text, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "SKILL.md")
+            path.write_text(text)
+            return subprocess.run(
+                [sys.executable, str(HERE / "description.py"), str(path), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_quotes_do_not_count_toward_the_limit(self):
+        value = "x" * 99
+        self.assertEqual(
+            self.run_cli(
+                f'---\ndescription: "{value}"\n---\n', "--max", "100"
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_cli(
+                f"---\ndescription: >-\n  {value}\n---\n", "--max", "100"
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_cli(
+                f'---\ndescription: "{value}xx"\n---\n', "--max", "100"
+            ).returncode,
+            1,
+        )
+        long_block = f"---\ndescription: |\n  Use first.\n  ---\n  {value}\n---\n"
+        self.assertEqual(self.run_cli(long_block, "--max", "100").returncode, 1)
+
+    def test_contains_is_case_insensitive(self):
+        text = "---\ndescription: Use to fill in PDF Forms.\n---\n"
+        self.assertEqual(self.run_cli(text, "--contains", "form").returncode, 0)
+        self.assertEqual(self.run_cli(text, "--contains", "invoice").returncode, 1)
+
+    def test_invalid_yaml_fails(self):
+        self.assertEqual(
+            self.run_cli("---\ndescription: a: b: c\n---\n", "--max", "100").returncode,
+            1,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

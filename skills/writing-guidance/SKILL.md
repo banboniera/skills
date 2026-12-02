@@ -24,6 +24,11 @@ kind you write: [skills.md](skills.md), [rules.md](rules.md) or
    shows whether a rule fires, and the session shows whether a skill body was
    read. If it arrived, decide whether it was wrong, unclear or ignored. Fix
    that one; a second home for the same topic splits the agent's attention.
+   Then compare the intended behavior with all guidance that reaches the same
+   agent at that decision: context files, user-level and triggered text
+   included. On a contradiction, cite both lines; fix the text a verified
+   policy or fact contradicts, report it when the other text is out of
+   scope, and ask when the authority is unclear.
 3. **Form.** Use the strongest fix that works: a check whose failure names the
    fix; a code change that removes the trap; guidance in the home
    [writing.md](writing.md) assigns; nothing, when agents already act right.
@@ -40,10 +45,12 @@ kind you write: [skills.md](skills.md), [rules.md](rules.md) or
    anchors included. Leave a one-line pointer only where an agent still looks
    for it, never an alias under the old name.
 6. **Report** what changed and why, the evidence (for existing guidance, what
-   the delivery record showed, or that the cause is unknown), the checks and
-   their results. For new or rewritten guidance that shapes behavior, recommend a
-   trial with [testing-guidance](skill://testing-guidance) and run it only if
-   the user approves its cost. Leave the changes uncommitted unless asked.
+   the delivery record showed, or that the cause is unknown), each
+   contradiction found with both lines and which text now holds, or the
+   choice left for the user, the checks and their results. For new or
+   rewritten guidance that shapes behavior, recommend a trial with
+   [testing-guidance](skill://testing-guidance) and run it only if the user
+   approves its cost. Leave the changes uncommitted unless asked.
 
 A changed skill body is read from disk on the next `skill://` read; a new
 skill resolves through `skill://` at once. Descriptions in the skill list,

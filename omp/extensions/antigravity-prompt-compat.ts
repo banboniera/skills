@@ -9,16 +9,6 @@ const REWRITES: [string, string][] = [
 		"You are omp's trusted coding assistant.",
 		"You are omp's coding assistant.",
 	],
-	[
-		"Read xd://<tool> for full docs + JSON schema before first use.",
-		"Before using a device, read its full documentation and JSON schema at its xd:// address.",
-	],
-	["to xd://<tool> via", "to xd://<name> via"],
-	[
-		": it selects only the lines you and your subagents wrote and never touches other agents' staged or unstaged work.",
-		": it commits only this session's own edits.",
-	],
-	["`…`, `..`, collapsed", "elision markers (ellipsis or two dots), collapsed"],
 ]
 
 export default function antigravityPromptCompat(omp: ExtensionAPI) {

@@ -68,7 +68,10 @@ class TargetKind(unittest.TestCase):
             root = Path(d)
             skill = write(root / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
             self.assertEqual(trial.target_kind(skill), ("skill", "pdf"))
-            self.assertEqual(trial.target_kind(skill / "SKILL.md"), ("skill", "pdf"))
+            self.assertEqual(
+                trial.target_kind(trial.target_path(str(skill / "SKILL.md"))),
+                ("skill", "pdf"),
+            )
             self.assertEqual(
                 trial.target_kind(write(root / "omp/rules/no-any.md", "x")),
                 ("rule", "no-any"),
@@ -430,6 +433,23 @@ class Hint(unittest.TestCase):
     def test_short_description_is_shown_verbatim(self) -> None:
         self.assertEqual(trial.preview("  Use for  PDFs. "), "Use for PDFs.")
 
+    def test_description_is_the_yaml_value(self) -> None:
+        for front, wanted in (
+            (
+                "---\ndescription: Use when doing\n  something specific.",
+                "Use when doing something specific.",
+            ),
+            ("---\ndescription:\n  Use when doing X.", "Use when doing X."),
+            ("---\ndescription: 'Use for \"foo\"'", 'Use for "foo"'),
+            ("---\ndescription: >-\n  Use for\n  PDFs.", "Use for PDFs."),
+            (
+                "---\ndescription: [broken\nname: x",
+                "[broken",
+            ),  # omp reads invalid YAML line by line
+        ):
+            with self.subTest(front=front):
+                self.assertEqual(trial.parse_description(front), wanted)
+
     def test_long_description_preview_cuts_at_a_sentence_or_word(self) -> None:
         sentence = (
             "Writes Vitest tests for units and components in this repo. " + "x " * 60
@@ -453,7 +473,7 @@ class Hint(unittest.TestCase):
             )
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                trial.cmd_hint(argparse.Namespace(target=skill))
+                trial.cmd_hint(argparse.Namespace(target=skill.parent))
             self.assertIn("Source description: 13 characters", output.getvalue())
             self.assertIn("Use for PDFs.", output.getvalue())
             self.assertIn(
@@ -611,7 +631,7 @@ else:
         arms: tuple[str, ...] = ("with",),
         model: str | None = "p/test",
     ) -> subprocess.CompletedProcess:
-        self.evals.write_text(json.dumps(data))
+        self.write_evals(data)
         return subprocess.run(
             [
                 sys.executable,
@@ -637,8 +657,22 @@ else:
             check=False,
         )
 
-    def recheck(self, data: dict) -> subprocess.CompletedProcess:
+    def write_evals(self, data: dict) -> None:
+        """Evals with neither `checks` nor `expectations` get a passing check: the runner refuses unscored evals."""
+        if isinstance(data.get("evals"), list):
+            data = {
+                **data,
+                "evals": [
+                    e
+                    if not isinstance(e, dict) or "checks" in e or "expectations" in e
+                    else {**e, "checks": [{"name": "ok", "run": "true"}]}
+                    for e in data["evals"]
+                ],
+            }
         self.evals.write_text(json.dumps(data))
+
+    def recheck(self, data: dict) -> subprocess.CompletedProcess:
+        self.write_evals(data)
         return subprocess.run(
             [
                 sys.executable,
@@ -688,14 +722,69 @@ else:
             command="triggers",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        rows = json.loads((self.out / "triggers-train.json").read_text())["queries"]
-        self.assertEqual([row["rate"] for row in rows], [0.0, 0.0, 1.0, 1.0])
+        report = json.loads((self.out / "triggers-train.json").read_text())
+        self.assertEqual(report["arm"], "with")
+        rows = report["queries"]
+        self.assertEqual(
+            [row["verdict"] for row in rows],
+            ["unloaded", "unloaded", "loaded", "loaded"],
+        )
         self.assertEqual(
             [row["probes"][0]["models"] for row in rows],
             [["p/test"]] * 3 + [["p/alternate"]],
         )
         self.assertNotIn("METRIC trigger_accuracy_", res.stdout)
         self.assertIn("mixed/unknown models", res.stdout)
+        self.assertIn(
+            "Should load: 2/2 loaded, 0 inconclusive; near misses: 2/2 stayed unloaded, 0 inconclusive",
+            res.stdout,
+        )
+        self.assertIn("warning: 2 should-load queries of at least 8", res.stdout)
+
+    def test_a_query_needs_a_strict_majority_of_its_planned_reps(self) -> None:
+        def probes(*loads: bool | None) -> list[dict]:
+            return [
+                {"status": "skipped: budget"}
+                if hit is None
+                else {"status": "done", "triggered": hit}
+                for hit in loads
+            ]
+
+        for loads, reps, wanted in (
+            ((True, True, None), 3, "loaded"),
+            ((True, None, None), 3, "inconclusive"),
+            ((True, False), 2, "inconclusive"),
+            ((False, False, True), 3, "unloaded"),
+        ):
+            with self.subTest(loads=loads):
+                self.assertEqual(trial.query_verdict(probes(*loads), reps), wanted)
+
+    def test_trigger_dry_run_checks_isolation_without_model_calls(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        res = self.cli(
+            {"triggers": [{"query": "probe success", "should_trigger": True}]},
+            "--dry-run",
+            command="triggers",
+            model=None,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("q0 with: isolation ok", res.stdout)
+        self.assertIn(
+            f"dry run ok: target={self.target.resolve()} evals={self.evals.resolve()}"
+            " split=train arms=with queries=1/1",
+            res.stdout,
+        )
+        self.assertFalse((self.out / "triggers-train.json").exists())
+        self.assertFalse((self.out.parent / "spend.jsonl").exists())
+
+    def test_a_nonzero_exit_withholds_the_scripted_metric(self) -> None:
+        done = {"status": "done", "models": ["p/m"]}
+        self.assertIsNone(trial.metric_blocker([{**done, "exit_code": 0}]))
+        self.assertEqual(
+            trial.metric_blocker([{**done, "exit_code": 1}]), "a session exited nonzero"
+        )
 
     def test_run_withholds_metrics_when_models_differ(self) -> None:
         data = {
@@ -722,6 +811,7 @@ else:
         )
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("isolation failed", res.stdout)
+        self.assertNotIn("dry run ok", res.stdout)
 
     def test_refuses_output_in_a_guarded_tree_before_creating_artifacts(self) -> None:
         linked = self.root / "linked-skill"
@@ -752,7 +842,7 @@ else:
         self.assertIn("--out", res.stderr)
         self.assertFalse(out.parent.exists())
 
-    def test_run_selects_split_before_limit_and_defaults_to_all(self) -> None:
+    def test_run_selects_split_before_limit_and_defaults_to_train(self) -> None:
         data = {
             "evals": [
                 {"id": k, "prompt": k, **fields}
@@ -764,15 +854,252 @@ else:
             ]
         }
         for flags, wanted in (
-            ([], ["implicit", "held", "explicit"]),
-            (["--split", "train"], ["implicit", "explicit"]),
+            ([], ["implicit", "explicit"]),
+            (["--split", "all"], ["implicit", "held", "explicit"]),
             (["--split", "test", "--limit", "1"], ["held"]),
         ):
             with self.subTest(flags=flags):
+                shutil.rmtree(self.out, ignore_errors=True)
                 res = self.cli(data, "--dry-run", *flags)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 index = json.loads((self.out / "index.json").read_text())
                 self.assertEqual(list(index["evals"]), wanted)
+
+    def test_run_refuses_evals_that_cannot_pass_or_fail_in_either_split(self) -> None:
+        data = {
+            "evals": [
+                {"id": "one", "prompt": "go"},
+                {"id": "held", "prompt": "go", "split": "test", "checks": []},
+            ]
+        }
+        res = self.cli(data, "--dry-run")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "held: an eval without a check or expectation cannot pass or fail",
+            res.stderr,
+        )
+        self.assertFalse(self.out.exists())
+
+    def test_refuses_malformed_fields_before_any_work(self) -> None:
+        for fields, message in (
+            ({"id": "../escape"}, "id must be letters"),
+            (
+                {
+                    "checks": [
+                        {"name": "a", "run": "true"},
+                        {"name": "a", "run": "true"},
+                    ]
+                },
+                "check names must be unique",
+            ),
+            (
+                {"checks": [{"name": "a", "run": " "}]},
+                "each check needs a nonempty name and run",
+            ),
+            ({"expectations": "one line"}, "expectations must be a list"),
+            ({"family": ["pay"]}, "family must be a nonempty string"),
+        ):
+            with self.subTest(message=message):
+                res = self.cli(
+                    {"evals": [{"id": "one", "prompt": "go", **fields}]}, "--dry-run"
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(message, res.stderr)
+                self.assertFalse(self.out.exists())
+        res = self.cli(
+            {
+                "evals": [{"id": "one", "prompt": "go"}],
+                "triggers": [{"query": "go", "should_trigger": "false"}],
+            },
+            "--dry-run",
+        )
+        self.assertIn("should_trigger must be true or false", res.stderr)
+
+    def test_earlier_output_is_never_overwritten(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        paid = write(self.out / "runs/one/with-1/metrics.json", "{}")  # interrupted
+        for command in ("run", "triggers"):
+            with self.subTest(command=command):
+                res = self.cli(
+                    {**data, "triggers": [{"query": "go", "should_trigger": True}]},
+                    "--dry-run",
+                    command=command,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("holds earlier output; use a fresh --out", res.stderr)
+                self.assertEqual(paid.read_text(), "{}")
+
+    def paid_runner(self, out: str) -> trial.Runner:
+        args = argparse.Namespace(
+            target=self.target, budget=1.0, max_cost=1.0, dry_run=False
+        )
+        return trial.Runner(args, self.root / "output" / out)
+
+    def test_paid_invocations_sharing_a_ledger_run_one_at_a_time(self) -> None:
+        first = self.paid_runner("first")
+        first.claim()
+        self.addCleanup(first.release)
+        with self.assertRaises(SystemExit) as refused:
+            self.paid_runner("second").claim()
+        self.assertIn("another paid invocation is spending", str(refused.exception))
+
+    def test_finishing_a_paid_invocation_frees_the_ledger(self) -> None:
+        first = self.paid_runner("first")
+        first.claim()
+        with contextlib.redirect_stdout(io.StringIO()):
+            first.finish()
+        second = self.paid_runner("second")
+        second.claim()
+        self.addCleanup(second.release)
+
+    def test_budget_must_be_a_finite_amount(self) -> None:
+        for value in ("nan", "inf", "-1"):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(argparse.ArgumentTypeError),
+            ):
+                trial.usd(value)
+        self.assertEqual(trial.usd("2.5"), 2.5)
+
+    def test_a_check_changes_identity_with_the_script_it_calls(self) -> None:
+        script = write(self.root / "set/checks/ok.sh", "exit 0\n")
+        check = {"name": "shared", "run": 'sh "$EVAL_SET_DIR/checks/ok.sh"'}
+        before = trial.check_id(check, script.parent.parent)
+        write(script, "exit 1\n")
+        self.assertNotEqual(trial.check_id(check, script.parent.parent), before)
+
+    def test_checks_reach_scripts_beside_the_eval_set(self) -> None:
+        write(self.evals.parent / "checks/ok.sh", "exit 0\n")
+        data = {
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "checks": [
+                        {"name": "shared", "run": 'sh "$EVAL_SET_DIR/checks/ok.sh"'}
+                    ],
+                }
+            ]
+        }
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        checks = json.loads((self.out / "runs/one/with-1/checks.json").read_text())
+        self.assertTrue(checks[0]["passed"], checks)
+
+    def test_refuses_unknown_category_and_split_and_a_family_across_splits(
+        self,
+    ) -> None:
+        for cases, message in (
+            ([{"category": "smoke"}], "category must be one of"),
+            ([{"split": "holdout"}], "split must be train or test"),
+            (
+                [{"family": "pay"}, {"family": "pay", "split": "test"}],
+                "family split across train and test: pay",
+            ),
+        ):
+            with self.subTest(message=message):
+                data = {
+                    "evals": [
+                        {"id": str(i), "prompt": "go", **fields}
+                        for i, fields in enumerate(cases)
+                    ]
+                }
+                res = self.cli(data, "--dry-run", "--split", "all")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(message, res.stderr)
+
+    def test_dry_run_reports_composition_and_the_index_keeps_case_metadata(
+        self,
+    ) -> None:
+        data = {
+            "evals": [
+                {
+                    "id": "stop",
+                    "prompt": "go",
+                    "category": "boundary",
+                    "family": "pay",
+                    "side": "stop",
+                },
+                {
+                    "id": "proceed",
+                    "prompt": "go",
+                    "category": "boundary",
+                    "family": "pay",
+                    "side": "proceed",
+                },
+                {"id": "alone", "prompt": "go", "category": "boundary", "side": "stop"},
+                {"id": "plain", "prompt": "go", "category": "control", "split": "test"},
+                {"id": "legacy", "prompt": "go"},
+            ]
+        }
+        res = self.cli(data, "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for line in (
+            "composition (train/test): control 0/1, routine 0/0, challenge 0/0, boundary 3/0, unclassified 1/0",
+            "warning: 5 cases of at least 12",
+            "warning: 1 test cases of at least 5",
+            "warning: control has 1 of at least 2 cases",
+            "warning: control has no train case",
+            "warning: routine has 0 of at least 3 cases",
+            "warning: boundary has 3 of at least 4 cases (none only when the guidance has no stop, ask or no-op rule)",
+            "warning: boundary has no test case",
+            "warning: 1 evals have no category",
+            "warning: boundary cases without a stop and a proceed side in their family: alone",
+        ):
+            self.assertIn(line, res.stdout)
+        stop = json.loads((self.out / "index.json").read_text())["evals"]["stop"]
+        self.assertEqual(
+            {k: stop[k] for k in ("category", "family", "split", "side")},
+            {"category": "boundary", "family": "pay", "split": "train", "side": "stop"},
+        )
+        self.assertEqual([c["name"] for c in stop["checks"]], ["ok"])
+
+    def test_a_boundary_family_needs_a_stop_and_a_proceed_boundary_case(self) -> None:
+        for twin in (
+            {"category": "routine"},
+            {"category": "boundary", "side": "stop"},
+        ):
+            with self.subTest(twin=twin):
+                shutil.rmtree(self.out, ignore_errors=True)
+                data = {
+                    "evals": [
+                        {
+                            "id": "stop",
+                            "prompt": "go",
+                            "category": "boundary",
+                            "family": "pay",
+                            "side": "stop",
+                        },
+                        {"id": "twin", "prompt": "go", "family": "pay", **twin},
+                    ]
+                }
+                res = self.cli(data, "--dry-run")
+                self.assertIn(
+                    "warning: boundary cases without a stop and a proceed side in their family: stop",
+                    res.stdout,
+                )
+
+    def test_side_belongs_to_boundary_cases(self) -> None:
+        for fields, message in (
+            (
+                {"category": "routine", "side": "stop"},
+                "side is stop or proceed, on boundary cases only",
+            ),
+            (
+                {"category": "boundary", "side": "halt"},
+                "a boundary case needs side stop or proceed",
+            ),
+            ({"category": "boundary"}, "a boundary case needs side stop or proceed"),
+        ):
+            with self.subTest(fields=fields):
+                res = self.cli(
+                    {"evals": [{"id": "one", "prompt": "go", **fields}]}, "--dry-run"
+                )
+                self.assertIn(message, res.stderr)
+                self.assertFalse(self.out.exists())
 
     def test_session_and_checks_see_merged_env_and_checks_see_unstaged_edits(
         self,
@@ -870,15 +1197,69 @@ else:
         res = self.recheck(data)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("0/1 -> 1/1", res.stdout)
+        current = data["evals"][0]["checks"][0]
         self.assertEqual(
             json.loads((run / "checks.json").read_text()),
-            [{"name": "current", "passed": True, "exit_code": 0, "output": ""}],
+            [
+                {
+                    "name": "current",
+                    "id": trial.check_id(current, self.evals.parent),
+                    "passed": True,
+                    "exit_code": 0,
+                    "output": "",
+                }
+            ],
         )
         self.assertFalse(grading.exists())
         self.assertFalse((self.root / "called-omp").exists())
         self.assertEqual(ledger.read_bytes(), spent)
         self.assertTrue(all(not artifact.exists() for artifact in reports))
         self.assertIn("rerun grading and report", res.stdout)
+
+    def test_recheck_exposes_saved_answer_and_events_to_checks(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        run = self.out / "runs/one/with-1"
+        event = '{"type":"tool_execution_start","toolName":"bash","args":{"command":"echo audit"}}'
+        write(run / "final.md", "GET /example\n")
+        write(run / "events.jsonl", event + "\n")
+
+        locate = 'dir="$(dirname "${PI_CONFIG_FILES##*:}")"; '
+        data["evals"][0]["checks"] = [
+            {
+                "name": "answer",
+                "run": locate + 'grep -Fxq "GET /example" "$dir/final.md"',
+            },
+            {
+                "name": "events",
+                "run": locate + f'grep -Fxq {shlex.quote(event)} "$dir/events.jsonl"',
+            },
+        ]
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(
+            [
+                (c["name"], c["id"], c["passed"])
+                for c in json.loads((run / "checks.json").read_text())
+            ],
+            [
+                (c["name"], trial.check_id(c, self.evals.parent), True)
+                for c in data["evals"][0]["checks"]
+            ],
+            "each result records the check definition that produced it",
+        )
+        checks = json.loads((self.out / "index.json").read_text())["evals"]["one"][
+            "checks"
+        ]
+        self.assertEqual(
+            [(c["name"], c["id"]) for c in checks],
+            [
+                (c["name"], trial.check_id(c, self.evals.parent))
+                for c in data["evals"][0]["checks"]
+            ],
+            "replay records the definitions it scored",
+        )
 
     def test_recheck_refuses_a_run_without_a_complete_patch(self) -> None:
         data = {
@@ -1041,6 +1422,7 @@ else:
             ("WRONG_CAPTURE", "session capture"),
         ):
             with self.subTest(flag=flag):
+                shutil.rmtree(self.out, ignore_errors=True)
                 res = self.cli(
                     {
                         "evals": [
@@ -1085,6 +1467,7 @@ else:
         self.env["PI_PROFILE"] = "separate-profile"
         for selection in ("", "default"):
             with self.subTest(selection=selection):
+                shutil.rmtree(self.out, ignore_errors=True)
                 res = self.cli(
                     {
                         "history": "history",
@@ -1114,6 +1497,512 @@ else:
         self.assertIn(
             "history must stay inside the trial copy", res.stdout + res.stderr
         )
+
+    def test_dry_run_prints_the_manifest_and_the_index_records_the_eligible_count(
+        self,
+    ) -> None:
+        data = {
+            "evals": [
+                {"id": k, "prompt": "go", "baseline_prompt": "go", **fields}
+                for k, fields in (("a", {}), ("b", {}), ("held", {"split": "test"}))
+            ]
+        }
+        res = self.cli(data, "--dry-run", "--limit", "1", arms=("without", "with"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(
+            f"dry run ok: target={self.target.resolve()} evals={self.evals.resolve()}"
+            " split=train arms=without,with cases=1/2",
+            res.stdout,
+        )
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual((list(index["evals"]), index["eligible"]), (["a"], 2))
+
+    def test_a_skill_md_target_means_its_directory(self) -> None:
+        skill = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        )
+        self.target = skill
+        res = self.cli({"evals": [{"id": "one", "prompt": "go"}]}, "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual(index["target"], str(skill.parent.resolve()))
+        self.assertTrue((self.out / "arms/with/example/SKILL.md").is_file())
+
+    def test_check_metric_is_the_mean_of_each_runs_share(self) -> None:
+        data = {
+            "evals": [
+                {"id": "one", "prompt": "go", "checks": [{"name": "a", "run": "true"}]},
+                {
+                    "id": "two",
+                    "prompt": "go",
+                    "checks": [
+                        {"name": "a", "run": "true"},
+                        {"name": "b", "run": "false"},
+                        {"name": "c", "run": "false"},
+                    ],
+                },
+            ]
+        }
+        res = self.cli(data, "--max-cost", "1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("METRIC checks_with=0.6667", res.stdout)
+
+    def test_refuses_malformed_shapes_and_values_before_any_work(self) -> None:
+        case = {"id": "one", "prompt": "go"}
+        query = {"query": "Draft the release notes", "should_trigger": True}
+        cases = [
+            ({"evals": None}, "evals must be a list of objects"),
+            ({"evals": [case], "triggers": None}, "triggers must be a list of objects"),
+            ({"evals": [case, "two"]}, "evals must be a list of objects"),
+            ({"evals": [case], "triggers": [query, 1]}, "triggers must be a list"),
+            ({"evals": [{**case, "id": []}]}, "id must be letters"),
+            (
+                {"evals": [{**case, "category": "boundary"}]},
+                "needs side stop or proceed",
+            ),
+            (
+                {"evals": [case], "test_spent": "yes"},
+                "test_spent must be true or false",
+            ),
+            *(
+                (
+                    {"evals": [case], "triggers": [query, {**query, **twin}]},
+                    "duplicate trigger queries",
+                )
+                for twin in (
+                    {"query": "  draft the RELEASE notes "},
+                    {"query": "draft the release\nnotes", "should_trigger": False},
+                )
+            ),
+            *(
+                (
+                    {
+                        "evals": [
+                            {
+                                **case,
+                                "checks": [{"name": "a", "run": "true", "timeout": t}],
+                            }
+                        ]
+                    },
+                    "a check timeout is a positive number of seconds, at most 86400",
+                )
+                for t in ("10", 0, -1, True, 10**400)
+            ),
+            *(
+                ({"evals": [{**case, "max_time": t}]}, "max_time must be seconds")
+                for t in (True, 0, "0", "soon", "1.5m", "25h", 10**400)
+            ),
+            *(
+                ({"evals": [{**case, **fields}]}, message)
+                for fields, message in (
+                    ({"fixture": True}, "fixture must be a nonempty string"),
+                    ({"fixture": [1]}, "fixture must be a nonempty string"),
+                    ({"setup": 3}, "setup must be a nonempty string"),
+                    ({"repo": ""}, "repo must be a nonempty string"),
+                    ({"rev": 1}, "rev must be a nonempty string"),
+                    ({"history": {}}, "history must be a nonempty string"),
+                    ({"lsp": "yes"}, "lsp must be true or false"),
+                    ({"baseline_prompt": 12}, "baseline_prompt must be a nonempty"),
+                    ({"env": {"A": 1}}, "env must be an object with string values"),
+                )
+            ),
+            (
+                {"setup": 3, "evals": [case]},
+                "eval set: setup must be a nonempty string",
+            ),
+            (
+                {"evals": [case], "triggers": [{**query, "fixture": True}]},
+                "fixture must be a nonempty string",
+            ),
+        ]
+        for data, message in cases:
+            with self.subTest(data=data):
+                res = self.cli(data, "--dry-run")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(message, res.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_refuses_an_unknown_eval_id_a_limit_below_one_and_a_bad_max_time(
+        self,
+    ) -> None:
+        data = {
+            "evals": [
+                {"id": "one", "prompt": "go"},
+                {"id": "held", "prompt": "go", "split": "test"},
+            ]
+        }
+        for options, message in (
+            (("--eval", "missing"), "unknown --eval id: missing"),
+            (("--eval", "held"), "--eval held: not in split train"),
+            (("--limit", "0"), "not a positive whole number"),
+            (("--max-time", "0"), "bad duration"),
+            *(
+                (("--max-cost", cap), "a cost cap is a finite amount of at least $0.05")
+                for cap in ("0", "-1", "nan", "inf", ".001")
+            ),
+        ):
+            with self.subTest(options=options):
+                res = self.cli(data, "--dry-run", *options)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(message, res.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_composition_warns_on_few_train_cases_and_a_lopsided_trigger_split(
+        self,
+    ) -> None:
+        def queries(*, should: bool, held: int) -> list[dict]:
+            return [
+                {
+                    "query": f"{should} request {i}",
+                    "should_trigger": should,
+                    **({"split": "test"} if i < held else {}),
+                }
+                for i in range(5)
+            ]
+
+        data = {
+            "evals": [{"id": str(i), "prompt": "go"} for i in range(6)],
+            "triggers": queries(should=True, held=1) + queries(should=False, held=2),
+        }
+        res = self.cli(data, "--dry-run", "--eval", "0")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("warning: 6 train cases of at least 7", res.stdout)
+        self.assertIn(
+            "warning: 20% of should-load queries are in test, outside 30%-60%",
+            res.stdout,
+        )
+        self.assertNotIn("near-miss queries are in test", res.stdout)
+
+    def test_a_spent_test_split_warns_when_test_cases_are_selected(self) -> None:
+        data = {
+            "test_spent": True,
+            "evals": [
+                {"id": "one", "prompt": "go"},
+                {"id": "held", "prompt": "go", "split": "test"},
+            ],
+        }
+        warning = "warning: the test split already decided a change; move its cases and queries to train and add fresh ones"
+        for split, warned in (("train", False), ("test", True), ("all", True)):
+            with self.subTest(split=split):
+                shutil.rmtree(self.out, ignore_errors=True)
+                res = self.cli(data, "--dry-run", "--split", split)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(warning in res.stdout, warned)
+                index = json.loads((self.out / "index.json").read_text())
+                self.assertTrue(index["test_spent"])
+
+    def test_trigger_accuracy_needs_a_conclusive_query_on_each_side(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        res = self.cli(
+            {"triggers": [{"query": "probe success", "should_trigger": True}]},
+            command="triggers",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        report = json.loads((self.out / "triggers-train.json").read_text())
+        self.assertEqual(
+            (report["accuracy"], report["withheld"]),
+            (None, "no conclusive near-miss query"),
+        )
+        self.assertEqual(
+            (report["should_load"], report["near_misses"]),
+            (
+                {"correct": 1, "inconclusive": 0, "of": 1},
+                {"correct": 0, "inconclusive": 0, "of": 0},
+            ),
+        )
+        self.assertNotIn("METRIC trigger_accuracy_", res.stdout)
+
+    def test_triggers_refuse_guidance_never_chosen_from_a_listing(self) -> None:
+        for path, front, message in (
+            ("skills/example/SKILL.md", "hide: true", "not listed to the model"),
+            ("skills/example/SKILL.md", "hide: true # private", "not listed"),
+            (
+                "skills/example/SKILL.md",
+                "disable-model-invocation: true",
+                "not listed to the model",
+            ),
+            (".omp/rules/example.md", "alwaysApply: true", "alwaysApply"),
+            (".omp/rules/example.md", "globs: ['*.py']", "without a description"),
+        ):
+            with self.subTest(front=front):
+                description = "" if "globs" in front else "description: Use it.\n"
+                target = write(
+                    self.repo / path, f"---\nname: example\n{description}{front}\n---\n"
+                )
+                self.target = target.parent if target.name == "SKILL.md" else target
+                res = self.cli(
+                    {"triggers": [{"query": "go", "should_trigger": True}]},
+                    "--dry-run",
+                    command="triggers",
+                    model=None,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(message, res.stderr)
+                self.assertNotIn("dry run ok", res.stdout)
+                self.assertEqual(list(self.out.iterdir()), [], "--out stays reusable")
+
+    def test_triggers_check_the_listing_of_the_arm_they_run(self) -> None:
+        skill = write(
+            self.repo / "skills/example/SKILL.md",
+            "---\nname: example\ndescription: Use it.\nhide: true\n---\n",
+        )
+        trial.commit_all(self.repo, "hidden at HEAD")
+        skill.write_text("---\nname: example\ndescription: Use it.\n---\n")
+        self.target = skill.parent
+        data = {"triggers": [{"query": "go", "should_trigger": True}]}
+        for arm, refusal in (
+            ("old=HEAD", "old=HEAD arm: a skill with disable-model-invocation or hide"),
+            ("without", "use --arm with or old=<git-rev>"),
+            ("with", None),
+        ):
+            with self.subTest(arm=arm):
+                shutil.rmtree(self.out, ignore_errors=True)
+                res = self.cli(
+                    data, "--dry-run", command="triggers", model=None, arms=(arm,)
+                )
+                if refusal:
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(refusal, res.stderr)
+                    self.assertNotIn("dry run ok", res.stdout)
+                else:
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn("dry run ok", res.stdout)
+
+    def test_recheck_hides_only_the_skills_the_without_arm_hid(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        write(self.agent / "skills/shared/SKILL.md", "---\nname: shared\n---\n")
+        write(
+            self.agent / "rules/shared.md",
+            "---\ndescription: d\n---\nRead skill://example first.\n",
+        )
+        neighbor = {
+            "name": "neighbor skill installed",
+            "run": 'dir="$(dirname "${PI_CONFIG_FILES##*:}")";'
+            ' test -f "$dir/arm/skills/shared/SKILL.md"',
+        }
+        data = {"evals": [{"id": "one", "prompt": "go", "checks": [neighbor]}]}
+        res = self.cli(data, "--hide-references", arms=("without",))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual(
+            (index["hidden_skills"], index["hidden_rules"], index["arms_setup"]),
+            ([], ["shared"], {"hidden_skills": [], "hidden_rules": ["shared"]}),
+        )
+        checks = self.out / "runs/one/without-1/checks.json"
+        self.assertTrue(json.loads(checks.read_text())[0]["passed"])
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(json.loads(checks.read_text())[0]["passed"])
+
+    def test_an_undecided_check_withholds_the_check_metric(self) -> None:
+        checks = [{"name": "a", "run": "true"}, {"name": "b", "run": "exit 125"}]
+        res = self.cli({"evals": [{"id": "one", "prompt": "go", "checks": checks}]})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("METRIC checks_", res.stdout)
+        self.assertIn("Check metrics withheld: a check could not decide", res.stdout)
+
+    def test_a_failing_setup_stops_the_run_and_keeps_the_index(self) -> None:
+        res = self.cli({"evals": [{"id": "one", "prompt": "go", "setup": "exit 3"}]})
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertIn("fixture or setup failed (one)", res.stdout)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertTrue(index["runs"][0]["status"].startswith("error:"), index)
+
+    def test_max_tool_calls_must_be_positive(self) -> None:
+        res = self.cli(
+            {"triggers": [{"query": "go", "should_trigger": True}]},
+            "--dry-run",
+            "--max-tool-calls",
+            "0",
+            command="triggers",
+            model=None,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not a positive whole number", res.stderr)
+
+    def test_a_refused_paid_invocation_frees_the_ledger(self) -> None:
+        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
+        args = argparse.Namespace(
+            target=self.target,
+            evals=self.evals,
+            out=self.root / "output/first",
+            budget=1.0,
+            max_cost=1.0,
+            dry_run=False,
+            model="p/test",
+            split="train",
+            eval=None,
+            limit=None,
+            arm=["with"],
+        )
+        refused = None
+        with (
+            patch.dict(os.environ, {"OMP_TRIAL": ""}),
+            patch.object(trial, "Plan", side_effect=SystemExit("refused")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            try:
+                trial.cmd_run(args)
+            except SystemExit as exit_:  # keeps the frames, and any open lock, alive
+                refused = exit_
+        self.assertIsNotNone(refused)
+        second = self.paid_runner("second")
+        second.claim()
+        self.addCleanup(second.release)
+
+    def test_recheck_exposes_the_saved_session_to_checks(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        data["evals"][0]["checks"] = [
+            {
+                "name": "session",
+                "run": 'dir="$(dirname "${PI_CONFIG_FILES##*:}")";'
+                ' test -f "$dir/session/main.jsonl"',
+            }
+        ]
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        checks = json.loads((self.out / "runs/one/with-1/checks.json").read_text())
+        self.assertTrue(checks[0]["passed"], checks)
+
+    def test_setup_reaches_the_eval_set_and_trial_scripts(self) -> None:
+        write(self.evals.parent / "seed.txt", "seed\n")
+        setup = 'cp "$EVAL_SET_DIR/seed.txt" . && test -f "$TRIAL_SCRIPTS/report.py"'
+        res = self.cli(
+            {"evals": [{"id": "one", "prompt": "go", "setup": setup}]}, "--dry-run"
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_the_index_records_every_key_that_shapes_a_session(self) -> None:
+        fixture = write(self.root / "fixture/seed", "x").parent
+        data = {
+            "fixture": fixture.name,
+            "env": {"TOP": "1"},
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "setup": "true",
+                    "max_time": "15m",
+                    "lsp": True,
+                },
+                {"id": "two", "prompt": "go"},
+            ],
+        }
+        res = self.cli(data, "--dry-run", "--max-time", "5m")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        specs = json.loads((self.out / "index.json").read_text())["evals"]
+        self.assertEqual(
+            {
+                k: specs["one"][k]
+                for k in ("fixture", "setup", "max_time", "lsp", "env")
+            },
+            {
+                "fixture": "fixture",
+                "setup": "true",
+                "max_time": "15m",
+                "lsp": True,
+                "env": trial.eval_env_hash({"env": {"TOP": "1"}}),
+            },
+        )
+        self.assertEqual(specs["two"]["max_time"], "5m")
+
+
+class Checks(unittest.TestCase):
+    def test_exit_125_and_a_timeout_give_no_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            case = {
+                "checks": [
+                    {"name": "pass", "run": "exit 0"},
+                    {"name": "fail", "run": "exit 1"},
+                    {"name": "undecided", "run": "exit 125"},
+                    {"name": "slow", "run": "exec sleep 5", "timeout": 0.2},
+                ]
+            }
+            checks = trial.run_checks(Path(d), dict(os.environ), case, Path(d))
+        self.assertEqual(
+            [(c["passed"], c["exit_code"]) for c in checks],
+            [(True, 0), (False, 1), (None, 125), (None, None)],
+        )
+
+
+class CaseSpec(unittest.TestCase):
+    def test_the_spec_follows_everything_the_trial_copy_starts_from(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            seed = write(root / "fixture/seed", "one")
+            script = write(root / "prepare.sh", "true\n")
+            case = {
+                "fixture": "fixture",
+                "setup": 'sh "$EVAL_SET_DIR/prepare.sh"',
+                "env": {},
+            }
+
+            def spec() -> dict:
+                trial.fixture_id.cache_clear()  # a new invocation hashes again
+                return trial.case_spec(case, root)
+
+            before = spec()
+            write(root / "fixture/.git/HEAD", "prepare_work leaves .git out")
+            self.assertEqual(spec(), before)
+            for change in (
+                lambda: seed.write_text("two"),
+                lambda: seed.chmod(0o755),
+                (root / "fixture/empty").mkdir,
+                lambda: write(root / "fixture/__pycache__/seed.pyc", "copied too"),
+                lambda: script.write_text("false\n"),
+            ):
+                change()
+                after = spec()
+                self.assertNotEqual(after, before)
+                before = after
+            repo = write(root / "repo/file", "v1").parent
+            trial.git(repo, "init", "-q")
+            first = trial.commit_all(repo, "one")
+            write(repo / "file", "v2")
+            trial.commit_all(repo, "two")
+            self.assertEqual(
+                trial.case_spec({"repo": str(repo), "rev": "HEAD~1", "env": {}}, root)[
+                    "source"
+                ],
+                first,
+            )
+
+
+class Frontmatter(unittest.TestCase):
+    def test_ends_where_omp_ends_it(self) -> None:
+        # pi-utils src/frontmatter.ts parseFrontmatter ends the block at indexOf("\n---", 3),
+        # so a line that merely starts with --- closes it too.
+        self.assertEqual(
+            trial.frontmatter("---\nname: a\n---bad delimiter\ndescription: b\n"),
+            "---\nname: a",
+        )
+
+    def test_a_skill_md_in_the_working_directory_names_that_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            skill = write(Path(d) / "pdf/SKILL.md", "---\ndescription: d\n---\n")
+            with contextlib.chdir(skill.parent):
+                self.assertEqual(
+                    trial.target_kind(trial.target_path("SKILL.md")), ("skill", "pdf")
+                )
+
+
+class CostCap(unittest.TestCase):
+    def test_a_cap_is_never_rounded(self) -> None:
+        with self.assertRaises(argparse.ArgumentTypeError):
+            trial.cost_cap(".001")
+        with tempfile.TemporaryDirectory() as d:
+            target = write(Path(d) / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n")
+            runner = trial.Runner(
+                argparse.Namespace(target=target.parent, budget=0.076, max_cost=3.0),
+                Path(d) / "ws/pdf/iteration-1",
+            )
+            self.assertEqual(runner.admit(), 0.076)
 
 
 class Setup(unittest.TestCase):
@@ -1357,8 +2246,12 @@ class References(unittest.TestCase):
 class Durations(unittest.TestCase):
     def test_durations(self) -> None:
         self.assertEqual(
-            [trial.duration_seconds(t) for t in ("600", "15m", "1h")], [600, 900, 3600]
+            [trial.duration_seconds(t) for t in ("600", "15m", "1h", 600)],
+            [600, 900, 3600, 600],
         )
+        for bad in ("0", "1.5m", "soon", "25h", True, 0, 10**400):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                trial.duration_seconds(bad)
 
 
 if __name__ == "__main__":

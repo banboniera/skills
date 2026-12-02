@@ -1,7 +1,7 @@
 """Grade a trial iteration's expectations with omp's judge, from a Python eval cell.
 
     exec(read("skill://testing-guidance/scripts/grade.py"))
-    await grade(Path("<iteration dir>"), judge_batch, completion)
+    await grade(Path("<run --out>"), judge_batch, completion)
 
 Each run's expectations go to `judge_batch` as yes/no questions over a state holding only the
 task, the final answer, the diff and the check results, never the arm. A verdict between 0.2 and
@@ -81,8 +81,25 @@ def without_lockfiles(diff: str) -> str:
     return "".join(kept)
 
 
-def state(run_dir: Path, target: str) -> dict:
-    """What the grader sees of one run: never the arm, and the target's name masked."""
+def planned_results(checks: list[dict], planned: list | None) -> list[dict]:
+    """The results of the planned checks, matched by definition when the plan records one; stale results are no evidence."""
+    if planned is None:
+        return checks
+    by_id = bool(planned) and all(isinstance(c, dict) and "id" in c for c in planned)
+
+    def key(c: dict | str) -> tuple[str, str | None]:
+        return (
+            (c, None)
+            if isinstance(c, str)
+            else (c["name"], c.get("id") if by_id else None)
+        )
+
+    keys = {key(c) for c in planned}
+    return [c for c in checks if key(c) in keys]
+
+
+def state(run_dir: Path, target: str, planned: list | None = None) -> dict:
+    """What the grader sees of one run: never the arm, the target's name masked, and only planned check results."""
     metrics = json.loads((run_dir / "metrics.json").read_text())
     checks = (
         json.loads((run_dir / "checks.json").read_text())
@@ -94,7 +111,8 @@ def state(run_dir: Path, target: str) -> dict:
         if (run_dir / "diff.patch").exists()
         else ""
     )
-    mask = re.compile(re.escape(target), re.IGNORECASE)
+    # The whole name only: `council` is masked, `council-neon` (another name) is not.
+    mask = re.compile(rf"(?<![\w-]){re.escape(target)}(?![\w-])", re.IGNORECASE)
     final = mask.sub(
         "[the guidance]", (run_dir / "final.md").read_text()[:FINAL_ANSWER_CHAR_LIMIT]
     )
@@ -105,7 +123,10 @@ def state(run_dir: Path, target: str) -> dict:
         "task": metrics.get("prompt", ""),
         "final_answer": final,
         "changes": changes,
-        "checks": [{"name": c["name"], "passed": c["passed"]} for c in checks],
+        "checks": [
+            {"name": c["name"], "passed": c["passed"]}
+            for c in planned_results(checks, planned)
+        ],
     }
 
 
@@ -180,7 +201,7 @@ async def grade(
         ]
         if not expectations or not runs:
             continue
-        states = {d: state(out / d, index["name"]) for d in runs}
+        states = {d: state(out / d, index["name"], spec.get("checks")) for d in runs}
         verdicts = await _judge_runs(judge_batch, states, expectations, ev_id)
         for d in runs:
             if d not in verdicts:
@@ -205,6 +226,7 @@ async def grade(
             prompt = json.dumps(
                 {
                     "task": spec["prompt"],
+                    "category": spec.get("category"),
                     "expectations": expectations,
                     "graded_runs": sample,
                 }
@@ -212,6 +234,8 @@ async def grade(
             system = (
                 "You review an eval's expectations. List expectations that a wrong or lazy output would also pass "
                 "(weak), and important outcomes visible in the runs that no expectation checks (missing). "
+                "A control or boundary case may correctly pass in every arm: flag a criterion only when it "
+                "accepts behavior that would be wrong for the task. "
                 "Raise only gaps the eval author would act on."
             )
             feedback[ev_id] = ask_slow(completion, prompt, system, CRITIQUE)

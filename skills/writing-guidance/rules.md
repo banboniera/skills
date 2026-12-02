@@ -47,10 +47,10 @@ project rule replaces the user rule of that name.
 
 **Checks:**
 `python3 "$(realpath skill://testing-guidance/scripts/trial.py)" rules --target <rule.md> --evals <evals.json>`
-runs the eval set's `rule_cases`: what the matcher would see (the added lines
-of one file, with its `tool` and `path`), which the rule must fire on, and near
-misses it must ignore. For a `question` rule it tests scope and prefilter only;
-the judge does not run.
+runs the eval set's `rule_cases`
+([format and limits](skill://testing-guidance/evals.md#rule-cases)): what the
+matcher would see (the added lines of one file, with its `tool` and `path`),
+which the rule must fire on, and near misses it must ignore.
 `sessions.py cases` ([evaluating-guidance](skill://evaluating-guidance)) turns
 a window's real edits into such cases, each listing the rules delivered live,
 so offline verdicts can be compared with live delivery.

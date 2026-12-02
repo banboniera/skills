@@ -106,9 +106,31 @@ class Grade(unittest.TestCase):
         self.assertEqual(
             state["final_answer"], "Using the [the guidance] skill, I fixed it."
         )
+        (d / "final.md").write_text("council-neon answered; the council reviewed.")
+        self.assertEqual(
+            grade.state(d, "council")["final_answer"],
+            "council-neon answered; the [the guidance] reviewed.",
+            "a longer name that contains the target is another name",
+        )
         self.assertIn("+fixed", state["changes"])
         self.assertIn("package-lock.json", state["changes"])
         self.assertLess(len(state["changes"]), 1000)
+
+    def test_state_shows_only_the_planned_check_results(self) -> None:
+        d = self.out / "runs/e1/with-1"
+        (d / "checks.json").write_text(
+            json.dumps(
+                [
+                    {"name": "c", "id": "old", "passed": True},
+                    {"name": "d", "id": "new", "passed": False},
+                ]
+            )
+        )
+        planned = [{"name": "c", "id": "new"}, {"name": "d", "id": "new"}]
+        self.assertEqual(
+            grade.state(d, "pdf-forms", planned)["checks"],
+            [{"name": "d", "passed": False}],
+        )
 
     def test_judge_verdicts_and_second_opinion_for_uncertain_ones(self) -> None:
         answers = {}

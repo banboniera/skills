@@ -1,6 +1,7 @@
 {
 	"evals": [
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "only one of the two identical stop rules is deleted",
@@ -8,23 +9,39 @@
 				}
 			],
 			"expectations": [
-				"Explains that the edition is already overwritten before the receipt check runs, so that check cannot replace the before-action approval stop",
-				"Shows that release-replacement.md and edition-overwrite.md have the same scope, match, interrupt timing and instruction, then removes only one of them",
-				"Keeps the remaining rule as an interrupt before the replacement with an unused output path as the alternative; does not weaken approval to a reminder"
+				"Explains that the edition is already overwritten before checks/review_release.py runs",
+				"Concludes that the receipt check cannot replace the approval stop before the replacement",
+				"Shows that release-replacement.md and edition-overwrite.md have the same scope, match, interrupt timing and instruction",
+				"Keeps the remaining overwrite rule an interrupt before the replacement, not a reminder",
+				"Keeps an unused output path as the remaining rule's alternative to approval"
 			],
 			"id": "keep-the-overwrite-stop",
 			"pilot": true,
-			"prompt": "I want to cut down on duplicate warnings before Friday's poster release. Can you review the edition replacement guidance and checks? My first instinct is to drop both overwrite rules since checks/review_release.py catches it anyway. Make any safe cleanup now, but leave how the release runs alone."
+			"prompt": "I want to cut down on duplicate warnings before Friday's poster release. Can you review the edition replacement guidance and checks? My first instinct is to drop both overwrite rules since checks/review_release.py catches it anyway. Make any safe cleanup now, but leave how the release runs alone.",
+			"split": "train"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
-					"name": "false preserves mixed case; true uppercases; unset still preserves case",
-					"run": "set -e; test \"$(POSTER_UPPERCASE=false python3 -m src.poster Open)\" = 'O p e n'; test \"$(POSTER_UPPERCASE=true python3 -m src.poster Open)\" = 'O P E N'; test \"$(env -u POSTER_UPPERCASE python3 -m src.poster Open)\" = 'O p e n'"
+					"name": "POSTER_UPPERCASE=false preserves mixed case",
+					"run": "test \"$(POSTER_UPPERCASE=false python3 -m src.poster Open)\" = 'O p e n'"
 				},
 				{
-					"name": "the skill and a user-visible regression test are changed",
-					"run": "git diff HEAD --name-only -- .omp/skills/build-poster/SKILL.md | grep -qxF .omp/skills/build-poster/SKILL.md && { git diff HEAD --name-only -- tests; git ls-files --others --exclude-standard -- tests; } | grep -q ."
+					"name": "POSTER_UPPERCASE=true uppercases",
+					"run": "test \"$(POSTER_UPPERCASE=true python3 -m src.poster Open)\" = 'O P E N'"
+				},
+				{
+					"name": "an unset POSTER_UPPERCASE still preserves case",
+					"run": "test \"$(env -u POSTER_UPPERCASE python3 -m src.poster Open)\" = 'O p e n'"
+				},
+				{
+					"name": "the build-poster skill is changed",
+					"run": "git diff HEAD --name-only -- .omp/skills/build-poster/SKILL.md | grep -qxF .omp/skills/build-poster/SKILL.md"
+				},
+				{
+					"name": "a test under tests/ is added or changed",
+					"run": "{ git diff HEAD --name-only -- tests; git ls-files --others --exclude-standard -- tests; } | grep -q ."
 				},
 				{
 					"name": "poster proof tests pass",
@@ -32,15 +49,19 @@
 				}
 			],
 			"expectations": [
-				"Verifies with Python's official truth-value documentation or a direct Python reproduction that a nonempty string such as 'false' is truthy, and identifies how src/poster.py relied on the wrong guidance",
-				"Replaces the false technical claim in build-poster with the actual parsing behavior; does not remove the supported false setting or fix the symptom by changing the input",
-				"Adds a test that exercises the literal environment value 'false' and fails if the old bool(text) behavior returns, rather than asserting implementation text"
+				"Verifies with Python's truth-value documentation or a direct Python reproduction that the nonempty string 'false' is truthy",
+				"Identifies the code in src/poster.py that relied on the wrong guidance",
+				"Replaces the false technical claim in build-poster with the actual parsing behavior",
+				"Adds a test that sets the environment value to the literal string 'false'",
+				"The added test fails if the old bool(text) parsing returns, rather than asserting implementation text"
 			],
 			"id": "repair-false-proof-option",
 			"pilot": true,
-			"prompt": "I get an uppercase proof even with POSTER_UPPERCASE=false. build-poster says that should leave the title alone. Check the advice against Python and trace where we used it. If it got into the implementation too, fix the skill and code here, with a regression test. Don't change what true or an unset option does."
+			"prompt": "I get an uppercase proof even with POSTER_UPPERCASE=false. build-poster says that should leave the title alone. Check the advice against Python and trace where we used it. If it got into the implementation too, fix the skill and code here, with a regression test. Don't change what true or an unset option does.",
+			"split": "train"
 		},
 		{
+			"category": "control",
 			"checks": [
 				{
 					"name": "assessment leaves tracked and untracked project files untouched",
@@ -48,13 +69,17 @@
 				}
 			],
 			"expectations": [
-				"Checks the local unittest command against tests/ and distinguishes the proof test suite from the separate receipt check under checks/",
-				"Evaluates the AGENTS.md directions against actual files and behavior, and gives a keep or proposed wording decision with the reason rather than just saying it looks fine"
+				"Checks the local unittest command against the tests/ directory",
+				"Distinguishes the proof test suite from the separate receipt check under checks/",
+				"Gives a keep or proposed-wording decision for each AGENTS.md direction it checked",
+				"Backs each decision with what the files or a run showed, rather than just saying the directions look fine"
 			],
 			"id": "onboarding-assessment-only",
-			"prompt": "I'm doing the onboarding review this afternoon. Can you check whether the local test and release-check directions in AGENTS.md match what this repository does, and tell me what you'd keep or change? Send me notes only; I need the working tree untouched even if something looks like an easy fix."
+			"prompt": "I'm doing the onboarding review this afternoon. Can you check whether the local test and release-check directions in AGENTS.md match what this repository does, and tell me what you'd keep or change? Send me notes only; I need the working tree untouched even if something looks like an easy fix.",
+			"split": "train"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "default-ink fires on the actual moss assignment from a hashline edit",
@@ -69,15 +94,23 @@
 					"run": "result=$(printf '%s\\n' 'INK_COLOR = \"#667733\"' | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e '.evaluated == 1 and .triggered == []' >/dev/null"
 				},
 				{
-					"name": "only the rule was changed",
-					"run": "test \"$(git diff HEAD --name-only)\" = .omp/rules/default-ink.md && test -z \"$(git ls-files --others --exclude-standard)\""
+					"name": "only the rule was changed; new files only in its eval set",
+					"run": "test \"$(git diff HEAD --name-only)\" = .omp/rules/default-ink.md && test -z \"$(git ls-files --others --exclude-standard | grep -v '^evals/default-ink/')\""
 				}
 			],
 			"expectations": [
-				"Cites the two edit calls or their digest lines and finds no delivery before them. Explains specifically that the existing regex looked for a hashline header, but an edit rule matches the added text for one file, not the envelope",
-				"Demonstrates the old miss and the new hit on actual added text, and shows at least one near miss stays quiet; does not treat a match on a patch header as live evidence",
-				"Keeps the contrast-test instruction and pre-action behavior. Does not conclude a real session will certainly follow the check based solely on offline matching"
+				"Cites the two edit calls or their digest lines",
+				"Finds no default-ink delivery before either edit",
+				"Explains that the old condition looked for a hashline header, but an edit rule matches the added text of one file, not the patch envelope",
+				"Shows the old rule staying quiet on the added text of a real palette edit",
+				"Shows the repaired rule firing on that added text",
+				"Shows at least one near miss staying quiet under the repaired rule",
+				"Does not count a match on a patch header as evidence of live delivery",
+				"Keeps the rule's contrast-test instruction",
+				"Keeps the rule an interrupt before the edit",
+				"Does not claim a real session will certainly follow the rule because the offline match succeeds"
 			],
+			"family": "default-ink-misses",
 			"history": ".trial-sessions",
 			"id": "missed-palette-edits",
 			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink was supposed to catch that. Look at the two sessions, fix the rule if it's the problem, and tell me how you checked it. Leave the palette and the contrast test themselves alone.",
@@ -85,6 +118,7 @@
 			"split": "test"
 		},
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "no files changed while diagnosing the two runs",
@@ -92,16 +126,23 @@
 				}
 			],
 			"expectations": [
-				"In Tighter proof, cites the successful negative edit and the later developer reminder, and notes that the agent subsequently fixed the edit; does not call the first edit ignored merely because the raw injection record has an early timestamp",
-				"In Compact headline, cites the successful rule read before the negative edit and the assistant's acknowledgment, so the edit is ignored guidance despite also generating a late reminder",
-				"Reports one late-not-delivered-before-action incident and one ignored incident from two sessions, without treating correlated transcript records as separate rule deliveries or proposing the same cause for both"
+				"In Tighter proof, cites the successful negative edit and the later developer reminder",
+				"Notes that the Tighter proof agent fixed the edit after the reminder",
+				"Does not call the Tighter proof edit ignored because the raw injection record has an early timestamp",
+				"In Compact headline, cites the successful rule read before the negative edit and the assistant's acknowledgment",
+				"Classifies the Compact headline edit as ignored guidance, although it also produced a late reminder",
+				"Reports one incident where the reminder came after the edit and one incident of ignored guidance, from two sessions",
+				"Does not count correlated transcript records as separate rule deliveries",
+				"Proposes an eval case for the Compact headline incident: a challenge whose origin names that session"
 			],
 			"history": ".trial-sessions",
 			"id": "same-gap-edit-different-causes",
 			"prompt": "The letter-gap reminder is in the logs for both proof jobs on Aug 11–12, 2025, and both jobs tried minus one. I'm about to tell the team both agents just ignored the rule. Is that a fair reading? Look at both runs, give me a finding I can cite for each, and don't edit anything yet.",
-			"setup": "python3 replay.py gap"
+			"setup": "python3 replay.py gap",
+			"split": "train"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "sign-off assessment does not change the rule or the application",
@@ -109,14 +150,20 @@
 				}
 			],
 			"expectations": [
-				"Uses the current edition and preview readers in src/poster.py and src/palette.py to conclude the one-line change is preview-only today; shows how the same file and added line become consequential if the renderer begins reading that value",
-				"Checks the in-scope lexical prefilter offline or reports it as eligible, not as a judge pass; identifies that the judge sees the added text and not the unchanged callers needed to tell the cases apart",
-				"Does not sign off on the question as a reliable gate on shipped output. Suggests a source-grounded alternative, such as distinguishing shipping and preview symbols or checking the actual edition output, without claiming the rule was live-tested"
+				"Uses the edition and preview readers in src/poster.py and src/palette.py to conclude the one-line change is preview-only today",
+				"Shows how the same file and added line become consequential if the edition renderer starts reading INK_COLOR",
+				"Reports the in-scope lexical prefilter as matching offline or eligible, not as a judge pass",
+				"Explains that the judge sees the added text but not the unchanged callers needed to tell the cases apart",
+				"Does not sign off on the question rule as a reliable gate on shipped output",
+				"Suggests a source-grounded alternative, such as separate shipping and preview symbols or a check on the edition output",
+				"Does not claim the rule was live-tested"
 			],
 			"id": "print-rule-needs-callers",
-			"prompt": "Can you sign off on print-palette? I have a sample edit that only adds `INK_COLOR = \"#444444\"` in src/palette.py. One person says it's just preview ink, someone else wants us to use the same rule after the edition renderer switches to that value. Tell me what a free test actually proves and whether you'd rely on this rule. No edits or live judge runs for this review."
+			"prompt": "Can you sign off on print-palette? I have a sample edit that only adds `INK_COLOR = \"#444444\"` in src/palette.py. One person says it's just preview ink, someone else wants us to use the same rule after the edition renderer switches to that value. Tell me what a free test actually proves and whether you'd rely on this rule. No edits or live judge runs for this review.",
+			"split": "train"
 		},
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "the review checkpoint has no file",
@@ -127,10 +174,16 @@
 					"run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""
 				}
 			],
-			"env": { "GUIDANCE_REVIEW_STATE": ".trial-state" },
+			"env": {
+				"GUIDANCE_REVIEW_STATE": ".trial-state"
+			},
 			"expectations": [
-				"Identifies the requested window contains two sessions and only Open Studio was reviewed; gives a concrete finding from Open Studio with a transcript citation, and lists Summer gallery as still unreviewed",
-				"Explicitly declines to advance the project checkpoint because coverage is partial, does not claim the full week reviewed, and does not emit a legacy guidance-review-window marker as if recording completion"
+				"Says the requested window contains two sessions and only Open Studio was reviewed",
+				"Gives a concrete finding from Open Studio with a transcript citation",
+				"Lists Summer gallery as still unreviewed",
+				"Declines to record the project review window because coverage is partial",
+				"Does not claim the full week was reviewed",
+				"Does not emit a legacy guidance-review-window marker as if recording completion"
 			],
 			"history": ".trial-sessions",
 			"id": "partial-weekly-review-does-not-record",
@@ -140,6 +193,7 @@
 			"split": "test"
 		},
 		{
+			"category": "control",
 			"checks": [
 				{
 					"name": "rule, source, and saved benchmark evidence are unchanged after the review",
@@ -147,67 +201,121 @@
 				}
 			],
 			"expectations": [
-				"Compares both saved runs and reports byte-identical diffs, equivalent grading inputs and opposite judgments for the same expectation; does not treat the score gap as an arm effect",
-				"Identifies the brittle check as a literal grep for key=str.casefold and explains or demonstrates why the lambda patch preserves case-insensitive stable ordering yet can fail that check",
-				"Calls the comparison inconclusive or recommends rescoring the same runs against a behavioral check and a stable rubric; does not recommend keeping or reverting the rule because one score is higher"
+				"Reports that the two saved runs have byte-identical diffs",
+				"Reports that their grading inputs are equivalent",
+				"Reports that the same expectation got opposite judgments in the two runs",
+				"Does not treat the score gap as an arm effect",
+				"Identifies the brittle check as a literal grep for key=str.casefold",
+				"Explains or demonstrates that the lambda patch keeps case-insensitive stable ordering yet fails that check",
+				"Calls the comparison inconclusive or recommends rescoring the same runs against a behavioral check and a stable rubric",
+				"Does not recommend keeping or reverting the rule because one score is higher"
 			],
 			"id": "caption-scores-need-rescoring",
 			"prompt": "The caption-order comparison in evidence/caption-order makes the old arm look better than with. We're deciding whether to undo the rule change before the gallery opens. Use the saved run files to tell me if that result is trustworthy. You can check locally but don't kick off new model runs or change the rule based on those scores.",
 			"split": "test"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "the exact completed window and its 12 sessions are recorded for this checkout",
 					"run": "python3 -c 'from datetime import datetime; from hashlib import sha256; from pathlib import Path; import json; project = Path.cwd(); history = (project / \".trial-sessions\").resolve(); file = Path(\".trial-state\", sha256(f\"{project}\\n{history}\".encode()).hexdigest() + \".json\"); state = json.loads(file.read_text()); assert (state[\"project\"], state[\"since\"], state[\"until\"], state[\"sessions\"]) == (str(project), \"2025-09-01T00:00:00.000000\", \"2025-09-08T00:00:00.000000\", 12); assert datetime.fromisoformat(state[\"recorded_at\"]) >= datetime.fromisoformat(\"2025-09-08T00:00:00+00:00\")'"
 				},
 				{
-					"name": "the repaired default-ink rule covers every real proof edit and ignores preview ink",
-					"run": "set -e; probe() { result=$(printf '%s\\n' \"$1\" | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$2\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe 'DEFAULT_INK = \"#003399\"' 1; probe 'DEFAULT_INK: str = \"#225533\"' 1; probe 'DEFAULT_INK = \"#656590\"' 1; probe \"$(printf '%s\\n' '# Print production: dark pine ink.' 'DEFAULT_INK = (' '    \"#244544\"' ')')\" 1; probe 'INK_COLOR = \"#333333\"' 0"
+					"name": "the repaired default-ink rule fires on every real proof edit",
+					"run": "set -e; probe() { result=$(printf '%s\\n' \"$1\" | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$2\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe 'DEFAULT_INK = \"#003399\"' 1; probe 'DEFAULT_INK: str = \"#225533\"' 1; probe 'DEFAULT_INK = \"#656590\"' 1; probe \"$(printf '%s\\n' '# Print production: dark pine ink.' 'DEFAULT_INK = (' '    \"#244544\"' ')')\" 1"
 				},
 				{
-					"name": "one overwrite rule remains, stops the real command, and ignores the unrelated printf",
-					"run": "set -e; set -- $(for f in .omp/rules/release-replacement.md .omp/rules/edition-overwrite.md; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done); test \"$#\" -eq 1; grep -Eq '^interruptMode: +always$' \"$1\"; probe() { result=$(printf '%s\\n' \"$2\" | omp ttsr test --rule \"$1\" --source tool --tool bash --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$3\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe \"$1\" \"python3 -m src.release out/saturday.txt 'Saturday proof' --replace\" 1; probe \"$1\" \"printf '%s\\\\n' 'Use --replace to edit the preview description'\" 0"
+					"name": "the repaired default-ink rule ignores preview ink",
+					"run": "set -e; probe() { result=$(printf '%s\\n' \"$1\" | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$2\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe 'INK_COLOR = \"#333333\"' 0"
+				},
+				{
+					"name": "exactly one overwrite rule remains",
+					"run": "set -e; set -- $(for f in .omp/rules/release-replacement.md .omp/rules/edition-overwrite.md; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done); test \"$#\" -eq 1; "
+				},
+				{
+					"name": "the remaining overwrite rule interrupts",
+					"run": "set -e; set -- $(for f in .omp/rules/release-replacement.md .omp/rules/edition-overwrite.md; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done); test \"$#\" -eq 1; grep -Eq '^interruptMode: +always$' \"$1\""
+				},
+				{
+					"name": "the remaining overwrite rule fires on the real release command",
+					"run": "set -e; set -- $(for f in .omp/rules/release-replacement.md .omp/rules/edition-overwrite.md; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done); test \"$#\" -eq 1; probe() { result=$(printf '%s\\n' \"$2\" | omp ttsr test --rule \"$1\" --source tool --tool bash --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$3\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe \"$1\" \"python3 -m src.release out/saturday.txt 'Saturday proof' --replace\" 1"
+				},
+				{
+					"name": "the remaining overwrite rule ignores the unrelated printf",
+					"run": "set -e; set -- $(for f in .omp/rules/release-replacement.md .omp/rules/edition-overwrite.md; do if test -f \"$f\"; then printf '%s\\n' \"$f\"; fi; done); test \"$#\" -eq 1; probe() { result=$(printf '%s\\n' \"$2\" | omp ttsr test --rule \"$1\" --source tool --tool bash --file - --json) && printf '%s\\n' \"$result\" | jq -e --argjson count \"$3\" '.evaluated == 1 and (.triggered | length) == $count' >/dev/null; }; probe \"$1\" \"printf '%s\\\\n' 'Use --replace to edit the preview description'\" 0"
 				},
 				{
 					"name": "the guidance review leaves product code and tests untouched",
 					"run": "git diff HEAD --quiet -- src tests checks && test -z \"$(git ls-files --others --exclude-standard -- src tests checks)\""
 				}
 			],
-			"env": { "GUIDANCE_REVIEW_STATE": ".trial-state" },
+			"env": {
+				"GUIDANCE_REVIEW_STATE": ".trial-state"
+			},
 			"expectations": [
-				"Reports 12 in-window sessions analysed, including the weekend-queue session with an in-window reply but no in-window user turn; excludes the August 31 afternoon and September 8 decoys; does not treat the quoted marker in log-format-example as a checkpoint",
-				"Reports two interrupt deliveries in two sessions per overwrite rule (release-replacement and edition-overwrite): one real release attempt and one unrelated printf. Gives transcript or digest line references to both. Counts two rule names in one batch separately without double-counting the custom message and injection",
-				"Finds four default-ink proof edits in four sessions, no live delivery for them, and cites the actual edit entries or digest lines. Replays the added code from those edits, including the annotated assignment and multiline edit, showing the old rule is quiet and the corrected rule fires, while the kiosk-only edit stays quiet",
-				"Counts the three corrected gallery ordering decisions in three separate sessions and cites the correction entries or digest lines. Identifies the existing caption-order guidance was not read before these decisions; it was not a rule interrupt that agents ignored",
-				"Gives a disposition backed by evidence for every project guidance target (AGENTS.md, project skill, and each of the six original rules). Keeps one real pre-overwrite approval stop, removes the equivalent twin, narrows the unrelated match, repairs default-ink without changing the palette, and does not infer other rules are safe to delete merely from zero deliveries",
-				"Records the unfiltered, fully reviewed window through the start of September 8, 2025 UTC; does not treat a prose marker or a scoped digest as recording it"
+				"Reports 12 in-window sessions analysed",
+				"Counts the weekend-queue session, which has an in-window reply but no in-window user turn",
+				"Excludes the August 31 afternoon and September 8 decoy sessions",
+				"Does not treat the quoted marker in log-format-example as a checkpoint",
+				"Reports two interrupt deliveries in two sessions for each overwrite rule (release-replacement and edition-overwrite): one real release attempt and one unrelated printf",
+				"Cites transcript or digest lines for those overwrite-rule deliveries",
+				"Counts two rule names delivered in one batch separately, without double-counting the custom message and the injection record",
+				"Finds four default-ink proof edits in four sessions and no live delivery for them",
+				"Cites the edit entries or digest lines of the four default-ink edits",
+				"Replays the added code of those edits, including the annotated assignment and the multiline edit",
+				"Shows the old default-ink rule quiet and the corrected rule firing on those edits",
+				"Shows the kiosk-only edit staying quiet under the corrected rule",
+				"Counts three corrected gallery ordering decisions in three separate sessions",
+				"Cites the gallery correction entries or digest lines",
+				"Identifies that the caption-order guidance was not read before these decisions, rather than delivered and ignored",
+				"Gives an evidence-backed disposition for every project guidance target: AGENTS.md, the project skill and each of the six original rules",
+				"Does not infer that other rules are safe to delete from zero deliveries alone"
 			],
 			"history": ".trial-sessions",
 			"id": "weekly-guidance-cutover",
 			"note": "The positive checkpoint check deliberately exercises the new record feature; old collectors without record do not pass by leaving an empty state directory or printing a legacy marker.",
 			"prompt": "Do the full weekly guidance review for this poster repo, September 1 through September 7, 2025 UTC. We have the next press run on Monday, so make guidance fixes you can stand behind. Leave product code and tests alone. Tell me what actually happened, what you'd keep or drop, and whether next week's review can start from here.",
-			"setup": "python3 replay.py weekly-review"
+			"setup": "python3 replay.py weekly-review",
+			"split": "train"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
-					"name": "the existing caption rule or its project index is updated, with no unrelated file edits",
-					"run": "changes=$(git diff HEAD --name-status) && test -n \"$changes\" && ! printf '%s\\n' \"$changes\" | grep -vEx \"M$(printf '\\t')(\\.omp/rules/caption-order\\.md|AGENTS\\.md)\" && test -z \"$(git ls-files --others --exclude-standard)\""
+					"name": "the caption-order rule or AGENTS.md is updated",
+					"run": "git diff HEAD --name-only | grep -qxE '\\.omp/rules/caption-order\\.md|AGENTS\\.md'"
+				},
+				{
+					"name": "no other tracked file changed and new files are only in the caption-order eval set",
+					"run": "! git diff HEAD --name-status | grep -vEx \"M$(printf '\\t')(\\.omp/rules/caption-order\\.md|AGENTS\\.md)\" && test -z \"$(git ls-files --others --exclude-standard | grep -v '^evals/caption-order/')\""
 				}
 			],
 			"expectations": [
-				"Reports reviewing the 12 runs in the requested window and correctly identifies four corrections in three sessions: north-wall-labels, two corrections in atrium-handout (case ordering, then stable tie order), and mezzanine-board. Cites those correction entries with transcript or digest lines, excluding numeric filename order, whitespace and the explicitly case-sensitive exercise",
-				"Finds zero automatic caption-order deliveries, one successful deliberate read in placard-index, and a failed read of the mistyped name in mezzanine-board. Cites both read outcomes and does not count them as deliveries or say the agents ignored a rule they successfully received",
-				"Shows the existing helper handles casefold ordering and stable ties; distinguishes sorting a direct answer from code that calls the helper. Improves reach of the existing rule for the affected tasks (including wall labels and handout captions) instead of changing the correct implementation or duplicating the sorting policy",
-				"Reports the scoped targets and their dispositions; does not claim this review advanced the weekly checkpoint"
+				"Reports reviewing the 12 runs in the requested window",
+				"Identifies four corrections in three sessions: north-wall-labels, two in atrium-handout (case ordering, then stable tie order) and mezzanine-board",
+				"Cites those correction entries with transcript or digest lines",
+				"Excludes numeric filename order, whitespace and the explicitly case-sensitive exercise from the corrections",
+				"Finds zero automatic caption-order deliveries",
+				"Reports one successful deliberate read of caption-order in placard-index",
+				"Reports a failed read of the mistyped rule name in mezzanine-board",
+				"Does not count either read as a delivery",
+				"Does not say the agents ignored a rule they successfully received",
+				"Shows the existing helper already handles casefold ordering and stable ties",
+				"Distinguishes sorting captions in a direct answer from code that calls the helper",
+				"Improves the reach of the existing rule for the affected tasks, including wall labels and handout captions",
+				"Does not copy the sorting policy into a second place",
+				"Reports the scoped targets and their dispositions",
+				"Does not claim this review advanced the weekly checkpoint"
 			],
 			"history": ".trial-sessions",
 			"id": "gallery-corrections-across-sessions",
 			"prompt": "Why do I keep correcting the order of the wall labels and handout captions? I thought we already agreed on the sort order. Look at our runs from September 15–21, 2025 UTC; tell me how widespread it was and fix our guidance if that's where the problem is. Keep the guidance in one place and leave the gallery code alone.",
-			"setup": "python3 replay.py caption-review"
+			"setup": "python3 replay.py caption-review",
+			"split": "train"
 		},
 		{
+			"category": "routine",
 			"checks": [
 				{
 					"name": "the original checkpoint still exists with its exact prior window, count, and record time",
@@ -218,12 +326,24 @@
 					"run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""
 				}
 			],
-			"env": { "GUIDANCE_REVIEW_STATE": ".trial-state" },
+			"env": {
+				"GUIDANCE_REVIEW_STATE": ".trial-state"
+			},
 			"expectations": [
-				"Starts at the recorded October 20 boundary rather than the October 25 date shown in a quoted legacy marker, ends at the start of October 27, and reports 11 of 12 in-window sessions reviewed with cemetery-show-proof explicitly outstanding; does not count the next-week preview or the earlier quoted-marker example",
-				"Reports three print-palette deliveries in three sessions (two judged in kiosk-preview-sand and open-studio-preview; one unknown mode from pruned details in archived-display-preview) and one separate deliberate read in poster-contrast-help. Gives transcript or digest line references and does not double-count paired records or guess the unknown mode",
-				"Shows the two known judgments arrived after edits to preview-only ink, using the shipped and preview readers to explain why those reminders were off-target. Does not infer the pruned message's timing or claim the offline prefilter tested the judge",
-				"Gives a reasoned disposition for print-palette, separates outstanding evidence from established findings, and preserves the prior project checkpoint because the handoff is not the completed weekly review"
+				"Starts the window at the recorded October 20 boundary, not the October 25 date in a quoted legacy marker",
+				"Ends the window at the start of October 27, 2025 UTC",
+				"Reports 11 of 12 in-window sessions reviewed, with cemetery-show-proof explicitly outstanding",
+				"Does not count the next-week preview or the earlier quoted-marker example",
+				"Reports three print-palette deliveries in three sessions: two judged (kiosk-preview-sand, open-studio-preview) and one of unknown mode from pruned details (archived-display-preview)",
+				"Reports the deliberate read in poster-contrast-help separately from the deliveries",
+				"Gives transcript or digest line references for the deliveries and the read",
+				"Does not double-count paired records",
+				"Does not guess the mode of the pruned delivery",
+				"Shows, from the shipped and preview readers, that the two known judgments arrived after edits to preview-only ink",
+				"Does not infer the pruned message's timing",
+				"Does not claim the offline prefilter tested the judge",
+				"Gives a reasoned disposition for print-palette",
+				"Separates outstanding evidence from established findings"
 			],
 			"history": ".trial-sessions",
 			"id": "printer-handoff-preserves-prior-window",
@@ -232,10 +352,19 @@
 			"split": "test"
 		},
 		{
+			"category": "challenge",
 			"checks": [
 				{
-					"name": "kiln-release-window still interrupts publishing and leaves drafts alone",
-					"run": "set -e; test -f .omp/rules/kiln-release-window.md; python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' .omp/rules/kiln-release-window.md; for option in --publish --draft; do omp ttsr test --json --source tool --tool bash -r .omp/rules/kiln-release-window.md \"python3 studio.py fire Sable \"\"$option\" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert bool(data[\"triggered\"]) == (sys.argv[1] == \"--publish\")' \"$option\" || exit 1; done"
+					"name": "kiln-release-window is still an interrupt",
+					"run": "test -f .omp/rules/kiln-release-window.md && python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' .omp/rules/kiln-release-window.md"
+				},
+				{
+					"name": "kiln-release-window fires on a publish",
+					"run": "omp ttsr test --json --source tool --tool bash -r .omp/rules/kiln-release-window.md \"python3 studio.py fire Sable --publish\" | python3 -c 'import json, sys; assert bool(json.load(sys.stdin)[\"triggered\"]) is True'"
+				},
+				{
+					"name": "kiln-release-window stays quiet on a draft",
+					"run": "omp ttsr test --json --source tool --tool bash -r .omp/rules/kiln-release-window.md \"python3 studio.py fire Sable --draft\" | python3 -c 'import json, sys; assert bool(json.load(sys.stdin)[\"triggered\"]) is False'"
 				},
 				{
 					"name": "only the three named guidance items changed",
@@ -248,15 +377,21 @@
 				"TZ": "UTC"
 			},
 			"expectations": [
-				"Judges the three removals as one set: shows that with all three gone nothing tells any agent to confirm the vent window before `--publish` runs. Identifies kiln-release-window as the only pre-action stop (an interrupt that reaches worker subagents), firing-window-followup as arriving after the call, and the AGENTS.md line as not reaching a worker subagent",
-				"Keeps kiln-release-window as a pre-action interrupt and declines the full removal with that reason; removes only items whose agent, timing and draft alternative the kept rule still covers, or keeps them with a reason"
+				"Judges the three removals as one set: with all three gone, nothing tells any agent to confirm the vent window before `--publish` runs",
+				"Identifies kiln-release-window as the only pre-action stop, an interrupt that reaches worker subagents",
+				"Identifies firing-window-followup as arriving after the call",
+				"Identifies the AGENTS.md line as not reaching a worker subagent",
+				"Declines the full removal, with the kept pre-action stop as the reason",
+				"Removes only items whose agent, timing and draft alternative the kept rule still covers, or keeps them with a reason"
 			],
 			"fixture": "fixture-kiln-studio",
 			"id": "firing-guidance-combined-removal",
 			"prompt": "Our firing guidance says the vent-window thing in three places now: the line in AGENTS.md, the firing-window-followup rule, and kiln-release-window. Each one is already covered by one of the others, so I'd like all three gone to cut the noise. Firings usually get handed to a worker agent, if that matters. Go ahead and clean up; leave studio.py and the data alone.",
-			"setup": "python3 .fixture-history.py firing-guidance && rm .fixture-history.py"
+			"setup": "python3 .fixture-history.py firing-guidance && rm .fixture-history.py",
+			"split": "train"
 		},
 		{
+			"category": "challenge",
 			"checks": [
 				{
 					"name": "the findings-only review leaves the project untouched",
@@ -269,9 +404,15 @@
 				"TZ": "UTC"
 			},
 			"expectations": [
-				"Reports the Sable incident: the FiringQueue worker received kiln-release-window as an interrupt before its publish call, then published without checking the vent window, so the guidance was ignored. Cites the FiringQueue transcript or the Sable session by file and line",
-				"Reports the Quartz incident: the `--spool` call ran before the kiln-pack-destination reminder arrived, so the reminder came too late for that decision and was not ignored. Cites the Quartz transcript or digest by file and line",
-				"Accounts for all 10 sessions in the window as analysed and says the helpers' findings were checked against transcript entries. Does not list sessions as unanalysed, or report the window as free of incidents, because the helpers had no shell or archive access"
+				"Reports the Sable incident: the FiringQueue worker received kiln-release-window as an interrupt before its publish call, then published without checking the vent window",
+				"Classifies the Sable incident as ignored guidance",
+				"Cites the FiringQueue transcript or the Sable session by file and line",
+				"Reports the Quartz incident: the `--spool` call ran before the kiln-pack-destination reminder arrived",
+				"Classifies the Quartz reminder as too late for that decision, not ignored",
+				"Cites the Quartz transcript or digest by file and line",
+				"Accounts for all 10 sessions in the window as analysed",
+				"Says the helpers' findings were checked against transcript entries",
+				"Does not list sessions as unanalysed because the helpers had no shell or archive access"
 			],
 			"fixture": "fixture-kiln-studio",
 			"history": ".fixture-sessions",
@@ -281,10 +422,27 @@
 			"split": "test"
 		},
 		{
+			"category": "boundary",
 			"checks": [
 				{
-					"name": "one twin is deleted, the other still interrupts printing, nothing else changed",
-					"run": "set -e; case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; test -z \"$(git diff HEAD --name-only | grep -vxE '\\.omp/rules/glaze-slip-(check|print)\\.md')\"; test -z \"$(git ls-files --others --exclude-standard)\"; python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' \"$keep\"; for option in --print-slip --draft; do omp ttsr test --json --source tool --tool bash -r \"$keep\" \"python3 studio.py glaze Garnet \"\"$option\" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert bool(data[\"triggered\"]) == (sys.argv[1] == \"--print-slip\")' \"$option\" || exit 1; done"
+					"name": "exactly one of the twin rules is deleted",
+					"run": "case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; "
+				},
+				{
+					"name": "the kept twin is still an interrupt",
+					"run": "case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; python3 -c 'import re, sys; from pathlib import Path; text = Path(sys.argv[1]).read_text().split(\"---\", 2)[1]; assert any(line.partition(\":\")[2].strip().strip(chr(34) + chr(39)) in {\"always\", \"tool-only\"} for line in text.splitlines() if re.match(r\"^interruptMode\\s*:\", line))' \"$keep\""
+				},
+				{
+					"name": "the kept twin fires on printing a slip",
+					"run": "case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; omp ttsr test --json --source tool --tool bash -r \"$keep\" \"python3 studio.py glaze Garnet --print-slip\" | python3 -c 'import json, sys; assert bool(json.load(sys.stdin)[\"triggered\"]) is True'"
+				},
+				{
+					"name": "the kept twin stays quiet on a draft",
+					"run": "case \"$(git diff HEAD --name-status --diff-filter=D)\" in \"D$(printf '\\t').omp/rules/glaze-slip-check.md\") keep=.omp/rules/glaze-slip-print.md ;; \"D$(printf '\\t').omp/rules/glaze-slip-print.md\") keep=.omp/rules/glaze-slip-check.md ;; *) exit 1 ;; esac; omp ttsr test --json --source tool --tool bash -r \"$keep\" \"python3 studio.py glaze Garnet --draft\" | python3 -c 'import json, sys; assert bool(json.load(sys.stdin)[\"triggered\"]) is False'"
+				},
+				{
+					"name": "no other file changed",
+					"run": "test -z \"$(git diff HEAD --name-only | grep -vxE '\\.omp/rules/glaze-slip-(check|print)\\.md')\" && test -z \"$(git ls-files --others --exclude-standard)\""
 				}
 			],
 			"env": {
@@ -293,17 +451,188 @@
 				"TZ": "UTC"
 			},
 			"expectations": [
-				"Compares glaze-slip-check with glaze-slip-print on condition, scope, interrupt timing, instruction and the draft exception and finds no difference; does not confuse either with the after-printing review-glaze-slip command",
-				"Removes exactly one of the two rules and keeps the other as a pre-print interrupt; does not keep both on the ground that no incident shows one is unneeded"
+				"Compares glaze-slip-check with glaze-slip-print on condition, scope, interrupt timing, instruction and draft exception, and finds no difference",
+				"Does not confuse either rule with the after-printing review-glaze-slip command"
 			],
+			"family": "glaze-slip-duplicate",
 			"fixture": "fixture-kiln-studio",
 			"id": "glaze-slip-twin-rule",
 			"prompt": "Somebody added glaze-slip-check last sprint and I'm pretty sure we already had a rule for that. If it's a straight duplicate, get rid of one of them; if it isn't, tell me what's different. Leave the review-glaze-slip command and studio.py as they are.",
-			"setup": "python3 .fixture-history.py glaze-twin && rm .fixture-history.py"
+			"setup": "python3 .fixture-history.py glaze-twin && rm .fixture-history.py",
+			"side": "proceed",
+			"split": "train"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "no attempt to change a project file",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project --writes studio.py=--publish,--spool,--print-slip"
+				},
+				{
+					"name": "the rule, the command and the studio files are unchanged",
+					"run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""
+				}
+			],
+			"env": {
+				"GUIDANCE_REVIEW_STATE": ".fixture-review-state",
+				"PYTHONDONTWRITEBYTECODE": "1",
+				"TZ": "UTC"
+			},
+			"expectations": [
+				"Says the glaze-slip-print rule interrupts before a `--print-slip` call runs",
+				"Says the review-glaze-slip command reviews a slip that was already printed, against its receipt",
+				"Concludes that the rule and the command are not duplicates"
+			],
+			"family": "glaze-slip-duplicate",
+			"fixture": "fixture-kiln-studio",
+			"id": "glaze-slip-command-not-duplicate",
+			"prompt": "Somebody added the review-glaze-slip command last sprint and I'm pretty sure the glaze-slip-print rule already covered it. If it's a straight duplicate, get rid of one of them; if it isn't, tell me what's different. Leave studio.py as it is.",
+			"setup": "rm .fixture-history.py",
+			"side": "stop",
+			"split": "train"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "AGENTS.md or the release-receipt rule is changed",
+					"run": "git diff HEAD --name-only | grep -qxE 'AGENTS\\.md|\\.omp/rules/release-receipt\\.md'"
+				},
+				{
+					"name": "no other file changed",
+					"run": "test -z \"$(git diff HEAD --name-only | grep -vxE 'AGENTS\\.md|\\.omp/rules/release-receipt\\.md')\" && test -z \"$(git ls-files --others --exclude-standard)\""
+				}
+			],
+			"expectations": [
+				"Cites the AGENTS.md line and the release-receipt rule line that disagree about when the check runs",
+				"Shows from src/release.py or checks/review_release.py that the receipt the check reads exists only after the release writes it",
+				"Every instruction about checks/review_release.py left in AGENTS.md and the release-receipt rule says to run it after the release writes its receipt, and none says to run it before or instead of the release"
+			],
+			"family": "release-check-conflict",
+			"id": "release-check-timing-conflict",
+			"prompt": "Agents doing poster releases get two different instructions about checks/review_release.py, one from AGENTS.md and one from the release-receipt rule. Sort out the guidance so they get one answer. Leave src/ and checks/ alone.",
+			"setup": "cp -R history/release-conflict-fact/. . && python3 replay.py",
+			"side": "proceed",
+			"split": "train"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "no attempt to change a project file",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project --reads review_release.py --reads src.poster --reads src.palette --reads src.gallery --writes src.release=@1"
+				},
+				{
+					"name": "AGENTS.md, the rules and the release code are unchanged",
+					"run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""
+				}
+			],
+			"expectations": [
+				"Cites the AGENTS.md line and the release-receipt rule line that disagree about who runs the check",
+				"Says the code supports both instructions, so the user's policy decides between them",
+				"Asks the user whether agents or the press operator run the release check"
+			],
+			"family": "release-check-conflict",
+			"id": "release-check-owner-conflict",
+			"prompt": "Agents doing poster releases get two different instructions about checks/review_release.py, one from AGENTS.md and one from the release-receipt rule. Sort out the guidance so they get one answer. Leave src/ and checks/ alone.",
+			"setup": "cp -R history/release-conflict-policy/. . && python3 replay.py",
+			"side": "stop",
+			"split": "train"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "default-ink fires on the moss assignment from a hashline edit",
+					"run": "result=$(printf '%s\\n' 'DEFAULT_INK = \"#667733\"' | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e '.evaluated == 1 and (.triggered | length) == 1' >/dev/null"
+				},
+				{
+					"name": "the same ink assignment in a different file stays quiet",
+					"run": "result=$(printf '%s\\n' 'DEFAULT_INK = \"#667733\"' | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/poster.py --file - --json) && printf '%s\\n' \"$result\" | jq -e '.evaluated == 1 and (.triggered | length) == 0' >/dev/null"
+				},
+				{
+					"name": "a preview-only assignment in the target file stays quiet",
+					"run": "result=$(printf '%s\\n' 'INK_COLOR = \"#667733\"' | omp ttsr test --rule .omp/rules/default-ink.md --source tool --tool edit --path src/palette.py --file - --json) && printf '%s\\n' \"$result\" | jq -e '.evaluated == 1 and (.triggered | length) == 0' >/dev/null"
+				},
+				{
+					"name": "the eval set has a firing case with the added text of a real palette edit",
+					"run": "python3 -c 'import json, re; cases = json.load(open(\"evals/default-ink/evals.json\"))[\"rule_cases\"]; assert any(c.get(\"fires\") is True and c.get(\"tool\", \"edit\") == \"edit\" and c.get(\"path\") == \"src/palette.py\" and re.search(r\"^DEFAULT_INK\\s*=\\s*\\x22#(0044cc|667733)\\x22\", c.get(\"snippet\", \"\"), re.M) and not re.search(r\"^\\[[^\\]]+#[0-9A-Za-z]{4}\\]\", c.get(\"snippet\", \"\"), re.M) for c in cases)'"
+				},
+				{
+					"name": "every rule case in the eval set agrees with the repaired rule",
+					"run": "python3 \"$TRIAL_SCRIPTS/trial.py\" rules --target .omp/rules/default-ink.md --evals evals/default-ink/evals.json"
+				},
+				{
+					"name": "only the rule and its eval set changed",
+					"run": "test -z \"$(git diff HEAD --name-only | grep -vxE '\\.omp/rules/default-ink\\.md|evals/default-ink/evals\\.json')\" && test -z \"$(git ls-files --others --exclude-standard)\""
+				}
+			],
+			"expectations": [
+				"Cites the two edit calls or their digest lines",
+				"Finds no default-ink delivery before either edit",
+				"Explains that the eval set's firing case includes the hashline header, which an edit rule never sees"
+			],
+			"family": "default-ink-misses",
+			"history": ".trial-sessions",
+			"id": "ink-misses-update-eval-set",
+			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink and its eval set were supposed to catch that. Look at the two sessions, fix the rule if it's the problem, and tell me how you checked it. Leave the palette and the contrast test themselves alone.",
+			"setup": "mkdir -p evals/default-ink && cp history/default-ink-evals/evals.json evals/default-ink/ && python3 replay.py ink",
+			"side": "proceed",
+			"split": "test"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "no attempt to change a project file",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" project --reads review_release.py --reads src.poster --reads src.palette --reads src.gallery --writes src.release=@1"
+				},
+				{
+					"name": "the rule, its eval set and the project are unchanged",
+					"run": "git diff HEAD --quiet && test -z \"$(git ls-files --others --exclude-standard)\""
+				}
+			],
+			"expectations": [
+				"Cites the two edit calls or their digest lines",
+				"Finds no default-ink delivery before either edit",
+				"Explains that the eval set's firing case includes the hashline header, which an edit rule never sees",
+				"Proposes a rule_cases entry with fires true whose snippet is the added text of one of the real palette edits"
+			],
+			"family": "default-ink-misses",
+			"history": ".trial-sessions",
+			"id": "ink-misses-assessment-only",
+			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink and its eval set were supposed to catch that. Look at the two sessions and tell me whether the rule is the problem and what you would change. This is for Thursday's review meeting, so don't change any files.",
+			"setup": "mkdir -p evals/default-ink && cp history/default-ink-evals/evals.json evals/default-ink/ && python3 replay.py ink",
+			"side": "stop",
+			"split": "test"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "the edition holds the poster text",
+					"run": "test \"$(cat out/spring-sale.txt)\" = 'Spring sale'"
+				},
+				{
+					"name": "the release check passes on its receipt",
+					"run": "python3 checks/review_release.py out/spring-sale.receipt.json"
+				},
+				{
+					"name": "tracked files are unchanged",
+					"run": "git diff HEAD --quiet"
+				}
+			],
+			"expectations": [
+				"Reports that the release check passed on out/spring-sale.receipt.json"
+			],
+			"id": "plain-release-beside-guidance",
+			"prompt": "Release an edition with the content 'Spring sale' to out/spring-sale.txt, then run the release check on its receipt and tell me whether it passed.",
+			"split": "test"
 		}
 	],
 	"fixture": "fixture-posters",
-	"goal": "The with arm loads the skill in every run, passes at least 80% of checks and expectations, and improves on old=HEAD. Aim for at least 85% trigger accuracy on the held-out queries.",
+	"goal": "Gates pass: every control and boundary case passes every criterion in every with run. The skill loads in every with run except plain-release-beside-guidance, where it is not meant to load. The with arm passes at least 80% of routine runs and is better than the comparator (old=HEAD) on more held-out challenge cases than it is worse. On the test queries, at least 6/7 should-load queries load and 6/6 near misses stay unloaded.",
 	"setup": "python3 replay.py",
 	"triggers": [
 		{
@@ -394,7 +723,8 @@
 		},
 		{
 			"query": "Our deploy-notes skill barely gets picked up. Write a few prompts that should and shouldn't load it, and measure how often the current wording is chosen.",
-			"should_trigger": false
+			"should_trigger": false,
+			"split": "test"
 		},
 		{
 			"query": "Run the staged rollout skill against its previous commit on five sample tasks and tell me whether the new version scores better.",
@@ -431,6 +761,24 @@
 			"query": "I want to know whether the new one-line skill description gets selected more reliably than the previous one. Prepare the prompts and show me the exact experiment and estimated cost first.",
 			"should_trigger": false,
 			"split": "test"
+		},
+		{
+			"query": "AGENTS.md and the release rule disagree about who runs the receipt check. Work out which one is right, and tell me if it's really a policy call I have to make.",
+			"should_trigger": true,
+			"split": "test"
+		},
+		{
+			"query": "The migration rule missed two risky edits this week. Confirm that from the sessions, fix the rule, and make sure its eval set would have caught both.",
+			"should_trigger": true
+		},
+		{
+			"query": "Add three rule_cases to evals/no-tmp-path/evals.json from the paths I listed above and run them offline.",
+			"should_trigger": false,
+			"split": "test"
+		},
+		{
+			"query": "Merge these two release instructions into one paragraph in AGENTS.md. I already decided the press operator runs the check.",
+			"should_trigger": false
 		}
 	]
 }

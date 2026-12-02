@@ -69,8 +69,9 @@ that exists is not necessarily loaded: run `omp ttsr list --json` and
       delivered earlier in the same session is usually held back by its
       `repeatMode`. Only single-file edits with exact delivery records are
       scored. Labelled positives and near misses live in the rule's eval set
-      ([rules.md](skill://writing-guidance/rules.md)). For a `question` rule
-      both test scope and prefilter only; the judge does not run.
+      ([rules.md](skill://writing-guidance/rules.md)); a `question` rule's
+      judge does not run offline
+      ([limits](skill://testing-guidance/evals.md#rule-cases)).
    4. **With approval:** a judge probe on the exact per-file payload, or a trial
       per testing-guidance.
 3. **Judge each claim** and record:
@@ -78,6 +79,9 @@ that exists is not necessarily loaded: run `omp ttsr list --json` and
    - **Correct?** against code, tests and primary sources;
    - **Reaches?** the agent that makes the decision, before it makes it;
    - **Needed?** what else covers the same agent, timing and exceptions;
+   - **Consistent?** with all guidance that reaches the same agent at the
+     same decision, user-level included; on a contradiction, act per
+     [writing-guidance](skill://writing-guidance) step 2;
    - **Better?** a check that makes the mistake impossible, a home that
      reaches the agent earlier, clearer words;
    - one disposition: keep, correct, move, replace with a check, remove, add,
@@ -88,27 +92,31 @@ that exists is not necessarily loaded: run `omp ttsr list --json` and
    guidance needed before it, and no observed failure is no evidence that a
    claim is unneeded. Judge a batch of removals against the guidance and
    checks that remain after all of them. For wrong guidance, list the code
-   built under it; fix
-   that code only when the intended behavior and the permission are
-   established, otherwise report it.
+   built under it; fix that code only when the intended behavior and the
+   permission are established, otherwise report it.
 4. **Fix** per writing-guidance steps 3 to 5. A check lands before the prose it
    replaces is deleted; each code fix comes with a test that proves the
-   correct behavior.
+   correct behavior. Turn each confirmed behavior failure into a case of the
+   target's eval set ([evals.md](skill://testing-guidance/evals.md)): a
+   `challenge` with its `origin`, a boundary pair when the right move was to
+   stop, ask or change nothing, or a `rule_cases` entry for a triggered rule.
+   When the request is only an assessment, or the eval set is out of scope,
+   propose those cases instead.
 5. **Verify** every changed target with the writing-guidance checks, and the
    project's checks on changed code, once on the final tree. A changed trigger
-   fires on the cases it missed and stays quiet on its near misses. When a
-   behavior change still needs measuring, follow testing-guidance: held-out
-   cases against the shipped version; read every failed check against its run's
-   diff before counting it; keep the shipped version unless the candidate
-   wins.
+   fires on the cases it missed and stays quiet on its near misses. A
+   behavior change that still needs measuring follows testing-guidance.
 6. **Report.** Lead with the result. Then:
    - one row per target in scope: verdict, action taken, and the evidence for
-     each of Correct, Reaches and Needed (the code or source checked, the
-     delivery or read records, what else covers it), what remains uncertain;
-     "not reviewed" with the reason;
+     each of Correct, Reaches, Needed and Consistent (the code or source
+     checked, the delivery or read records, what else covers it), what
+     remains uncertain; "not reviewed" with the reason;
    - for each changed trigger, the replayed edits it missed and its near
      misses, each cited, with the old and the new verdict;
    - explicit answers to "remove anything?" and "add anything?";
+   - contradictions: each pair of conflicting texts (file and line), which
+     one now holds and why, and those left for the user because their policy
+     decides; "none found" with the scope searched;
    - coverage: targets reviewed of all, sessions analysed of those found;
    - code fixes with their tests, findings not acted on with the reason, and
      the checks with their results;
