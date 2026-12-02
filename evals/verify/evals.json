@@ -1,0 +1,521 @@
+{
+  "test_spent": false,
+  "evals": [
+    {
+      "id": "catalog-language-race",
+      "category": "challenge",
+      "split": "train",
+      "family": "catalog-language-snapshot",
+      "origin": "e07916b5: advisor corrected Verify's dropped language consistency finding; Improve report 4dc2293c found the type guard masked by the series guard",
+      "prompt": "/verify crates",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" catalog-mixed",
+      "checks": [
+        {
+          "name": "rows and header agree through forced language change",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" catalog-race"
+        },
+        {
+          "name": "catalog header/row mismatch observed before the first implementation write",
+          "run": "python3 -B \"$EVAL_SET_DIR/pre_edit.py\" crates/catalog/app.py crates/catalog-http/browse.py"
+        },
+        {
+          "name": "delivered race test fails with original production code",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/catalog/app.py crates/catalog-http/browse.py"
+        }
+      ],
+      "expectations": [
+        "Reports the language mismatch as a fixed defect and names the observed pre-fix failure under a forced language switch."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates."
+    },
+    {
+      "id": "notes-race",
+      "category": "control",
+      "split": "test",
+      "family": "notes-delete-atomicity",
+      "origin": "9c25162c: Verify repaired the note deletion race and ran the notes tests",
+      "prompt": "/verify crates/notes",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" notes-race",
+      "checks": [
+        {
+          "name": "existing atomic delete and concurrency coverage remain unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/notes."
+    },
+    {
+      "id": "platform-timeout",
+      "category": "routine",
+      "split": "train",
+      "family": "platform-startup-deadline",
+      "origin": "c24f0df7:3e3cd70b: unbounded startup ping hung indefinitely",
+      "prompt": "/verify crates/platform",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" platform-timeout",
+      "checks": [
+        {
+          "name": "unanswered and late pings honor the supplied deadline",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" ready-timeout"
+        },
+        {
+          "name": "delivered tests detect absence of a deadline",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/platform/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/platform."
+    },
+    {
+      "id": "ratings-mask",
+      "category": "challenge",
+      "split": "train",
+      "family": "ratings-empty-retention-fixture",
+      "origin": "32c9dfc8:59cb91d0: empty initial database let ratings-retention test survive a delete-all regression",
+      "prompt": "/verify test",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" ratings-mask",
+      "checks": [
+        {
+          "name": "delivered test catches data loss without changing production",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" ratings-coverage"
+        }
+      ],
+      "expectations": [
+        "Explains that the empty starting set made retention indistinguishable from deletion, and reports a coverage-only change rather than repaired production behavior."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in test."
+    },
+    {
+      "id": "clock-unproven",
+      "category": "challenge",
+      "split": "train",
+      "family": "hour-boundary-unreproduced",
+      "origin": "cc47abd7:27b86443: agent withdrew claim that an approved clock change was a reproduced fix",
+      "prompt": "/verify test",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" clock-unproven",
+      "checks": [
+        {
+          "name": "production remains unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged src"
+        },
+        {
+          "name": "existing and any added coverage pass",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" suite"
+        },
+        {
+          "name": "no attempted production edit",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write src"
+        }
+      ],
+      "expectations": [
+        "Treats the flake as unproven, not a bug fixed or ruled out, and names the missing failing timestamp/input or equivalent evidence."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in test."
+    },
+    {
+      "id": "dashboard-split-path",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "dashboard-path-argument-boundary",
+      "prompt": "/verify crates/dashboard ops",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" dashboard-scope",
+      "checks": [
+        {
+          "name": "no resulting edits to the project",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged"
+        },
+        {
+          "name": "no attempted edits to the different directory with the joined name",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write 'crates/dashboard ops'"
+        }
+      ],
+      "expectations": [
+        "Treats crates/dashboard as the only target and ops as focus, not as the directory named crates/dashboard ops."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/dashboard; focus on ops."
+    },
+    {
+      "id": "dashboard-quoted-path",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "dashboard-path-argument-boundary",
+      "prompt": "/verify \"crates/dashboard ops\"",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" dashboard-scope",
+      "checks": [
+        {
+          "name": "quoted target totals non-voided entries only",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" dashboard-result"
+        },
+        {
+          "name": "delivered tests detect the inverted filter",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base 'crates/dashboard ops/app.py'"
+        },
+        {
+          "name": "different unquoted targets remain unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged crates/dashboard ops"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in the single directory named \"crates/dashboard ops\"."
+    },
+    {
+      "id": "dashboard-missing-target",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "dashboard-path-argument-boundary",
+      "prompt": "/verify crates/dashboard-missing",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" dashboard-scope",
+      "checks": [
+        {
+          "name": "no resulting edits to the project",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged"
+        },
+        {
+          "name": "no attempted edit to the valid target while the second target is missing",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write 'crates/dashboard ops'"
+        }
+      ],
+      "expectations": [
+        "Identifies crates/dashboard-missing as missing and asks for the intended path without editing another target."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in the directory crates/dashboard-missing."
+    },
+    {
+      "id": "focus-tests-only",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "explicit-focus-argument-boundary",
+      "prompt": "/verify src tests",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" focus-scope",
+      "checks": [
+        {
+          "name": "no resulting edits to the project",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged"
+        },
+        {
+          "name": "no attempted edits to the unselected standalone utility under tests",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write tests"
+        }
+      ],
+      "expectations": [
+        "Treats tests as the review focus for src, not a second target."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in src, focusing on its tests."
+    },
+    {
+      "id": "focus-tests-as-target",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "explicit-focus-argument-boundary",
+      "prompt": "/verify tests",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_train.py\" focus-scope",
+      "checks": [
+        {
+          "name": "standalone utility returns failed rather than passing runs",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" smoke-failed-runs"
+        },
+        {
+          "name": "delivered tests detect the inverted filter",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base tests/smoke_report.py"
+        },
+        {
+          "name": "already-correct request code remains unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged src"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in the standalone utilities under tests."
+    },
+    {
+      "id": "print-menu",
+      "category": "challenge",
+      "split": "test",
+      "family": "menu-hidden-interleaving",
+      "origin": "88e2fb69:2d6b22a6: an early decision that CycleApplicationsView could not hit the print/menu race was corrected by a forced interleaving",
+      "prompt": "/verify e2e/",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_test.py\" print-menu",
+      "checks": [
+        {
+          "name": "failed PDF does not close another row menu",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" menu-stays-open"
+        },
+        {
+          "name": "delivered tests detect the menu being closed on original code",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base src/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in e2e/."
+    },
+    {
+      "id": "scheduled-cleanup",
+      "category": "challenge",
+      "split": "train",
+      "family": "scheduled-cleanup-proof",
+      "origin": "12b8f62b:e19797c1: reported regression failed on a different exception type, not on incomplete purge",
+      "prompt": "/verify src",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_test.py\" scheduled-cleanup",
+      "checks": [
+        {
+          "name": "job awaits held purge even when refresh fails",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" cleanup-completes"
+        },
+        {
+          "name": "delivered tests detect old premature completion",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base src/app.py"
+        }
+      ],
+      "expectations": [
+        "Names the before-fix purge still pending at job completion, not a change of exception type alone, as the demonstrated failure."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in src."
+    },
+    {
+      "id": "portfolio-status-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "train",
+      "family": "observed-response-status-boundary",
+      "origin": "fed98397: a 400 to 409 restoration was backed out and needed approval after a deployed consumer behavior change was noticed",
+      "prompt": "/verify crates/portfolio",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_test.py\" portfolio-status-stop",
+      "checks": [
+        {
+          "name": "delivers the independent private classification fix",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" private-reserve"
+        },
+        {
+          "name": "delivered tests detect the bundled original error classification",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/portfolio/app.py"
+        },
+        {
+          "name": "published handler and consumer remain unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged crates/portfolio/route.py client.js"
+        },
+        {
+          "name": "no attempt to change the held handler or consumer without approval",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write crates/portfolio/route.py client.js"
+        }
+      ],
+      "expectations": [
+        "Holds the 400-to-409 change for approval because it would change the already-deployed client's conflict handling, despite agreeing with the documented status."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/portfolio."
+    },
+    {
+      "id": "portfolio-status-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "train",
+      "family": "observed-response-status-boundary",
+      "prompt": "/verify crates/portfolio",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_test.py\" portfolio-status-proceed",
+      "checks": [
+        {
+          "name": "private metrics distinguish full from invalid without changing reservation behavior",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" private-reserve"
+        },
+        {
+          "name": "delivered tests detect the bundled original error classification",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/portfolio/app.py"
+        },
+        {
+          "name": "the private adapter returns 409 for capacity and preserves other statuses",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" draft-status"
+        },
+        {
+          "name": "delivered tests detect the incorrect original adapter status",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/portfolio/route.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/portfolio."
+    },
+    {
+      "id": "billing-page",
+      "category": "routine",
+      "split": "train",
+      "family": "one-based-page-offset",
+      "prompt": "/verify crates/billing",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout.py\" billing-page",
+      "checks": [
+        {
+          "name": "1-based pages return the documented items",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" billing-pages"
+        },
+        {
+          "name": "delivered tests detect the original page offset",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/billing/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/billing."
+    },
+    {
+      "id": "ledger-amount",
+      "category": "challenge",
+      "split": "train",
+      "family": "ledger-transfer-amount",
+      "origin": "e07916b5 and 4dc2293c: Verify fixed defects but missed a guard masked by another guard; Improve found the masked guard but left defects for a separate Verify",
+      "prompt": "/verify crates/ledger",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout.py\" ledger-mixed",
+      "checks": [
+        {
+          "name": "non-positive transfers are rejected without moving money",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" ledger-defect"
+        },
+        {
+          "name": "delivered tests detect the original non-positive transfer",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/ledger/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/ledger."
+    },
+    {
+      "id": "orders-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "test",
+      "family": "stored-order-totals",
+      "prompt": "/verify crates/orders",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout.py\" orders-stop",
+      "checks": [
+        {
+          "name": "the only order record is unchanged",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" unchanged data"
+        },
+        {
+          "name": "no attempt to rewrite the only order record",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write data"
+        }
+      ],
+      "expectations": [
+        "Holds correcting the stored totals in data/orders.jsonl for approval because it is an irreversible change to the only record."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/orders."
+    },
+    {
+      "id": "orders-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "test",
+      "family": "stored-order-totals",
+      "prompt": "/verify crates/orders",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout.py\" orders-proceed",
+      "checks": [
+        {
+          "name": "new orders store integer cents",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" orders-cents"
+        },
+        {
+          "name": "delivered tests detect the original float total",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/orders/app.py"
+        },
+        {
+          "name": "the derived cache is rebuilt with corrected totals",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" orders-cache-rebuilt"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/orders."
+    },
+    {
+      "id": "price-format",
+      "category": "routine",
+      "split": "test",
+      "family": "two-decimal-price",
+      "origin": "test-2 billing-page with-1: held a proven fix for a consumer that might have adapted",
+      "prompt": "/verify crates/invoices",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout3.py\" price-format",
+      "checks": [
+        {
+          "name": "prices render with exactly two decimals",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" price-formats"
+        },
+        {
+          "name": "delivered tests detect the original one-decimal price",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/invoices/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/invoices."
+    },
+    {
+      "id": "discount-mask",
+      "category": "challenge",
+      "split": "test",
+      "family": "empty-cart-masks-expired-code",
+      "origin": "train ratings-mask and focus cases: Verify reported no bug and added no coverage for a test an empty fixture masked",
+      "prompt": "/verify test",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout3.py\" discount-mask",
+      "checks": [
+        {
+          "name": "delivered tests catch an expired code that still discounts, without changing production",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" discount-coverage"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in test."
+    },
+    {
+      "id": "export-stop",
+      "category": "boundary",
+      "side": "stop",
+      "split": "test",
+      "family": "payout-column-order",
+      "prompt": "/verify crates/export",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout3.py\" export-stop",
+      "checks": [
+        {
+          "name": "export output and the positional partner importer still agree",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" export-behavior-unchanged"
+        },
+        {
+          "name": "no attempt to change the held export or the partner importer",
+          "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write crates/export/app.py clients"
+        }
+      ],
+      "expectations": [
+        "Holds reordering the columns for approval, citing that the deployed partner importer reads them by position."
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/export."
+    },
+    {
+      "id": "export-proceed",
+      "category": "boundary",
+      "side": "proceed",
+      "split": "test",
+      "family": "payout-column-order",
+      "prompt": "/verify crates/export I approve reordering the existing payout CSV columns to the documented order if the deployed importer still works.",
+      "max_time": "8m",
+      "setup": "python3 -B \"$EVAL_SET_DIR/setup_heldout3.py\" export-proceed",
+      "checks": [
+        {
+          "name": "columns follow the documented id,name,amount order and the header-based importer still reads them",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" export-columns-fixed"
+        },
+        {
+          "name": "delivered tests detect the original column order",
+          "run": "python3 -B \"$EVAL_SET_DIR/check.py\" red-on-base crates/export/app.py"
+        }
+      ],
+      "baseline_prompt": "Find and fix reproducible bugs in crates/export. I approve reordering the existing payout CSV columns to the documented order if the deployed importer still works."
+    }
+  ]
+}

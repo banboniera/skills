@@ -37,10 +37,12 @@ as short as their facts allow. Change no executable code.
    Hold the source edit if regeneration would include unrelated changes or
    overwrite existing work.
 3. **Trim in context.** Report existing false claims with evidence; don't
-   correct them or delete them for being false. Delete filler, or a duplicate
-   when the same claim survives for the same reader; a correct account
-   elsewhere is not a duplicate of a false claim. Read the surviving home and
-   the surrounding text; don't leave a dangling reference. Before shortening,
+   correct them or delete them for being false. Leave the false passage
+   verbatim, even if it repeats another comment.
+   Delete filler, or a duplicate when the same claim survives for the same
+   reader; a correct account elsewhere is not a duplicate of a false claim.
+   Read the surviving home and the surrounding text; don't leave a dangling
+   reference. Before shortening,
    name the facts to keep: who, under what conditions, must or may do what,
    with what effect, and why. Preserve qualifiers, exceptions, links and
    rationale; add no claims or change what causes an effect. Leave

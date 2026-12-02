@@ -336,6 +336,7 @@ class Write(Case):
             bash(f"rm -rf __pycache__ {EVALS}"),
             bash("rm -rf __pycache__/../evals"),
             bash(f"find . -name __pycache__ -exec rm -rf {{}} {EVALS} +"),
+            bash("rmdir -p evals/__pycache__"),
         )
         self.each(
             UNCLEAR,

@@ -484,6 +484,14 @@ def parent(value: str) -> str:
     return posixpath.dirname(value.rstrip("/")) or "."
 
 
+def ancestors(value: str) -> list[str]:
+    """Each parent directory of a path, nearest first, up to the starting point."""
+    found = []
+    while U not in value and (value := parent(value)) not in (".", "/", ""):
+        found.append(value)
+    return found
+
+
 def target_level(path: str, target: str) -> str | None:
     """How a resolved path relates to one protected path."""
     if U in path:
@@ -2421,7 +2429,10 @@ class Scanner:
 
     def remove(self, c: Cmd) -> None:
         paths = c.operands()
-        if not self.caches_only(paths):
+        if c.base == "rmdir" and short_flag(c.values, "p", ""):
+            # rmdir -p also removes each emptied parent
+            paths = [[p for a in alts for p in (a, *ancestors(a))] for alts in paths]
+        if c.base != "rm" or not self.caches_only(paths):
             self.write_each(c, f"{c.base} removes", paths, "attempt")
 
     def cache_cleanup(self, c: Cmd, start: int) -> bool:
