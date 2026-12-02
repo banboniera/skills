@@ -6,12 +6,10 @@ usage: cross_review.py [--sessions DIR]
 The council skill spawns its members from an eval cell, so events.jsonl shows only the
 eval call, never the tasks it started. Every task subagent leaves a sidecar in its
 session's directory instead (DIR/<session>/…, never DIR itself): <id>.jsonl, whose
-session_init row names the agent and its task, and <id>.md, its final output. A
-.jsonl there is a sidecar when it has that <id>.md, is empty, or its first row, even
-cut, opens as a session file does (a title, session or session_init row). Other
-journals, such as omp's changes.jsonl, are not, and __advisor* files are advisor
-transcripts. A reviewer received another member's answer and returned a response
-when:
+session_init row names the agent and its task, and <id>.md, its final output. Every
+.jsonl there is a sidecar except the files omp writes for something else: its change
+journal (changes.jsonl) and advisor transcripts (__advisor*). A reviewer received
+another member's answer and returned a response when:
 - the two are different council agents, and both left a non-empty output;
 - the reviewer's task holds at least 80% of the author's output lines, counting only
   non-empty lines that are not in both tasks: a line of the shared brief the author
@@ -34,7 +32,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,8 +40,7 @@ MEMBER_PREFIX = "council-"
 SHARE = 0.8
 NO_VERDICT = 125
 ADVISOR_PREFIX = "__advisor"  # omp reserves this stem for advisor transcripts
-# A session file's first row, matched as a prefix so that a row cut short still counts.
-SESSION_HEAD = re.compile(r'\s*\{\s*"type"\s*:\s*"(title|session|session_init)"')
+CHANGE_JOURNAL = "changes.jsonl"  # omp's selective-commit journal, not a session
 
 
 @dataclass
@@ -61,16 +57,6 @@ class UndecidableError(Exception):
 
 def lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
-
-
-def is_sidecar(path: Path) -> bool:
-    """A subagent session file: its output is beside it, or it opens like a session or is
-    empty (cut before its first row)."""
-    if path.with_suffix(".md").exists():
-        return True
-    with path.open() as rows:
-        head = next(rows, "")
-    return not head.strip() or bool(SESSION_HEAD.match(head))
 
 
 def session_init(path: Path) -> dict | None:
@@ -90,10 +76,10 @@ def members(sessions: Path) -> list[Member]:
     for sidecar in sorted(sessions.rglob("*.jsonl")):
         if (
             sidecar.parent == sessions
+            or sidecar.name == CHANGE_JOURNAL
             or sidecar.name.startswith(ADVISOR_PREFIX)
-            or not is_sidecar(sidecar)
         ):
-            continue  # top-level sessions, advisor transcripts and journals are no task
+            continue  # top-level sessions, the change journal and advisor transcripts
         init = session_init(sidecar)
         agent = init.get("agent") if init else None
         if not isinstance(agent, str):

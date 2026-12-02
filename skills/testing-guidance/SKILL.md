@@ -66,8 +66,8 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
      --out "$cache/iteration-<N>-triggers" --split train --budget <USD>
    ```
 
-   A run exits 1 when the budget is spent (a run waits while others hold
-   reservations), an arm loads the wrong copy, or a file outside the trial
+   A run exits 1 when the budget leaves a planned run unstarted (a run waits
+   while others hold reservations), an arm loads the wrong copy, or a file outside the trial
    changes; fix the cause before rerunning.
    Wait for a run to finish before editing the target, its eval set or
    fixtures: a guarded change stops the runs not yet started, and finished

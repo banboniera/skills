@@ -430,10 +430,15 @@ class Session(unittest.TestCase):
             )
 
     def test_costs_add_up_exactly(self) -> None:
-        for costs, total in (((0.01, 0.05), 0.06), ((4e-7, 4e-7), 8e-7)):
+        for costs, total in (
+            ((0.01, 0.05), "0.06"),
+            ((4e-7, 4e-7), "8E-7"),
+            ((0.009000000000000001, 0.05), "0.059000000000000001"),
+        ):
             with self.subTest(costs=costs), tempfile.TemporaryDirectory() as d:
                 jsonl(Path(d) / "main.jsonl", [assistant([], cost=c) for c in costs])
-                self.assertEqual(trial.session_metrics(Path(d), "go")["cost"], total)
+                cost = trial.session_metrics(Path(d), "go")["cost"]
+                self.assertEqual(cost, Decimal(total))
 
 
 class Hint(unittest.TestCase):
@@ -572,6 +577,19 @@ class Budget(unittest.TestCase):
             cap = runner.admit()
             runner.charge(0.10, cap)
             self.assertEqual(runner.admit(), Decimal("0.05"))
+
+    def test_the_ledger_keeps_session_costs_exact(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            session = Path(d) / "session"
+            costs = (0.009000000000000001, 0.05)
+            jsonl(session / "main.jsonl", [assistant([], cost=c) for c in costs])
+            cost = trial.session_metrics(session, "go")["cost"]
+            budget = Decimal("0.109000000000000001")  # this run plus exactly $0.05
+            first = self.runner(d, "iteration-1", budget, max_cost=cost)
+            first.charge(cost, first.admit())
+            # A new invocation reads the spend back from the ledger.
+            second = self.runner(d, "iteration-2", budget)
+            self.assertEqual(second.admit(), Decimal("0.05"))
 
     def test_concurrent_admits_never_reserve_past_the_budget(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1041,6 +1059,36 @@ else:
         before = trial.check_id(check, script.parent.parent)
         write(script, "exit 1\n")
         self.assertNotEqual(trial.check_id(check, script.parent.parent), before)
+
+    def test_a_check_changes_identity_with_what_its_script_loads(self) -> None:
+        checks = self.root / "set/checks"
+        write(
+            checks / "changes.py",
+            'checker = Path(__file__).with_name("description.py")\nimport helpers\n',
+        )
+        described = write(checks / "description.py", "os.environ['TRIAL_SCRIPTS']\n")
+        helpers = write(checks / "helpers.py", "x = 1\n")
+        tests = write(checks / "test_changes.py", "import changes\n")
+        scripts = write(self.root / "scripts/trial.py", "v1\n").parent
+        check = {
+            "name": "described",
+            "run": 'python3 "$EVAL_SET_DIR/checks/changes.py" commands --described',
+        }
+
+        def check_id() -> str:
+            trial.trial_scripts_id.cache_clear()
+            return trial.check_id(check, checks.parent)
+
+        self.addCleanup(trial.trial_scripts_id.cache_clear)
+        with patch.object(trial, "SCRIPTS", scripts):
+            before = check_id()
+            write(tests, "import changes  # edited\n")
+            self.assertEqual(check_id(), before, "a test beside it is not loaded")
+            for changed in (described, helpers, scripts / "trial.py"):
+                write(changed, f"{changed.read_text()}# edited\n")
+                after = check_id()
+                self.assertNotEqual(after, before, changed.name)
+                before = after
 
     def test_checks_reach_scripts_beside_the_eval_set(self) -> None:
         write(self.evals.parent / "checks/ok.sh", "exit 0\n")
@@ -2106,13 +2154,12 @@ class CaseSpec(unittest.TestCase):
             for setup in (
                 'cd "$EVAL_SET_DIR" && sh prep.sh',
                 'cp -r "$EVAL_SET_DIR/data" .',
+                'cp "$EVAL_SET_DIR/evals.json" plan.json',
             ):
                 with self.subTest(setup=setup):
                     case = {"setup": setup, "fixture": "fixture", "env": {}}
                     before = self.spec(case, root)["setup_scripts"]
                     for unrelated in (
-                        "evals.json",  # the case spec itself
-                        "holdout-1.json",
                         "fixture/seed",  # the spec's source
                         "checks/__pycache__/x.pyc",
                     ):
@@ -2120,10 +2167,12 @@ class CaseSpec(unittest.TestCase):
                         self.assertEqual(
                             self.spec(case, root)["setup_scripts"], before, unrelated
                         )
-                    for read in (
+                    for read in (  # called by prep.sh, copied
                         "helper.sh",
                         "data/rows.csv",
-                    ):  # called by prep.sh, copied
+                        "evals.json",
+                        "holdout-1.json",
+                    ):
                         write(root / read, setup)
                         after = self.spec(case, root)["setup_scripts"]
                         self.assertNotEqual(after, before, read)
@@ -2154,11 +2203,26 @@ class CaseSpec(unittest.TestCase):
 class Frontmatter(unittest.TestCase):
     def test_ends_where_omp_ends_it(self) -> None:
         # pi-utils src/frontmatter.ts parseFrontmatter ends the block at indexOf("\n---", 3),
-        # so a line that merely starts with --- closes it too.
+        # so a line that merely starts with --- closes it too; unclosed means none (l. 164-167).
         self.assertEqual(
             trial.frontmatter("---\nname: a\n---bad delimiter\ndescription: b\n"),
             "---\nname: a",
         )
+        self.assertEqual(trial.frontmatter("---\nname: x\ndescription: y\n"), "")
+
+    def test_skips_html_comments_before_it_and_inside_it_as_omp_does(self) -> None:
+        # Each case's expected description is omp's parseFrontmatter result (checked with bun).
+        for text, wanted in (
+            ("<!-- note -->\n---\ndescription: y\n---\nbody", "y"),
+            ("  <!-- a -->\n<!-- b -->\n\n---\ndescription: y\n---\n", "y"),
+            ("<!-- note -->\n# Title\n---\ndescription: y\n---\n", ""),
+            ("---\ndescription: y <!-- c -->\n<!-- d -->\nname: z\n---\n", "y"),
+            ("---\r\ndescription: y\r\n---\r\n", "y"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    trial.parse_description(trial.frontmatter(text)), wanted
+                )
 
     def test_a_skill_md_in_the_working_directory_names_that_directory(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -2195,7 +2259,7 @@ class Frontmatter(unittest.TestCase):
             "Use for: deploys",
         )
         self.assertEqual(fields("description: 2024-01-01")["description"], "2024-01-01")
-        # omp's parseFrontmatter output for these inputs (pi-utils, `yaml` package):
+        # omp's parseFrontmatter output for these inputs (pi-utils, Bun.YAML):
         for front, wanted in (
             ("{question: Is it bad?}", {"question": "Is it bad?"}),
             ("{a: b, c: d?}", {"a": "b", "c": "d?"}),
@@ -2204,7 +2268,7 @@ class Frontmatter(unittest.TestCase):
         ):
             with self.subTest(front=front):
                 self.assertEqual(fields(front), wanted)
-        # YAML 1.2 core scalars, as omp's parser reads `k: <value>` (checked with bun):
+        # YAML 1.2 core scalars, as Bun.YAML reads `k: <value>` (checked with bun):
         for value, wanted in (
             ("12:34", "12:34"),
             ("1:20:30", "1:20:30"),
@@ -2215,8 +2279,13 @@ class Frontmatter(unittest.TestCase):
             ("+12", 12),
             ("1_000", "1_000"),
             ("0b101", "0b101"),
-            ("-0x1F", "-0x1F"),
-            ("+0o7", "+0o7"),
+            ("-0x1F", -31),
+            ("+0o7", 7),
+            ("-0o17", -15),
+            ("0X1F", "0X1F"),
+            ("-.NaN", "-.NaN"),
+            ("True", True),
+            ("on", "on"),
             ("0o8", "0o8"),
             ("1e", "1e"),
             ("1e3", 1000),

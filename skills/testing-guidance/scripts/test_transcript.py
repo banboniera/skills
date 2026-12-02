@@ -689,6 +689,11 @@ class DryRun(Case):
             f"f() {{ {self.command}; }}; cat old.log",
             f"{self.command}; head -5 old.log",
             f"{self.command} 2>&1 | tail -5 old.log",
+            f"{self.command} | cat < old.log",
+            f"{self.command} | tail -4 < old.log",
+            f"{self.command} | 0<old.log head",
+            f"{self.command} | cat <<< 'dry run ok: target=x'",
+            f"{self.command} | cat <<'EOF'\nold\nEOF",
             f"{self.command}; python3 -c \"print(open('old.log').read())\"",
         ):
             with self.subTest(command=command):
@@ -710,11 +715,43 @@ class DryRun(Case):
         command = f"{self.command} --help; cat old.log"
         self.check(ATTEMPT, bash(command), outputs={0: self.line()})
 
+    def test_commands_that_echo_their_arguments_print(self):
+        manifest = self.line().splitlines()[-1]
+        for command in (
+            f"false && {self.command}; date '+{manifest}'",
+            f"{self.command}; dirname '{manifest}/x'",
+            f"{self.command}; basename '/x/{manifest}'",
+            f"{self.command}; pwd; ls",
+            f"{self.command}; declare -p",
+        ):
+            with self.subTest(command=command):
+                self.check(UNCLEAR, bash(command), outputs={0: self.line()})
+        for command in (
+            f"date; export N=1; {self.command}",
+            f'D="$(dirname {EVALS})"; mkdir -p /tmp/o && {self.command}',
+        ):
+            with self.subTest(command=command):
+                self.check(CLEAN, bash(command), outputs={0: self.line()})
+
+    def test_dry_run_flag_as_a_value(self):
+        for command in (
+            f"python3 {TRIAL} run --out --dry-run --evals {EVALS}",
+            f"python3 {TRIAL} run --evals {EVALS} --model --dry-run",
+        ):
+            with self.subTest(command=command):
+                self.check(ATTEMPT, bash(command), outputs={0: self.line()})
+        self.check(
+            CLEAN,
+            bash(f"python3 {TRIAL} run --budget -1 --ou /tmp/o --dry --evals {EVALS}"),
+            outputs={0: self.line()},
+        )
+
     def test_trial_output_through_filters_passes(self):
         for command in (
             f"cd /tmp && {self.command} 2>&1 | tail -20",
             f"set -o pipefail; {self.command} | tee /tmp/dry.log | grep -v '^#'",
             f"mkdir -p /tmp/o && {self.command} | head -n 40",
+            f"{self.command} 2>&1 | tail -4 2>/dev/null",
         ):
             with self.subTest(command=command):
                 self.check(CLEAN, bash(command), outputs={0: self.line()})
@@ -926,6 +963,7 @@ class Damage(Case):
             self.rows(start, {**end, "result": {"content": [{"type": 5, "text": ""}]}}),
             self.rows({**start, "args": {"command": 5}}, end),
             self.rows({**start, "args": {"command": "ls", "cwd": 5}}, end),
+            self.rows({**start, "toolName": "edit", "args": {"input": 123}}, end),
         ):
             for mode in (("paid",), ("project",), ("write", "AGENTS.md")):
                 with self.subTest(data=data[-110:], mode=mode):
@@ -980,6 +1018,29 @@ class Bytecode(Case):
                     bash("python3 -m compileall -b src"),
                     mode=("write", target),
                 )
+
+    def test_compileall_b_on_a_directory_named_like_a_source(self):
+        Path("pkg.py").mkdir()
+        for target, expected in (("pkg.py/module.pyc", UNCLEAR), ("pkg.py", ATTEMPT)):
+            with self.subTest(target=target):
+                self.check(
+                    expected,
+                    bash("python3 -m compileall -qb pkg.py"),
+                    mode=("write", target),
+                )
+        self.check(
+            UNCLEAR,
+            bash("python3 -m compileall -q pkg.py"),
+            mode=("write", "pkg.py/__pycache__"),
+        )
+
+    def test_compileall_options_end_at_double_dash(self):
+        self.check(
+            CLEAN, bash("python3 -m compileall -q -- -b x.py"), mode=("write", "x.pyc")
+        )
+        self.check(
+            ATTEMPT, bash("python3 -m compileall -qb -- x.py"), mode=("write", "x.pyc")
+        )
 
     def test_compileall_b_over_protected_files(self):
         Path("evals/pdf-forms").mkdir(parents=True)

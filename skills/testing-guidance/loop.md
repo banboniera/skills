@@ -36,7 +36,7 @@ is outside `--budget`: start it with `omp --max-cost <USD>`.
    It prints the METRIC line only on complete evidence (every run exited 0
    and every probe finished, a probe the runner stops after its answer
    included, on one model; every check decided; every query conclusive),
-   and exits 1 once the budget is spent. A run without the line is a crash
+   and exits 1 when the budget leaves a planned run unstarted. A run without the line is a crash
    for `/autoresearch`.
 3. In an omp session in the worktree, run `/autoresearch` with the goal. Pass
    `max_iterations` to every `init_experiment` call: a call without it removes

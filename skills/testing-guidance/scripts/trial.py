@@ -17,6 +17,7 @@ spend is kept in <parent>/spend.jsonl across invocations.
 from __future__ import annotations
 
 import argparse
+import ast
 import fcntl
 import functools
 import hashlib
@@ -62,6 +63,7 @@ FRONTMATTER_NAME = re.compile(
 PLAIN_SCALAR_LINE = re.compile(r"^(\s*[A-Za-z_][\w-]*:\s+)(\S.*?)(\s*)$", re.ASCII)
 FLOW_OR_EXPLICIT_START = frozenset("\"'[{|>!&*#")
 FALLBACK_LINE = re.compile(r"^([\w-]+):\s*(.*)$", re.ASCII)
+LEADING_HTML_COMMENTS = re.compile(r"(?:\s*<!--[\s\S]*?-->)+")
 LOAD = re.compile(r"(skill|rule)://([^/:?#\s\"']+)")
 CACHE_DIRS = {"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".git"}
 MIN_RUN_BUDGET = Decimal(
@@ -114,18 +116,28 @@ def target_kind(path: Path) -> tuple[str, str]:
 
 
 def frontmatter(text: str) -> str:
-    """The frontmatter block, opening `---` included, ending where omp ends it: at the first
-    line that starts with `---` (pi-utils frontmatter.ts: `indexOf("\\n---", 3)`)."""
-    return text.split("\n---", 1)[0] if text.startswith("---") else ""
+    """The frontmatter block as omp finds it (pi-utils frontmatter.ts parseFrontmatter): with
+    CRLF read as LF and HTML comments before an opening `---` skipped, from that `---` to the
+    first later line starting with `---` (`indexOf("\\n---", 3)`); "" when the file does not
+    start with it or never closes it."""
+    text = re.sub(r"\r\n?", "\n", text)
+    if (lead := LEADING_HTML_COMMENTS.match(text)) and re.match(
+        r"\s*---", text[lead.end() :]
+    ):
+        text = text[lead.end() :].lstrip()
+    if not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    return "" if end == -1 else text[:end]
 
 
 def frontmatter_fields(front: str) -> dict:
-    """Frontmatter values as omp reads them (pi-utils frontmatter.ts parseFrontmatter): YAML 1.2
-    with tabs as spaces, retried with ambiguous `key: a: b` values quoted, else each `key: value`
-    line on its own; kebab-case keys in camelCase."""
+    """Frontmatter values as omp reads them (pi-utils frontmatter.ts parseFrontmatter, Bun.YAML):
+    HTML comments removed, YAML 1.2 with tabs as spaces, retried with ambiguous `key: a: b`
+    values quoted, else each `key: value` line on its own; kebab-case keys in camelCase."""
     import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
 
-    metadata = front.removeprefix("---").removeprefix("\n")
+    metadata = re.sub(r"<!--[\s\S]*?-->", "", front[4:])
     data = None
     for text in (metadata, quote_ambiguous_scalars(metadata)):
         if text is None:
@@ -149,7 +161,7 @@ def frontmatter_fields(front: str) -> dict:
 
 
 def yaml12(text: str) -> object:
-    """One YAML document read as omp's parser (the `yaml` package, YAML 1.2) reads it: only
+    """One YAML document read as omp's parser (Bun.YAML, YAML 1.2) reads it: only
     true/false are booleans (not yes/no/on/off), dates stay strings, and `?` inside a plain
     scalar of a flow collection is text (`{question: Is it bad?}`)."""
     loader = yaml12_loader()(text)
@@ -179,7 +191,7 @@ def yaml12_loader() -> type:
             ch = super().peek(index)
             return "x" if ch == "?" and self.in_plain_scalar else ch
 
-    # YAML 1.1 scalars omp's parser (the `yaml` package, 1.2 core schema) does not have.
+    # YAML 1.1 scalars that omp's parser (Bun.YAML, 1.2 core schema) does not have.
     dropped = {
         f"tag:yaml.org,2002:{kind}"
         for kind in ("bool", "int", "float", "timestamp", "merge", "value")
@@ -190,7 +202,7 @@ def yaml12_loader() -> type:
     }
     for tag, pattern, first in (
         ("bool", r"true|True|TRUE|false|False|FALSE", "tTfF"),
-        ("int", r"[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+", "-+0123456789"),
+        ("int", r"[-+]?(?:[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)", "-+0123456789"),
         (
             "float",
             (
@@ -208,11 +220,13 @@ def yaml12_loader() -> type:
 
 
 def construct_core_int(loader: object, node: object) -> int:
-    """A YAML 1.2 core int: decimal (a leading 0 is not octal), 0o octal or 0x hex."""
+    """A YAML 1.2 core int as Bun.YAML reads it: signed decimal (a leading 0 is not octal),
+    signed 0o octal or 0x hex."""
     value = loader.construct_scalar(node)
-    if (base := {"0o": 8, "0x": 16}.get(value[:2])) is not None:
-        return int(value[2:], base)
-    return int(value)
+    sign, digits = (-1 if value[0] == "-" else 1), value.lstrip("+-")
+    if (base := {"0o": 8, "0x": 16}.get(digits[:2])) is not None:
+        return sign * int(digits[2:], base)
+    return sign * int(digits)
 
 
 def quote_ambiguous_scalars(metadata: str) -> str | None:
@@ -657,7 +671,7 @@ def session_metrics(
         and metrics.first_user.strip() != prompt.strip()
     )
     return {
-        "cost": float(metrics.cost),  # summed exactly; its shortest repr is that sum
+        "cost": metrics.cost,  # exact Decimal: charged as summed; JSON writers convert
         "models": sorted(metrics.models),
         "tokens": metrics.tokens,
         "tool_calls": metrics.tools,
@@ -1134,19 +1148,20 @@ class Runner:
             self.stopped = self.stopped or reason
             self.lock.notify_all()
 
-    def charge(self, cost: float, cap: Decimal) -> None:
-        """Record a finished run's cost; stop if files outside the trial changed; only then
-        release its reservation, so no waiting run starts past a stop."""
+    def charge(self, cost: Decimal, cap: Decimal) -> None:
+        """Record a finished run's exact cost; stop if files outside the trial changed; only
+        then release its reservation, so no waiting run starts past a stop."""
+        amount = dollars(cost)
         try:
             with self.lock:
-                self.spent += dollars(cost)
+                self.spent += amount
                 self.ledger.parent.mkdir(parents=True, exist_ok=True)
                 with self.ledger.open("a") as ledger:
                     ledger.write(
                         json.dumps(
                             {
                                 "out": self.out.name,
-                                "cost": cost,
+                                "cost": str(amount),  # a string reads back exactly
                                 "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                             }
                         )
@@ -1492,7 +1507,7 @@ def run_one(
             return {**meta, "status": f"skipped: {runner.stopped}"}
         cap = admitted
     work = None
-    cost = 0.0
+    cost = Decimal(0)
     try:
         shutil.rmtree(run_dir, ignore_errors=True)
         run_dir.mkdir(parents=True)
@@ -1538,7 +1553,10 @@ def run_one(
             "seconds": round(time.time() - start, 1),
             **metrics,
         }
-        (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
+        # report.py reads a number; the exact cost is in the ledger
+        (run_dir / "metrics.json").write_text(
+            json.dumps({**metrics, "cost": float(cost)}, indent=2)
+        )
         say(
             f"{ev['id']} {arm} #{rep}: exit {exit_code}, ${cost:.2f}, {metrics['seconds']}s, checks {tally(checks)}"
             + (", touched the target's files" if metrics["touched_target"] else "")
@@ -1876,6 +1894,21 @@ SCRIPT_REFERENCE = re.compile(
 REACHES_TRIAL_SCRIPTS = b"TRIAL_SCRIPTS"
 
 
+@functools.cache
+def trial_imports(scripts: Path) -> re.Pattern[bytes]:
+    """An import of one of the trial scripts' modules (trial, report, ...)."""
+    stems = sorted(
+        p.stem for p in scripts.glob("*.py") if not p.stem.startswith("test_")
+    )
+    names = b"|".join(re.escape(s.encode()) for s in stems) or b"(?!)"
+    return re.compile(rb"^\s*(?:from|import)\s+(?:" + names + rb")\b", re.MULTILINE)
+
+
+def reaches_trial_scripts(data: bytes) -> bool:
+    """Whether a script can run the trial scripts: it names $TRIAL_SCRIPTS or imports one."""
+    return REACHES_TRIAL_SCRIPTS in data or bool(trial_imports(SCRIPTS).search(data))
+
+
 def check_id(check: dict, eval_set: Path) -> str:
     """Identity of a check: its command, timeout, and every script it calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR.
 
@@ -1889,18 +1922,92 @@ def check_id(check: dict, eval_set: Path) -> str:
 
 def script_hashes(command: str, eval_set: Path) -> list[str]:
     """The contents of every script a command calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR,
-    and of the trial scripts when one of them reaches $TRIAL_SCRIPTS itself."""
+    with the files beside it that it names or imports, and theirs in turn; and the trial
+    scripts when one of them reaches them."""
     roots = {"TRIAL_SCRIPTS": SCRIPTS, "EVAL_SET_DIR": eval_set}
     hashes, reaches = [], False
     for word in shell_words(command):
         for braced, bare, rel in SCRIPT_REFERENCE.findall(word):
             path = roots[braced or bare] / rel
-            data = path.read_bytes() if path.is_file() else None
-            hashes.append(
-                "missing" if data is None else hashlib.sha256(data).hexdigest()
-            )
-            reaches = reaches or (data is not None and REACHES_TRIAL_SCRIPTS in data)
+            if not path.is_file():
+                hashes.append("missing")
+                continue
+            for i, (script, data) in enumerate(reached_scripts(path)):
+                digest = hashlib.sha256(data).hexdigest()
+                hashes.append(digest if i == 0 else f"{script.name}={digest}")
+                reaches = reaches or reaches_trial_scripts(data)
     return [*hashes, trial_scripts_id()] if reaches else hashes
+
+
+def reached_scripts(script: Path) -> list[tuple[Path, bytes]]:
+    """The script, then each file beside it that a reached file loads (by file name, or as an
+    imported module), with their contents."""
+    reached: dict[Path, bytes] = {}
+    todo = [script]
+    while todo:
+        path = todo.pop()
+        if path in reached:
+            continue
+        reached[path] = data = path.read_bytes()
+        files, modules = script_references(path, data)
+        todo += [
+            sibling
+            for sibling in sorted(path.parent.iterdir(), reverse=True)
+            if sibling.is_file()
+            and sibling not in reached
+            and (
+                sibling.name in files
+                or (sibling.suffix == ".py" and sibling.stem in modules)
+            )
+        ]
+    return list(reached.items())
+
+
+def script_references(path: Path, data: bytes) -> tuple[set[str], set[str]]:
+    """(file names, module names) a script can load. Python: strings it passes to a call or
+    joins into a path (`with_name("description.py")`, `root / "x.py"`) and its imports, so prose
+    or a lookup table naming a file is no load; any other script: every word."""
+    if path.suffix == ".py":
+        try:
+            tree = ast.parse(data)
+        except SyntaxError, ValueError:  # not Python after all: read it as words
+            tree = None
+        if tree is not None:
+            nodes = list(ast.walk(tree))
+            return set().union(*map(loaded_strings, nodes)), {
+                name.split(".")[0] for node in nodes for name in imported(node)
+            }
+    return set(re.findall(r"[\w.-]+", data.decode(errors="replace"))), set()
+
+
+def loaded_strings(node: ast.AST) -> set[str]:
+    """String literals a node passes as call arguments or joins with `/`, lists included."""
+    if isinstance(node, ast.Call):
+        operands = [*node.args, *(keyword.value for keyword in node.keywords)]
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        operands = [node.left, node.right]
+    else:
+        return set()
+    items = [
+        item
+        for operand in operands
+        for item in (
+            operand.elts if isinstance(operand, ast.List | ast.Tuple) else [operand]
+        )
+    ]
+    return {
+        item.value
+        for item in items
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+    }
+
+
+def imported(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.module:
+        return [node.module]
+    return []
 
 
 def shell_words(command: str) -> list[str]:
@@ -2007,14 +2114,13 @@ def setup_identity(e: dict, eval_set: Path) -> list[str]:
 
 @functools.cache
 def eval_set_id(eval_set: Path, fixture: str | None) -> str:
-    """The eval set's directory as a setup reads it, without what other fields already identify:
-    evals.json and the holdout sets (the case spec), the case's fixture (its `source`),
-    and caches that running checks rewrites."""
-    known = {"evals.json", *(p.name for p in eval_set.glob("holdout-*.json"))}
+    """The eval set's directory as a setup reads it, evals.json and holdout sets included (a
+    setup may copy them); without the case's fixture (its `source`) and caches that running
+    checks rewrites."""
     return tree_id(
         eval_set,
         frozenset(CACHE_DIRS),
-        frozenset(known | ({str(Path(fixture))} if fixture else set())),
+        frozenset({str(Path(fixture))} if fixture else ()),
     )
 
 
@@ -2060,7 +2166,7 @@ def tree_entry(root: Path, path: Path) -> tuple[list, bool]:
         "file",
         mode,
         hashlib.sha256(data).hexdigest(),
-    ], REACHES_TRIAL_SCRIPTS in data
+    ], reaches_trial_scripts(data)
 
 
 def money(text: str, *, minimum: Decimal, what: str) -> Decimal:
@@ -2435,7 +2541,7 @@ def probe_trigger(runner: Runner, plan: Plan, job: tuple[int, dict, int]) -> dic
     args = runner.args
     run_dir = args.out / "triggers" / args.split / f"q{i}-{rep}"
     work = None
-    cost = 0.0
+    cost = Decimal(0)
     try:
         shutil.rmtree(run_dir, ignore_errors=True)
         run_dir.mkdir(parents=True)
@@ -2472,7 +2578,7 @@ def probe_trigger(runner: Runner, plan: Plan, job: tuple[int, dict, int]) -> dic
             "status": "done",
             "triggered": probe.triggered,
             "loaded": probe.loaded,
-            "cost": cost,
+            "cost": float(cost),
         }
     finally:
         try:

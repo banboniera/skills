@@ -177,6 +177,14 @@ class CrossReview(unittest.TestCase):
         (self.parent / "ReviewSol.jsonl").write_text("")
         self.assertEqual(self.verdict()[0], 125)
 
+    def test_a_sidecar_cut_in_its_first_row_is_no_verdict(self):
+        self.answers()
+        self.journal()
+        (self.parent / "ReviewSol.jsonl").write_text('{"t')
+        code, out = self.verdict()
+        self.assertEqual(code, 125, out)
+        self.assertIn("ReviewSol.jsonl", out)
+
     def test_a_member_without_a_task_is_no_verdict(self):
         self.answers()
         self.sidecar("Neon", "council-neon", None)

@@ -49,10 +49,14 @@ def description(text: str) -> str:
     t = trial()
     front = t.frontmatter(text)
     if not front:
-        msg = "no frontmatter: the file must start with ---"
-        raise ValueError(msg)
-    if front == text:
-        msg = "frontmatter not closed: no later line starts with ---"
+        # trial.frontmatter returns "" both when the file does not open with --- and when
+        # nothing closes it; a closing line appended tells the two apart by omp's own rules.
+        closed = t.frontmatter(f"{text}\n---")
+        msg = (
+            "frontmatter not closed: no later line starts with ---"
+            if closed
+            else "no frontmatter: the file must start with ---"
+        )
         raise ValueError(msg)
     value = t.parse_description(front)
     if not value.strip():

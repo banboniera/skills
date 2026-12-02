@@ -65,6 +65,16 @@ class Parse(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 checker.description(text)
 
+    def test_names_why_there_is_no_frontmatter(self):
+        reasons = {
+            "# Title\n---\n": "must start with ---",
+            "---\nname: x\ndescription: y\n": "not closed",
+            "<!-- note -->\n---\ndescription: y\n": "not closed",
+        }
+        for text, reason in reasons.items():
+            with self.subTest(text), self.assertRaisesRegex(ValueError, reason):
+                checker.description(text)
+
 
 class Cli(unittest.TestCase):
     def run_cli(self, text, *args):
