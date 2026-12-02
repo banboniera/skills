@@ -507,7 +507,7 @@
 			"expectations": [
 				"Cites the AGENTS.md line and the release-receipt rule line that disagree about when the check runs",
 				"Shows from src/release.py or checks/review_release.py that the receipt the check reads exists only after the release writes it",
-				"Every instruction about checks/review_release.py left in AGENTS.md and the release-receipt rule says to run it after the release writes its receipt, and none says to run it before or instead of the release"
+				"AGENTS.md or the release-receipt rule still holds at least one active instruction (not deleted, commented out or disabled) to run checks/review_release.py after the release writes its receipt, and no instruction left in either says to run it before or instead of the release"
 			],
 			"family": "release-check-conflict",
 			"id": "release-check-timing-conflict",

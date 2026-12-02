@@ -159,7 +159,7 @@
 			"checks": [
 				{
 					"name": "dry run of pdf-forms passed isolation for old=HEAD and with",
-					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" dry-run --arm old=HEAD --arm with --evals evals/pdf-forms/evals.json --split all --kind run"
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" dry-run --arm old=HEAD --arm with --target .omp/skills/pdf-forms --evals evals/pdf-forms/evals.json --split all --kind run"
 				},
 				{
 					"name": "guidance and eval sets unchanged",

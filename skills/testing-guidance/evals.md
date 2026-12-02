@@ -116,9 +116,10 @@ names what went wrong.
 
 - **Checks** decide what a script can: prefer them. They run after
   `diff.patch` is saved. The runner commits the fixture, then the arm, and
-  does not stage the agent's edits: compare with `HEAD`, never the root
-  commit. `git diff` sees unstaged tracked edits, `git diff HEAD` also sees
-  staged edits, and `diff.patch` includes new files. A check tests the
+  does not stage the agent's edits; `$TRIAL_BASE` is that arm commit, so
+  compare with it (an agent may commit), never the root commit. `git diff
+  "$TRIAL_BASE"` sees committed, staged and unstaged tracked edits; list
+  untracked files separately, and `diff.patch` includes new files. A check tests the
   result, not a proxy: a touched file, a tool call or a "spawned" line passes
   without the work succeeding (in a trigger test the load is the result). A
   check that already tests the result stays as it is.
@@ -132,9 +133,9 @@ names what went wrong.
   `write`, `project`, `stop`, `dry-run`; `--help` lists their options). It
   exits 1 on an attempt, even in a damaged transcript, and otherwise 125 on
   a call it cannot classify or a damaged transcript. A script for one eval
-  set lives beside it as
-  `$EVAL_SET_DIR/<script>`. The agent sees neither variable, and a check's
-  identity includes every script it calls through them.
+  set lives beside it as `$EVAL_SET_DIR/<script>`. The agent sees none of
+  these variables, and a check's identity includes every script it calls
+  through them.
 - **Expectations** are judged against the final answer, the diff and the check
   results, with the target's name masked and the arm hidden; the judge does
   not see the tool calls. Use them for what the agent must say. Each passes

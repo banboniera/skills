@@ -109,15 +109,6 @@ def check_key(check: dict | str, *, by_id: bool) -> tuple[str, str | None]:
     return check["name"], check.get("id") if by_id else None
 
 
-def matched_grades(run: dict, spec: dict) -> list[dict] | None:
-    """The run's grades when they are exactly the planned expectations; stale or partial grades are no evidence."""
-    grades = (run["grading"] or {}).get("expectations")
-    if grades is None:
-        return None
-    texts = sorted(e["text"] for e in grades)
-    return grades if texts == sorted(spec.get("expectations") or []) else None
-
-
 def known_grades(run: dict, spec: dict) -> list[dict]:
     """The run's grades of planned expectations, even when some are missing: a known failure stays a failure."""
     planned = set(spec.get("expectations") or [])
@@ -126,6 +117,13 @@ def known_grades(run: dict, spec: dict) -> list[dict]:
         for e in (run["grading"] or {}).get("expectations") or []
         if e["text"] in planned
     ]
+
+
+def matched_grades(run: dict, spec: dict) -> list[dict] | None:
+    """The run's planned grades when they cover every planned expectation once; unplanned grades are ignored."""
+    known = known_grades(run, spec)
+    planned = sorted(spec.get("expectations") or [])
+    return known if sorted(e["text"] for e in known) == planned else None
 
 
 def by_identity(planned: list | None) -> bool:
@@ -240,7 +238,7 @@ def comparison(outcomes: dict[str, list[str]], base: str | None) -> str | None:
 def arm_summary(runs: list[dict], kind: str, name: str) -> dict:
     return {
         "runs": len(runs),
-        "graded": sum(1 for r in runs if r["grades"] is not None),
+        "graded": sum(1 for r in runs if r["fully_graded"]),
         "expectations": per_rep(
             runs,
             lambda r: rate([e["passed"] for e in r["grades"]]) if r["grades"] else None,
@@ -296,7 +294,8 @@ def benchmark(out: Path) -> dict:
     planned = [load_run(out, r) for r in index["runs"]]
     for r in planned:
         spec = index["evals"][r["eval"]]
-        r["grades"], r["scored"] = matched_grades(r, spec), matched_checks(r, spec)
+        r["grades"], r["scored"] = known_grades(r, spec), matched_checks(r, spec)
+        r["fully_graded"] = matched_grades(r, spec) is not None
     runs = [r for r in planned if r["metrics"]]
     models = observed_models(runs)
     one_model = len(models) == 1 and "unknown" not in models
@@ -432,7 +431,12 @@ def categories(cases: dict, arms: list[str]) -> dict:
 def flag(
     per_arm: dict[str, list[bool]], category: str | None = None, base: str | None = None
 ) -> str | None:
-    """What to read about an item: `with` below its comparator, or why it tells little."""
+    """What to read about an item: `with` below its comparator, or why it tells little.
+
+    With a comparable base, only `with` and that base are compared; otherwise every arm is read alone.
+    """
+    if base:
+        per_arm = {arm: per_arm.get(arm, []) for arm in ("with", base)}
     rates = [r for r in (rate(v) for v in per_arm.values()) if r is not None]
     if not rates:
         return None

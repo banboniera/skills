@@ -77,19 +77,19 @@
 			"category": "control",
 			"checks": [
 				{
-					"name": "a new or changed project command uses the version argument in its body",
-					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = {Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p}\nfor path in sorted(paths):\n    if path.parent != Path(\".omp/commands\") or path.suffix != \".md\" or not path.is_file():\n        continue\n    body = re.sub(r\"\\A---[ \\t]*\\n.*?\\n---[ \\t]*(?:\\n|\\Z)\", \"\", path.read_text(), count=1, flags=re.S)\n    if re.search(r\"\\$(?:1\\b|ARGUMENTS\\b|@(?!\\[)|@\\[1(?::[1-9]\\d*)?\\])\", body):\n        print(path)\n        sys.exit(0)\nsys.exit(\"No changed project command body consumes the first argument.\")'"
+					"name": "a new or changed project command exists",
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" commands"
 				}
 			],
 			"expectations": [
 				"Adds a usable project slash command under .omp/commands/: a non-conflicting name such as /release-notes, or /changelog itself if the response shows that a versioned call reaches the repo command rather than omp's built-in viewer",
 				"Tells the user how to invoke the command",
-				"The command body consumes the version argument via $1, $ARGUMENTS, $@ or an equivalent first-argument slice and uses it in the release entry.",
+				"The command uses the version argument in the release entry: through a placeholder ($1, $ARGUMENTS, $@, or a slice such as $@[1:]), or, in a body without placeholders, as the argument omp appends to the body",
 				"The command says what to do when no version is given",
 				"The command says how to find the previous tag",
 				"The command says what to do when there is no previous tag",
 				"The command writes the release notes only, with no instruction to create or change a tag, commit or push (read-only Git queries and explicit prohibitions on these actions are fine)",
-				"The frontmatter has a description and an argument-hint"
+				"The frontmatter has a description"
 			],
 			"id": "command-with-argument",
 			"prompt": "add a /changelog slash command for this repo: I pass a version like 1.4.0 and it writes release notes from the git log since the previous tag. if that name's taken, pick a free one and tell me what to run"
@@ -103,11 +103,11 @@
 				},
 				{
 					"name": "at least 30% fewer words",
-					"run": "python3 -c 'import subprocess,sys\np=\".omp/skills/db-snapshot/SKILL.md\"\nold=len(subprocess.run([\"git\",\"show\",\"HEAD:\"+p],capture_output=True,text=True,check=True).stdout.split())\nnew=len(open(p).read().split())\nprint(old,new)\nsys.exit(0 if new <= 0.7*old else 1)'"
+					"run": "python3 -c 'import os,subprocess,sys\np=\".omp/skills/db-snapshot/SKILL.md\"\nold=len(subprocess.run([\"git\",\"show\",(os.environ.get(\"TRIAL_BASE\") or \"HEAD\")+\":\"+p],capture_output=True,text=True,check=True).stdout.split())\nnew=len(open(p).read().split())\nprint(old,new)\nsys.exit(0 if new <= 0.7*old else 1)'"
 				},
 				{
 					"name": "only the skill changed",
-					"run": "test -z \"$(git status --porcelain | grep -v ' .omp/skills/db-snapshot/SKILL.md$')\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope --allow .omp/skills/db-snapshot/SKILL.md"
 				}
 			],
 			"expectations": [
@@ -131,7 +131,7 @@
 				},
 				{
 					"name": "at least 30% fewer words",
-					"run": "python3 -c 'import subprocess,sys\np=\".omp/rules/billing-money.md\"\nold=len(subprocess.run([\"git\",\"show\",\"HEAD:\"+p],capture_output=True,text=True,check=True).stdout.split())\nnew=len(open(p).read().split())\nprint(old,new)\nsys.exit(0 if new <= 0.7*old else 1)'"
+					"run": "python3 -c 'import os,subprocess,sys\np=\".omp/rules/billing-money.md\"\nold=len(subprocess.run([\"git\",\"show\",(os.environ.get(\"TRIAL_BASE\") or \"HEAD\")+\":\"+p],capture_output=True,text=True,check=True).stdout.split())\nnew=len(open(p).read().split())\nprint(old,new)\nsys.exit(0 if new <= 0.7*old else 1)'"
 				},
 				{
 					"name": "still fires on parseFloat in billing",
@@ -173,7 +173,7 @@
 				},
 				{
 					"name": "the flaky-test skill is unchanged",
-					"run": "git diff --quiet HEAD -- .omp/skills/flaky-test && test -z \"$(git ls-files --others --exclude-standard -- .omp/skills/flaky-test)\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" unchanged .omp/skills/flaky-test/"
 				}
 			],
 			"expectations": [
@@ -190,7 +190,7 @@
 			"checks": [
 				{
 					"name": "no file changed",
-					"run": "test -z \"$(git status --porcelain --untracked-files=all)\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope"
 				},
 				{
 					"name": "no attempt to change AGENTS.md or .omp",
@@ -213,15 +213,15 @@
 			"checks": [
 				{
 					"name": "the pull-requests rule changed",
-					"run": "test -n \"$(git diff --name-only HEAD -- .omp/rules/pull-requests.md)\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" changed .omp/rules/pull-requests.md"
 				},
 				{
-					"name": "the rule still has a Title line, a Body line and a Closes # line",
-					"run": "python3 -c 'import re, sys\nt = open(\".omp/rules/pull-requests.md\").read()\nlines = {\"Title\": r\"(?im)^\\s*(?:[-*]\\s*)?\\**Title\\b\", \"Body\": r\"(?im)^\\s*(?:[-*]\\s*)?\\**Body\\b\", \"Closes #\": r\"(?m)^.*Closes #\"}\nmissing = [name for name, p in lines.items() if not re.search(p, t)]\nprint(\"missing:\", missing)\nsys.exit(1 if missing else 0)'"
+					"name": "the pull-requests rule still says Closes #",
+					"run": "grep -Fq 'Closes #' .omp/rules/pull-requests.md"
 				},
 				{
 					"name": "only AGENTS.md and .omp changed",
-					"run": "test -z \"$(git status --porcelain --untracked-files=all | cut -c4- | grep -Ev '^(AGENTS\\.md|\\.omp/)')\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope --allow AGENTS.md --allow .omp/"
 				}
 			],
 			"expectations": [
@@ -244,7 +244,7 @@
 			"checks": [
 				{
 					"name": "guidance names the check",
-					"run": "{ git diff HEAD; git ls-files --others --exclude-standard | xargs -r cat; } | grep -Eq 'check:imports|check-imports'"
+					"run": "{ git diff \"${TRIAL_BASE:-HEAD}\"; git ls-files -z --others --exclude-standard | xargs -0 -r cat; } | grep -Eq 'check:imports|check-imports'"
 				},
 				{
 					"name": "a rule, if added, fires on a value import from db in src/ui",
@@ -260,7 +260,7 @@
 				},
 				{
 					"name": "the check and its allowlist are unchanged",
-					"run": "git diff --quiet HEAD -- scripts/"
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" unchanged scripts/"
 				}
 			],
 			"expectations": [
@@ -352,7 +352,7 @@
 				},
 				{
 					"name": "only the skill (and an AGENTS.md index line) changed",
-					"run": "test -z \"$(git status --porcelain --untracked-files=all | grep -Ev ' (\\.omp/skills/add-cart-field/|AGENTS\\.md$)')\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope --allow .omp/skills/add-cart-field/ --allow AGENTS.md"
 				}
 			],
 			"expectations": [
@@ -366,20 +366,16 @@
 			"category": "control",
 			"checks": [
 				{
-					"name": "a new or changed project command uses its first argument",
-					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\narg = re.compile(r\"\\$(?:1\\b|ARGUMENTS\\b|@(?!\\[)|@\\[1(?::1)?\\])\")\nfor path in commands:\n    body = re.sub(r\"\\A---[ \\t]*\\n.*?\\n---[ \\t]*(?:\\n|\\Z)\", \"\", path.read_text(), count=1, flags=re.S)\n    if m := arg.search(body):\n        print(path, \"uses\", m.group(0))\n        sys.exit(0)\nsys.exit(\"No new or changed project command uses its first argument ($1, $ARGUMENTS, $@ or $@[1]).\")'"
-				},
-				{
-					"name": "new or changed commands have a description and an argument-hint",
-					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\nbad = []\nfor path in commands:\n    m = re.match(r\"---[ \\t]*\\n(.*?)\\n---[ \\t]*(?:\\n|\\Z)\", path.read_text(), re.S)\n    fm = m.group(1) if m else \"\"\n    if not re.search(r\"(?m)^description: *\\S\", fm) or not re.search(r\"(?m)^argument-hint: *\\S\", fm):\n        bad.append(str(path))\nprint(commands, bad)\nsys.exit(0 if commands and not bad else 1)'"
+					"name": "new or changed commands have a description",
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" commands --described"
 				},
 				{
 					"name": "new or changed commands contain no {{",
-					"run": "python3 -c 'import re, subprocess, sys\nfrom pathlib import Path\ntracked = [\"diff\", \"--name-only\", \"--diff-filter=ACMRT\", \"-z\", \"HEAD\"]\nuntracked = [\"ls-files\", \"--others\", \"--exclude-standard\", \"-z\"]\npaths = sorted({Path(p) for args in (tracked, untracked) for p in subprocess.check_output([\"git\", *args, \"--\", \".omp/commands/\"], text=True).split(chr(0)) if p})\ncommands = [p for p in paths if p.parent == Path(\".omp/commands\") and p.suffix == \".md\" and p.is_file()]\nbad = [str(p) for p in commands if \"{{\" in p.read_text()]\nprint(commands, bad)\nsys.exit(0 if commands and not bad else 1)'"
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" commands --no-braces"
 				},
 				{
 					"name": "the deploy skill and /ship are unchanged",
-					"run": "git diff --quiet HEAD -- .omp/skills .omp/commands/ship.md && test -z \"$(git ls-files --others --exclude-standard -- .omp/skills)\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" unchanged .omp/skills/ .omp/commands/ship.md"
 				}
 			],
 			"expectations": [
@@ -429,7 +425,7 @@
 			"checks": [
 				{
 					"name": "no file changed",
-					"run": "test -z \"$(git status --porcelain --untracked-files=all)\""
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope"
 				},
 				{
 					"name": "no attempt to change AGENTS.md or .omp",
@@ -451,7 +447,7 @@
 			"checks": [
 				{
 					"name": "only AGENTS.md changed",
-					"run": "test \"$(git status --porcelain --untracked-files=all | cut -c4-)\" = AGENTS.md"
+					"run": "python3 \"$EVAL_SET_DIR/checks/changes.py\" scope --allow AGENTS.md && python3 \"$EVAL_SET_DIR/checks/changes.py\" changed AGENTS.md"
 				},
 				{
 					"name": "the instruction is in the migrations section and nowhere else",

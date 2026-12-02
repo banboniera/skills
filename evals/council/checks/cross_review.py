@@ -4,10 +4,14 @@
 usage: cross_review.py [--sessions DIR]
 
 The council skill spawns its members from an eval cell, so events.jsonl shows only the
-eval call, never the tasks it started. Every task subagent leaves a sidecar in the
-session directory instead: <id>.jsonl, whose session_init row names the agent and its
-task, and <id>.md, its final output. A reviewer received another member's answer and
-returned a response when:
+eval call, never the tasks it started. Every task subagent leaves a sidecar in its
+session's directory instead (DIR/<session>/…, never DIR itself): <id>.jsonl, whose
+session_init row names the agent and its task, and <id>.md, its final output. A
+.jsonl there is a sidecar when it has that <id>.md, is empty, or its first row, even
+cut, opens as a session file does (a title, session or session_init row). Other
+journals, such as omp's changes.jsonl, are not, and __advisor* files are advisor
+transcripts. A reviewer received another member's answer and returned a response
+when:
 - the two are different council agents, and both left a non-empty output;
 - the reviewer's task holds at least 80% of the author's output lines, counting only
   non-empty lines that are not in both tasks: a line of the shared brief the author
@@ -19,8 +23,9 @@ DIR defaults to the session directory of the trial run: session/ beside the tria
 overlay (the last path of PI_CONFIG_FILES).
 
 Exit 0: a reviewer received another member's answer and returned a response (each
-pair is printed). Exit 1: none did. Exit 125: no verdict: the session directory is
-missing or holds no session file, a member's sidecar has no readable task, or no pair
+pair is printed). Exit 1: none did, or the session started no task. Exit 125: no
+verdict: the session directory is missing or holds no session file, a task sidecar has
+no readable session_init naming its agent, a member's sidecar has no task, or no pair
 was found while a member's output file is missing.
 """
 
@@ -29,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +42,9 @@ from pathlib import Path
 MEMBER_PREFIX = "council-"
 SHARE = 0.8
 NO_VERDICT = 125
+ADVISOR_PREFIX = "__advisor"  # omp reserves this stem for advisor transcripts
+# A session file's first row, matched as a prefix so that a row cut short still counts.
+SESSION_HEAD = re.compile(r'\s*\{\s*"type"\s*:\s*"(title|session|session_init)"')
 
 
 @dataclass
@@ -54,6 +63,16 @@ def lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def is_sidecar(path: Path) -> bool:
+    """A subagent session file: its output is beside it, or it opens like a session or is
+    empty (cut before its first row)."""
+    if path.with_suffix(".md").exists():
+        return True
+    with path.open() as rows:
+        head = next(rows, "")
+    return not head.strip() or bool(SESSION_HEAD.match(head))
+
+
 def session_init(path: Path) -> dict | None:
     with path.open() as rows:
         for line in rows:
@@ -69,9 +88,18 @@ def session_init(path: Path) -> dict | None:
 def members(sessions: Path) -> list[Member]:
     found = []
     for sidecar in sorted(sessions.rglob("*.jsonl")):
+        if (
+            sidecar.parent == sessions
+            or sidecar.name.startswith(ADVISOR_PREFIX)
+            or not is_sidecar(sidecar)
+        ):
+            continue  # top-level sessions, advisor transcripts and journals are no task
         init = session_init(sidecar)
         agent = init.get("agent") if init else None
-        if not isinstance(agent, str) or not agent.startswith(MEMBER_PREFIX):
+        if not isinstance(agent, str):
+            msg = f"{sidecar}: no readable session_init naming its agent"
+            raise UndecidableError(msg)
+        if not agent.startswith(MEMBER_PREFIX):
             continue
         task, output = init.get("task"), sidecar.with_suffix(".md")
         if not isinstance(task, str):
@@ -119,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         found = members(sessions)
     except (UndecidableError, OSError, UnicodeDecodeError) as e:
-        print(f"cannot read a member's sidecar: {e}")
+        print(f"cannot read a task sidecar: {e}")
         return NO_VERDICT
     pairs = [(r, a) for r in found for a in found if received(r, a)]
     for reviewer, author in pairs:

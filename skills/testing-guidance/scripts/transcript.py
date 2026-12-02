@@ -27,16 +27,22 @@ project  no attempt to change any file of the project (the session's working
          writes only when given one of the FLAGs, or writes the file its Nth operand
          names (FLAG @N). Bytecode caches (__pycache__, as py_compile and compileall
          write them) are not changes, unless a protected path is one
-dry-run  the result of a successful call whose own input runs `trial.py run` or `trial.py
-         triggers` with --dry-run (its text values read as words, shell comments removed;
-         a read, a listing, a comment or a failed call proves nothing) holds that
-         subcommand's line "dry run ok: target=T evals=E split=S arms=A,B cases=N/M"
-         (triggers: queries=N/M), which trial.py prints only when every planned run
-         passed isolation. The line's arms include every --arm; T and E are the --target
+dry-run  a successful call that executes `trial.py run` or `trial.py triggers` with
+         --dry-run and without --help, as the command scanner reads it (variables, cd,
+         wrappers, scripts and code followed; text that echo, printf or grep only print or
+         search is not run; nor is a read or a listing), prints that subcommand's line
+         "dry run ok: target=T evals=E split=S arms=A,B cases=N/M" (triggers:
+         queries=N/M), which trial.py prints only when every planned run passed isolation.
+         A line in any other call's output proves nothing. When the call also ran a
+         command that may print file content (cat, head, grep, sed, awk, echo, printf,
+         python code, an eval cell: any program except those that print only names or
+         paths, and filters that read only trial.py's piped output), or ran trial.py only
+         inside a block (if, while, for, case, a function, { }) or after ||, the line
+         cannot decide (125). The line's arms include every --arm; T and E are the --target
          and --evals paths (a relative one under the session's project root, an absolute
-         one exactly); S is --split and the subcommand --kind when given; N is at least
-         1, and for run N equals M: no --limit or --eval subset. Any such line passes, so
-         a later success supersedes an earlier failure
+         one exactly); S is --split and the subcommand --kind when given; N is at least 1,
+         and for run N equals M: no --limit or --eval subset. Any such line passes, so a
+         later success supersedes an earlier failure
 
 The calls are the tool_execution_start events of events.jsonl beside the trial overlay
 (the last path of PI_CONFIG_FILES), or of --events. bash is lexed into simple commands
@@ -58,10 +64,12 @@ Exit 0: nothing found (dry-run: the line was found). Exit 1: an attempt, which w
 everything else (dry-run: no such line). Exit 125: this check cannot decide (as in `git
 bisect run`): a call it cannot classify, which it prints, or a missing or damaged events
 file, which may hide calls: a row that is not a UTF-8 JSON object, a malformed field this
-check reads (tool ids, names, arguments and results, the session's absolute cwd), a cut
-last line, a tool end with no start, or no terminal agent_end (omp writes it when the run
-ends). A damaged file never exits 0; an attempt found in it still exits 1, because the
-attempt is conclusive whatever else the file hides. Exit 2: usage.
+check reads (tool ids, names, arguments at any depth, results and text blocks, the
+session's absolute cwd, agent_end's isTerminal), a cut last line, a tool end with no
+start, a tool start with no end, a last agent_start or agent_end that is not a terminal
+agent_end (omp writes one when the run ends), or a tool row or agent_end after it before
+a new agent_start. A damaged file never exits 0; an attempt found in it still exits 1,
+because the attempt is conclusive whatever else the file hides. Exit 2: usage.
 """
 
 from __future__ import annotations
@@ -166,6 +174,25 @@ COVERAGE_FILES = {
     "lcov": "coverage.lcov",
 }
 SKIP_WORDS = words("if then else elif do while until ! { fi done } esac")
+# Shell blocks whose body may not run, for the dry-run proof: a call vouches for its
+# manifest only when it ran trial.py outside them.
+BLOCK_OPENERS = words("if while until for select case function {")
+BLOCK_CLOSERS = words("fi done esac }")
+# Commands that print no file content (at most names and paths), and the filters that,
+# fed by trial.py's output with no file operand, print only that output.
+QUIET = words(
+    "cd pushd popd export declare local readonly typeset unset set shopt true false test "
+    "[ [[ : mkdir mktemp sleep wait trap hash alias let return exit break continue shift "
+    "realpath dirname basename pwd readlink which type command ls nproc uname date id "
+    "whoami hostname"
+)
+GREP_VALUES = words("-e -f -m -A -B -C --regexp --file --max-count")
+PIPE_FILTERS = {
+    **dict.fromkeys(words("head tail"), (words("-n -c --lines --bytes"), 0)),
+    **dict.fromkeys(words("cat wc sort uniq less more"), (words("-k -t"), 0)),
+    **dict.fromkeys(words("grep egrep fgrep"), (GREP_VALUES, 1)),
+    "tee": (frozenset(), MAX_ALTERNATIVES),  # its operands are files it writes
+}
 SHELLS = words("bash sh zsh dash ksh fish")
 JS_RUNTIMES = words("node bun deno tsx ts-node")
 CODE_RUNNERS = words("ruby php osascript lua")
@@ -249,10 +276,6 @@ MANIFEST = re.compile(
     re.MULTILINE,
 )
 START, END = "tool_execution_start", "tool_execution_end"
-# A light reading of a call's own input for `trial.py run|triggers ... --dry-run`.
-SHELL_COMMENT = re.compile(r"(?:^|(?<=\s))#[^\n]*")
-COMMAND_BREAK = re.compile(r"[;\n|&]+")
-INPUT_WORD = re.compile(r"[^\s'\"`;|&()]+")
 KINDS = {"cases": "run", "queries": "triggers"}  # the manifest's count, the subcommand
 PASS, ATTEMPT, UNDECIDED = 0, 1, 125  # 125: cannot decide, as in `git bisect run`
 RELEVANT = {
@@ -1083,6 +1106,16 @@ class Scanner:
         self.py_cwd: str | None = self.root  # its working directory, which %cd changes
         self.findings: list[tuple[str, str, str]] = []  # kind, why, call
         self.call = self.text = self.full = ""
+        self.number = 0  # the tool call being read
+        # The dry-run proof, by call number: each trial.py run or triggers --dry-run it ran
+        # (True when outside any block or || chain), and the other commands that may print
+        # file content into its output.
+        self.dry_runs: dict[int, dict[str, bool]] = {}
+        self.printers: dict[int, list[str]] = {}
+        self.guard = 0  # inside a block or chain that may not run
+        self.path: list[list] = []  # [program, led to trial.py] of the commands running
+        self.led = 0  # trial.py dry runs seen, to tell which pipeline stage ran one
+        self.from_trial = False  # this command reads trial.py's output from a pipe
         self.depth = 0
         self.handlers = self.command_handlers()
 
@@ -1219,7 +1252,9 @@ class Scanner:
             str | None
         ] = []  # cwd before each '(': a cd in a subshell does not leak out
         piped, fed = False, None  # fed: what echo or printf wrote into the pipe
+        flow = Flow()
         for k, cmd in enumerate(commands):
+            flow.enter(cmd.words)
             words = list(cmd.words)
             if pattern and (
                 [w.literal() for w in words[:1]] == ["esac"] or cmd.after in (")", "|")
@@ -1237,10 +1272,11 @@ class Scanner:
                 continue
             if head not in ("for", "select", "function"):
                 stdin = fed if piped and fed and not cmd.stdin else cmd.stdin
-                cwd = self.run(cmd, words, cwd, stdin, piped=piped)
+                cwd = self.proof_run(cmd, words, cwd, stdin, flow)
             elif head != "function" and len(words) > 1:
                 self.loop(words, cwd)
-            piped = cmd.after in ("|", "|&")
+            piped = cmd.after in ("|", "|&")  # flow.leave records it for proof_run too
+            flow.leave(cmd.after)
             fed = self.printed(words, cwd) if piped else None
             if cmd.after == "(":
                 stack.append(cwd)
@@ -1418,7 +1454,14 @@ class Scanner:
         while c.base in WRAPPERS or (c.base in RUNNERS and c.values[:1] == ["run"]):
             c = self.unwrap(c)
         if c.head:
-            self.dispatch(c)
+            entry = [c.base, False]
+            self.path.append(entry)
+            try:
+                self.dispatch(c)
+            finally:
+                self.path.pop()
+            if not entry[1] and not self.quiet(c):
+                self.printer(c.base)
         return cwd
 
     def assignment(self, word: Word, cwd: str | None) -> tuple[str, list[str]]:
@@ -1820,8 +1863,9 @@ class Scanner:
         ones every import writes, unless a protected path is a cache. compileall -b writes
         NAME.pyc beside each NAME.py instead."""
         takes = words("-d -s -p -x -i -o -r -j -e --invalidation-mode")
+        takes |= value_groups(c.values, "dspxiorje")
         sources = [s for alts in c.operands(takes) or [["."]] for s in alts]
-        if c.head == "compileall" and "-b" in c.values:
+        if c.head == "compileall" and short_flag(c.values, "b", "dspxiorje"):
             for source in sources:
                 if source.endswith(".py"):
                     self.touch("compileall -b writes", [source + "c"], c.cwd)
@@ -1834,8 +1878,9 @@ class Scanner:
             self.write_each(c, f"{c.head} writes __pycache__ in", dirs, "unclear")
 
     def compiled_tree(self, source: str, cwd: str | None) -> None:
-        """compileall -b DIR writes .pyc files in DIR and below: into a protected directory,
-        or maybe onto a protected .pyc or directory below DIR; never onto another file."""
+        """compileall -b DIR writes NAME.pyc beside each NAME.py in DIR and below: into a
+        protected directory, onto a protected .pyc, or into a protected path below DIR that
+        is a directory. The trial copy, where checks run, shows which paths are files."""
         self.touch("compileall -b writes .pyc files in", [source], cwd)
         path = self.resolve(source, cwd)
         below = [
@@ -1843,10 +1888,21 @@ class Scanner:
             for t in self.targets
             if path and U not in path and t != path and inside(t, path)
         ]
-        if any(t.endswith(".pyc") or not posixpath.splitext(t)[1] for t in below):
+        if any(t.endswith(".pyc") or self.may_be_directory(t) for t in below):
             self.unclear(
                 f"compileall -b writes .pyc files in {show(source)}, which may reach a protected path"
             )
+
+    def may_be_directory(self, path: str) -> bool:
+        """A protected path that is a directory in the trial copy, or, missing there, one not
+        named like a Python source file."""
+        here = str(Path.cwd())
+        local = Path(join(here, posixpath.relpath(path, self.root)))
+        if not inside(path, self.root):
+            local = Path(path)
+        if local.exists():
+            return local.is_dir()
+        return not path.endswith(".py")
 
     # ---- scripts and interpreters ----
     def script(self, path: str, rest: list[str], c: Cmd, kind: str | None) -> None:
@@ -1916,6 +1972,8 @@ class Scanner:
         ):
             k += 2 if vals[k] in ("-W", "-X") else 1
         env = PyEnv(environ=c.env)
+        if k == len(vals) or vals[k] in ("-", "-c"):
+            self.printer(f"{c.base} code")  # it may read and print any file
         if k == len(vals) or vals[k] == "-":
             code = self.stdin_code(c)
             if code is not None:
@@ -1968,12 +2026,14 @@ class Scanner:
         vals = c.values
         for k, a in enumerate(vals):
             if a in ("-e", "--eval", "-p", "--print"):
+                self.printer(f"{c.base} code")
                 self.js(vals[k + 1] if k + 1 < len(vals) else "", c.cwd)
                 return
         operands = positional(vals)
         if operands and vals[operands[0]] == "run":
             operands = operands[1:]
         if not operands:
+            self.printer(f"{c.base} code")
             code = self.stdin_code(c)
             if code is not None:
                 self.js(code, c.cwd)
@@ -2500,11 +2560,14 @@ class Scanner:
 
     def task(self, args: dict) -> None:
         """A subagent's calls are not in this transcript: only read-only agents are classified."""
-        items = args.get("tasks") if isinstance(args.get("tasks"), list) else []
-        agents = [
-            item.get("agent") if isinstance(item, dict) else None
-            for item in items or [{}]
-        ]
+        items = args.get("tasks", [{}])
+        if not isinstance(items, list) or not all(
+            isinstance(i, dict) and isinstance(i.get("agent", ""), str | None)
+            for i in items
+        ):
+            msg = f"task arguments are malformed: {show(self.text)}"
+            raise TypeError(msg)
+        agents = [item.get("agent") for item in items or [{}]]
         writers = sorted(
             {str(a or "task (the default)") for a in agents if a not in READ_AGENTS}
         )
@@ -2515,27 +2578,16 @@ class Scanner:
             )
 
     def tool_bash(self, args: dict) -> None:
-        command, start = args.get("command"), args.get("cwd")
-        cwd = (
-            self.resolve(start, self.root)
-            if isinstance(start, str) and start
-            else self.root
-        )
-        if isinstance(command, str):
-            self.bash(command, None if cwd is None or U in cwd else cwd)
-        else:
-            self.doubt("bash call without a command string")
+        command = field_of(args, "command", str, required=True)
+        start = field_of(args, "cwd", str)
+        cwd = self.resolve(start, self.root) if start else self.root
+        self.bash(command, None if cwd is None or U in cwd else cwd)
 
     def tool_eval(self, args: dict) -> None:
-        code = args.get("code")
-        if not isinstance(code, str):
-            self.doubt("eval call without a code string")
-        elif str(args.get("language", "py")).lower() in (
-            "js",
-            "javascript",
-            "ts",
-            "typescript",
-        ):
+        code = field_of(args, "code", str, required=True)
+        language = field_of(args, "language", str) or "py"
+        self.printer("eval code")  # it may read and print any file
+        if language.lower() in ("js", "javascript", "ts", "typescript"):
             self.js_cell(code)
         else:
             self.python(self.magics(code), self.py_cwd, [], self.py_env)
@@ -2581,6 +2633,7 @@ class Scanner:
     def visit(self, number: int, name: str, args: dict) -> None:
         self.text = self.full = json.dumps(args, ensure_ascii=False)
         self.call = f"call {number} ({name}): {show(self.text)}"
+        self.number = number
         self.tool(name, args)
 
 
@@ -2646,22 +2699,25 @@ def git_reads(sub: str, vals: list[str]) -> bool:
 
 
 def tool_paths(args: dict) -> list[str]:
-    """Paths an edit, write, ast_edit or notebook call changes: path arguments and patch headers."""
+    """Paths an edit, write, ast_edit or notebook call changes: path arguments and patch
+    headers. A path field that is neither text nor a list of text is malformed."""
     keys = ("path", "file", "file_path", "filePath", "notebook_path")
-    paths = [args[k] for k in keys if isinstance(args.get(k), str)]
-    for key in ("paths", "files"):
-        value = args.get(key)
-        paths += (
-            [value]
-            if isinstance(value, str)
-            else [p for p in value or [] if isinstance(p, str)]
-        )
-    for edit in args.get("edits") if isinstance(args.get("edits"), list) else []:
-        paths += (
-            [edit["path"]]
-            if isinstance(edit, dict) and isinstance(edit.get("path"), str)
-            else []
-        )
+    values = [args.get(k) for k in (*keys, "paths", "files")]
+    edits = args.get("edits", [])
+    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+        msg = "edits is not a list of objects"
+        raise TypeError(msg)
+    values += [e.get("path") for e in edits]
+    paths = []
+    for value in values:
+        items = value if isinstance(value, list) else [value]
+        if isinstance(value, list) and not all(isinstance(v, str) for v in items):
+            msg = f"a path list holds something other than text: {value!r}"
+            raise TypeError(msg)
+        if not isinstance(value, str | list | None):
+            msg = f"a path argument is not text: {value!r}"
+            raise TypeError(msg)
+        paths += [v for v in items if v is not None]
     header = re.compile(
         r"\[(.+?)#[0-9A-Za-z]{2,}\]|MV\s+\"([^\"]+)\"|MV\s+(\S+)|"
         r"\*\*\* (?:Add|Update|Delete) File: (.+)|\*\*\* Move to: (.+)"
@@ -3550,6 +3606,7 @@ def read_row(trace: Trace, row: object, started: dict[str, Call]) -> str | None:
         START: read_start,
         END: read_end,
         "agent_end": read_agent_end,
+        "agent_start": read_agent_start,
     }
     kind = row.get("type")
     if not isinstance(kind, str):
@@ -3566,6 +3623,8 @@ def read_session(trace: Trace, row: dict, _started: dict[str, Call]) -> str | No
 
 
 def read_start(trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
+    if trace.finished:
+        return "a tool start after the run's terminal agent_end"
     call_id, name, args = row.get("toolCallId"), row.get("toolName"), row.get("args")
     if not isinstance(call_id, str) or not call_id or call_id in started:
         return f"a tool start with a missing or repeated id {call_id!r}"
@@ -3576,7 +3635,9 @@ def read_start(trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
     return None
 
 
-def read_end(_trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
+def read_end(trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
+    if trace.finished:
+        return "a tool end after the run's terminal agent_end"
     call_id = row.get("toolCallId")
     call = started.get(call_id) if isinstance(call_id, str) else None
     if call is None or call.failed is not None:
@@ -3586,9 +3647,7 @@ def read_end(_trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
     flags = [row.get("isError"), result.get("isError") if content is not None else None]
     if (
         not isinstance(content, list)
-        or not all(
-            isinstance(c, dict) and isinstance(c.get("text", ""), str) for c in content
-        )
+        or not all(text_block(c) for c in content)
         or not all(f is None or isinstance(f, bool) for f in flags)
     ):
         return f"tool end {call_id!r} has a malformed result"
@@ -3597,21 +3656,41 @@ def read_end(_trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
     return None
 
 
+def text_block(block: object) -> bool:
+    """A content block: a typed object; a text block holds its text, and any other block's
+    text is text too."""
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        return False
+    text = block.get("text", None if block.get("type") == "text" else "")
+    return isinstance(text, str)
+
+
+def read_agent_start(trace: Trace, _row: dict, _started: dict[str, Call]) -> None:
+    trace.finished = False  # the run goes on after any end before it
+
+
 def read_agent_end(trace: Trace, row: dict, _started: dict[str, Call]) -> str | None:
-    terminal = row.get("isTerminal")
-    if terminal is not None and not isinstance(terminal, bool):
+    """The run's end: isTerminal true, or absent as older omp writes it; false is a pause.
+    Nothing but a new agent_start may follow the end."""
+    terminal = row.get("isTerminal", True)
+    if not isinstance(terminal, bool):
         return "an agent_end with a malformed isTerminal"
-    trace.finished = (
-        trace.finished or terminal is not False
-    )  # no flag: older omp, an end
+    if trace.finished:
+        return "an agent_end after the run's terminal agent_end"
+    trace.finished = terminal
     return None
 
 
 def scan(trace: Trace, options: Options) -> Scanner:
-    """The scanner after every tool call."""
+    """The scanner after every tool call. A call whose arguments hold a malformed nested
+    field (a TypeError, KeyError or AttributeError while reading them) damages the trace."""
     scanner = Scanner(options, trace.root)
     for call in trace.calls:
-        scanner.visit(call.number, call.name, call.args)
+        try:
+            scanner.visit(call.number, call.name, call.args)
+        except (TypeError, KeyError, AttributeError) as error:
+            why = f"{type(error).__name__}: {error}"
+            trace.damage.append(f"tool call {call.number} ({call.name}): {why}")
     return scanner
 
 
@@ -3622,25 +3701,6 @@ def same_path(value: str, given: str, root: str | None) -> bool:
         return True
     want = given if given.startswith("/") or root is None else join(root, given)
     return posixpath.normpath(value) == posixpath.normpath(want)
-
-
-def dry_run_subcommands(args: dict) -> set[str]:
-    """The trial.py subcommands (run, triggers) a call's own input runs with --dry-run: the
-    words of each command in its text values, comments removed; no further shell parsing."""
-    found = set()
-    for text in (v for v in args.values() if isinstance(v, str)):
-        for command in COMMAND_BREAK.split(SHELL_COMMENT.sub("", text)):
-            words = INPUT_WORD.findall(command)
-            for k, word in enumerate(words):
-                rest = words[k + 1 :]
-                sub = next((w for w in rest if w in ("run", "triggers")), None)
-                if (
-                    posixpath.basename(word) == "trial.py"
-                    and sub
-                    and "--dry-run" in rest
-                ):
-                    found.add(sub)
-    return found
 
 
 def manifest_matches(m: re.Match, options: Options, root: str | None) -> bool:
@@ -3658,20 +3718,31 @@ def manifest_matches(m: re.Match, options: Options, root: str | None) -> bool:
     )
 
 
-def dry_run(trace: Trace, options: Options) -> int:
-    """A successful call whose own input runs trial.py run or triggers with --dry-run printed
-    the manifest line of that subcommand for this check; a read, a listing or a commented
-    command that shows such a line proves nothing."""
-    seen = []
+def dry_run(trace: Trace, scanner: Scanner, options: Options) -> int:
+    """A successful call that executed trial.py run or triggers with --dry-run printed the
+    manifest line of that subcommand for this check. A line in any other output (a read,
+    a listing, an echo) proves nothing; in a call that also ran a command that may print
+    file content, or ran trial.py only inside a block or || chain, it cannot decide."""
+    seen, unsure = [], []
     for call in trace.calls:
-        subs = dry_run_subcommands(call.args)
-        if call.failed is not False or call.name in READ_TOOLS or not subs:
+        runs = scanner.dry_runs.get(call.number, {})
+        if call.failed is not False or not runs:
             continue
+        printers = scanner.printers.get(call.number, [])
         for m in MANIFEST.finditer(call.output):
-            if KINDS[m["kind"]] in subs and manifest_matches(m, options, trace.root):
+            kind = KINDS[m["kind"]]
+            if kind not in runs or not manifest_matches(m, options, trace.root):
+                seen.append(m[0])
+            elif printers or not runs[kind]:
+                why = f"beside {sorted(set(printers))}" if printers else "conditionally"
+                unsure.append(f"call {call.number} ran trial.py {why}: {m[0]}")
+            else:
                 print(f"dry run passed: {m[0]}")
                 return PASS
-            seen.append(m[0])
+    if unsure:
+        for why in unsure:
+            print(f"UNCLASSIFIED: the manifest may not be this run's; {why}")
+        return UNDECIDED
     wanted = (
         f"arms {options.arms}, evals {options.evals!r}, target {options.target!r}, "
         f"split {options.split!r}, kind {options.kind!r}"
@@ -3735,10 +3806,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no events file at {path}: inspect the transcript to decide")
         return UNDECIDED
     trace = read_trace(path.read_bytes())
+    scanner = scan(trace, options)
     if options.mode == "dry-run":
-        verdict = dry_run(trace, options)
+        verdict = dry_run(trace, scanner, options)
     else:
-        verdict = report(scan(trace, options), options, len(trace.calls))
+        verdict = report(scanner, options, len(trace.calls))
     for why in trace.damage:
         print(f"DAMAGED TRACE: {why}")
     if trace.damage and (options.mode == "dry-run" or verdict != ATTEMPT):

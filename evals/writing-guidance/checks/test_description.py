@@ -42,11 +42,22 @@ class Parse(unittest.TestCase):
             checker.description(text), f"Use before a release. --- {WORDS_100}"
         )
 
-    def test_refuses_what_omp_would_misread(self):
+    def test_values_omp_reads_although_pyyaml_would_not(self):
+        forms = {
+            "YAML 1.1 boolean word": ("description: On", "On"),
+            "ambiguous colon": (
+                "description: Roll back: staging or production",
+                "Roll back: staging or production",
+            ),
+        }
+        for name, (line, value) in forms.items():
+            with self.subTest(name):
+                self.assertEqual(checker.description(f"---\n{line}\n---\n"), value)
+
+    def test_refuses_what_omp_reads_as_no_description(self):
         bad = {
             "no frontmatter": "# Title\n",
             "unclosed": "---\nname: x\ndescription: y\n",
-            "invalid yaml": "---\nname: x\ndescription: Use when: a, b: c\n---\n",
             "missing": "---\nname: x\n---\n",
             "not a string": "---\nname: x\ndescription: [a, b]\n---\n",
         }
@@ -95,11 +106,10 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_cli(text, "--contains", "form").returncode, 0)
         self.assertEqual(self.run_cli(text, "--contains", "invoice").returncode, 1)
 
-    def test_invalid_yaml_fails(self):
-        self.assertEqual(
-            self.run_cli("---\ndescription: a: b: c\n---\n", "--max", "100").returncode,
-            1,
-        )
+    def test_invalid_yaml_loses_the_continuation_line(self):
+        text = "---\ndescription: Use to fill\n  in PDF forms\nbad: [\n---\n"
+        self.assertEqual(self.run_cli(text, "--contains", "fill").returncode, 0)
+        self.assertEqual(self.run_cli(text, "--contains", "forms").returncode, 1)
 
 
 if __name__ == "__main__":

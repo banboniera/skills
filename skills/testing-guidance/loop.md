@@ -33,9 +33,11 @@ is outside `--budget`: start it with `omp --max-cost <USD>`.
      --budget <approved total>
    ```
 
-   It prints the METRIC line only on complete evidence (every probe or run
-   finished on one model, every query conclusive), and exits 1 once the
-   budget is spent. A run without the line is a crash for `/autoresearch`.
+   It prints the METRIC line only on complete evidence (every run exited 0
+   and every probe finished, a probe the runner stops after its answer
+   included, on one model; every check decided; every query conclusive),
+   and exits 1 once the budget is spent. A run without the line is a crash
+   for `/autoresearch`.
 3. In an omp session in the worktree, run `/autoresearch` with the goal. Pass
    `max_iterations` to every `init_experiment` call: a call without it removes
    the cap. Primary metric `trigger_accuracy_train` or `checks_with`

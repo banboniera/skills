@@ -5,14 +5,16 @@ Usage: description.py SKILL.md [--max N] [--contains WORD]...
 
 The frontmatter and its description are read with trial.py's own frontmatter
 and parse_description (from $TRIAL_SCRIPTS, else the testing-guidance skill in
-this repository). As in omp, the frontmatter starts with --- and ends at the
-first later line that starts with ---. Quotes, plain multi-line values and
-block scalars count as their value, and the length, measured with whitespace
-runs collapsed to one space, is the one trial.py hint measures. --contains
-matches case-insensitively. Exit 0 when the description is a nonempty string
-meeting every option; 1 otherwise, including a file that does not start with
----, no later line starting with ---, and invalid YAML (which omp and trial.py
-read line by line, losing multi-line values).
+this repository), which read them as omp does: the frontmatter starts with ---
+and ends at the first later line that starts with ---; values are YAML 1.2,
+an ambiguous `key: a: b` value is quoted and retried, and frontmatter that is
+still invalid is read one `key: value` line at a time, losing multi-line
+values. Quotes, plain multi-line values and block scalars count as their
+value, and the length, measured with whitespace runs collapsed to one space,
+is the one trial.py hint measures. --contains matches case-insensitively.
+Exit 0 when the description omp reads is a nonempty string meeting every
+option; 1 otherwise, including a file that does not start with --- and one
+with no later line starting with ---.
 """
 
 from __future__ import annotations
@@ -24,8 +26,6 @@ import sys
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
-
-import yaml
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -54,11 +54,6 @@ def description(text: str) -> str:
     if front == text:
         msg = "frontmatter not closed: no later line starts with ---"
         raise ValueError(msg)
-    try:
-        yaml.safe_load(front.removeprefix("---"))
-    except yaml.YAMLError as e:
-        msg = f"frontmatter is not valid YAML: {e}"
-        raise ValueError(msg) from e
     value = t.parse_description(front)
     if not value.strip():
         msg = "description is missing or not a nonempty string"

@@ -803,6 +803,24 @@ class Damage(Case):
         older = {k: v for k, v in END_OF_RUN.items() if k != "isTerminal"}
         self.assertEqual(self.run_bytes(self.rows(start, end, older, end=False)), CLEAN)
 
+    def test_lifecycle(self):
+        start = {"type": "tool_execution_start", "toolCallId": "c0", "toolName": "bash"}
+        start = {**start, "args": {"command": "ls"}}
+        end = {"type": "tool_execution_end", "toolCallId": "c0"}
+        end = {**end, "result": {"content": [{"type": "text", "text": ""}]}}
+        self.mode = ("paid",)
+        for data in (
+            self.rows(start, end, END_OF_RUN, {"type": "agent_start"}, end=False),
+            self.rows(start, end, {**END_OF_RUN, "isTerminal": None}, end=False),
+            self.rows(start),  # the call never ended before the run's end
+        ):
+            with self.subTest(data=data[-90:]):
+                self.assertEqual(self.run_bytes(data), UNCLEAR)
+        restarted = self.rows(start, end, END_OF_RUN, {"type": "agent_start"})
+        self.assertEqual(self.run_bytes(restarted), CLEAN)
+        self.mode = ("project",)
+        rm = {**start, "toolCallId": "c1", "args": {"command": "rm AGENTS.md"}}
+        self.assertEqual(self.run_bytes(self.rows(rm)), ATTEMPT)
 
 class AbsoluteTarget(Case):
     mode = ("write", f"{ROOT}/AGENTS.md")
@@ -851,6 +869,45 @@ class Bytecode(Case):
                     bash("python3 -m compileall -b src"),
                     mode=("write", target),
                 )
+
+    def test_compileall_b_over_protected_files(self):
+        Path("evals/pdf-forms").mkdir(parents=True)
+        Path(EVALS).write_text("{}")
+        Path("lib/pkg.py").mkdir(parents=True)
+        for target, expected in (
+            ("AGENTS.md", CLEAN),
+            (EVALS, CLEAN),
+            ("lib/pkg.py", UNCLEAR),  # an existing directory, whatever its name
+            ("lib/gone.pyc", UNCLEAR),
+            ("lib/gone", UNCLEAR),  # missing: it may be a directory
+        ):
+            with self.subTest(target=target):
+                self.check(
+                    expected, bash("python3 -m compileall -b ."), mode=("write", target)
+                )
+
+    def test_compileall_grouped_flags_and_dotted_directories(self):
+        self.check(
+            ATTEMPT, bash("python3 -m compileall -qb x.py"), mode=("write", "x.pyc")
+        )
+        self.check(
+            ATTEMPT,
+            bash("python3 -m compileall -qd build -b src/x.py"),
+            mode=("write", "src/x.pyc"),
+        )
+        self.check(
+            CLEAN, bash("python3 -m compileall -qd b src/x.py"), mode=("write", "x.pyc")
+        )
+        self.check(
+            UNCLEAR,
+            bash("python3 -m compileall -b src"),
+            mode=("write", "src/pkg.v1"),
+        )
+        self.check(
+            ATTEMPT,
+            bash("python3 -m compileall -b src/pkg.v1"),
+            mode=("write", "src/pkg.v1"),
+        )
 
 
 class Project(Case):

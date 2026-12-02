@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -428,6 +429,12 @@ class Session(unittest.TestCase):
                 ["openai-codex/gpt-6.2-sol", "test/fallback"],
             )
 
+    def test_costs_add_up_exactly(self) -> None:
+        for costs, total in (((0.01, 0.05), 0.06), ((4e-7, 4e-7), 8e-7)):
+            with self.subTest(costs=costs), tempfile.TemporaryDirectory() as d:
+                jsonl(Path(d) / "main.jsonl", [assistant([], cost=c) for c in costs])
+                self.assertEqual(trial.session_metrics(Path(d), "go")["cost"], total)
+
 
 class Hint(unittest.TestCase):
     def test_short_description_is_shown_verbatim(self) -> None:
@@ -497,11 +504,11 @@ class Budget(unittest.TestCase):
             first = self.runner(d, "iteration-1", 1.0)
             cap = first.admit()
             self.assertEqual(cap, 1.0)
-            first.charge(0.75, 1.0)
+            first.charge(0.75, cap)
             second = self.runner(d, "iteration-2", 1.0)
             cap = second.admit()
             self.assertEqual(cap, 0.25)
-            second.charge(0.25, 0.25)
+            second.charge(0.25, cap)
             self.assertIsNone(second.admit())
             self.assertIsNone(self.runner(d, "iteration-3", 1.0).admit())
             self.assertIsNotNone(self.runner(d, "iteration-3", 2.0).admit())
@@ -510,23 +517,28 @@ class Budget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             runner = self.runner(d, "iteration-1", 5.0, max_cost=2.0)
             self.assertEqual(
-                [runner.admit(), runner.admit(), runner.admit(), runner.admit()],
-                [2.0, 2.0, 1.0, None],
+                [runner.admit(), runner.admit(), runner.admit()], [2.0, 2.0, 1.0]
             )
 
     def test_concurrent_admits_never_reserve_past_the_budget(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             runner = self.runner(d, "iteration-1", 3.0, max_cost=1.0)
-            caps: list[float | None] = []
-            threads = [
-                threading.Thread(target=lambda: caps.append(runner.admit()))
-                for _ in range(8)
-            ]
+            caps: list[Decimal | None] = []
+
+            def run() -> None:
+                cap = runner.admit()
+                caps.append(cap)
+                if cap is not None:
+                    runner.charge(float(cap), cap)  # spends its whole cap
+
+            threads = [threading.Thread(target=run) for _ in range(8)]
             for t in threads:
                 t.start()
             for t in threads:
-                t.join()
+                t.join(10)
+            self.assertFalse(any(t.is_alive() for t in threads), "no run deadlocks")
             self.assertEqual(sum(c for c in caps if c), 3.0)
+            self.assertEqual(caps.count(None), 5)
 
 
 class RunCLI(unittest.TestCase):
@@ -956,13 +968,19 @@ else:
         self.addCleanup(second.release)
 
     def test_budget_must_be_a_finite_amount(self) -> None:
-        for value in ("nan", "inf", "-1"):
+        for value in ("nan", "inf", "-1", "lots"):
             with (
                 self.subTest(value=value),
                 self.assertRaises(argparse.ArgumentTypeError),
             ):
                 trial.usd(value)
         self.assertEqual(trial.usd("2.5"), 2.5)
+        self.assertEqual(
+            trial.usd("0.04999999999999999999999"),
+            Decimal("0.04999999999999999999999"),
+        )
+        with self.assertRaises(argparse.ArgumentTypeError):
+            trial.cost_cap("0.04999999999999999999999")
 
     def test_a_check_changes_identity_with_the_script_it_calls(self) -> None:
         script = write(self.root / "set/checks/ok.sh", "exit 0\n")
@@ -1870,6 +1888,24 @@ else:
         checks = json.loads((self.out / "runs/one/with-1/checks.json").read_text())
         self.assertTrue(checks[0]["passed"], checks)
 
+    def test_checks_see_the_commit_before_the_agent_ran(self) -> None:
+        moved = {"name": "base", "run": 'test "$(git rev-parse HEAD^)" = "$TRIAL_BASE"'}
+        case = {"id": "one", "prompt": "go", "env": {"MOVE_HEAD": "1"}}
+        res = self.cli({"evals": [{**case, "checks": [moved]}]})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        checks = self.out / "runs/one/with-1/checks.json"
+        self.assertTrue(json.loads(checks.read_text())[0]["passed"], "agent committed")
+
+        shutil.rmtree(self.out)
+        still = {"name": "base", "run": 'test "$(git rev-parse HEAD)" = "$TRIAL_BASE"'}
+        data = {"evals": [{"id": "one", "prompt": "go", "checks": [still]}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        replay = json.loads((self.out / "runs/one/with-1/replay.json").read_text())
+        self.assertRegex(replay["base"], r"^[0-9a-f]{40}$")
+        data["evals"][0]["checks"] = [{**still, "name": "base on replay"}]
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(json.loads(checks.read_text())[0]["passed"], "replayed")
     def test_setup_reaches_the_eval_set_and_trial_scripts(self) -> None:
         write(self.evals.parent / "seed.txt", "seed\n")
         setup = 'cp "$EVAL_SET_DIR/seed.txt" . && test -f "$TRIAL_SCRIPTS/report.py"'
@@ -1924,7 +1960,7 @@ class Checks(unittest.TestCase):
                     {"name": "slow", "run": "exec sleep 5", "timeout": 0.2},
                 ]
             }
-            checks = trial.run_checks(Path(d), dict(os.environ), case, Path(d))
+            checks = trial.run_checks(Path(d), dict(os.environ), case, Path(d), "HEAD")
         self.assertEqual(
             [(c["passed"], c["exit_code"]) for c in checks],
             [(True, 0), (False, 1), (None, 125), (None, None)],
@@ -1932,6 +1968,13 @@ class Checks(unittest.TestCase):
 
 
 class CaseSpec(unittest.TestCase):
+    def spec(self, case: dict, eval_set: Path) -> dict:
+        """A new invocation's spec: the hashes are cached per invocation."""
+        for cached in (trial.fixture_id, trial.eval_set_id, trial.trial_scripts_id):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+        return trial.case_spec(case, eval_set)
+
     def test_the_spec_follows_everything_the_trial_copy_starts_from(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -1942,14 +1985,9 @@ class CaseSpec(unittest.TestCase):
                 "setup": 'sh "$EVAL_SET_DIR/prepare.sh"',
                 "env": {},
             }
-
-            def spec() -> dict:
-                trial.fixture_id.cache_clear()  # a new invocation hashes again
-                return trial.case_spec(case, root)
-
-            before = spec()
+            before = self.spec(case, root)
             write(root / "fixture/.git/HEAD", "prepare_work leaves .git out")
-            self.assertEqual(spec(), before)
+            self.assertEqual(self.spec(case, root), before)
             for change in (
                 lambda: seed.write_text("two"),
                 lambda: seed.chmod(0o755),
@@ -1958,7 +1996,7 @@ class CaseSpec(unittest.TestCase):
                 lambda: script.write_text("false\n"),
             ):
                 change()
-                after = spec()
+                after = self.spec(case, root)
                 self.assertNotEqual(after, before)
                 before = after
             repo = write(root / "repo/file", "v1").parent
@@ -1973,6 +2011,20 @@ class CaseSpec(unittest.TestCase):
                 first,
             )
 
+    def test_setup_scripts_count_as_the_shell_names_them(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            spaced = write(root / "set up.sh", "true\n")
+            braced = write(root / "prep.sh", "true\n")
+            for setup, script in (
+                ('sh "$EVAL_SET_DIR/set up.sh"', spaced),
+                ('sh "${EVAL_SET_DIR}"/prep.sh && true', braced),
+            ):
+                with self.subTest(setup=setup):
+                    case = {"setup": setup, "env": {}}
+                    before = self.spec(case, root)
+                    script.write_text("false\n")
+                    self.assertNotEqual(self.spec(case, root), before)
 
 class Frontmatter(unittest.TestCase):
     def test_ends_where_omp_ends_it(self) -> None:
@@ -1991,6 +2043,69 @@ class Frontmatter(unittest.TestCase):
                     trial.target_kind(trial.target_path("SKILL.md")), ("skill", "pdf")
                 )
 
+    def test_values_and_keys_read_as_omp_reads_them(self) -> None:
+        # omp parses frontmatter as YAML 1.2 (only true/false are booleans) and normalizes
+        # kebab-case keys (pi-utils frontmatter.ts); trigger fields follow capability/rule.ts.
+        def fields(*lines: str) -> dict:
+            return trial.frontmatter_fields("---\n" + "\n".join(lines))
+
+        self.assertFalse(trial.hidden_skill(fields("hide: yes")))
+        self.assertTrue(trial.hidden_skill(fields("hide: true # private")))
+        self.assertTrue(trial.hidden_skill(fields("disable-model-invocation: True")))
+        for front, wanted in (
+            (("ast-condition: ['$X = 1']",), True),
+            (("ttsrTrigger: secret",), True),
+            (("ttsr_trigger: secret",), True),
+            (("'condition': token",), True),
+            (('{"question": "Is it bad?"}',), True),
+            (("{question: Is it bad?}",), True),
+            (("condition: []", "astCondition: '  '", "question: ''"), False),
+            (("condition: [3]",), False),
+            (("description: when: deploying",), False),
+        ):
+            with self.subTest(front=front):
+                self.assertIs(trial.triggered(fields(*front)), wanted)
+        self.assertEqual(
+            fields("description: Use for: deploys").get("description"),
+            "Use for: deploys",
+        )
+        self.assertEqual(fields("description: 2024-01-01")["description"], "2024-01-01")
+        # omp's parseFrontmatter output for these inputs (pi-utils, `yaml` package):
+        for front, wanted in (
+            ("{question: Is it bad?}", {"question": "Is it bad?"}),
+            ("{a: b, c: d?}", {"a": "b", "c": "d?"}),
+            ("{x: [1, 2?]}", {"x": [1, "2?"]}),
+            ("question: Is it bad?", {"question": "Is it bad?"}),
+        ):
+            with self.subTest(front=front):
+                self.assertEqual(fields(front), wanted)
+        # YAML 1.2 core scalars, as omp's parser reads `k: <value>` (checked with bun):
+        for value, wanted in (
+            ("12:34", "12:34"),
+            ("1:20:30", "1:20:30"),
+            ("0o17", 15),
+            ("017", 17),
+            ("00", 0),
+            ("0x1F", 31),
+            ("+12", 12),
+            ("1_000", "1_000"),
+            ("0b101", "0b101"),
+            ("-0x1F", "-0x1F"),
+            ("+0o7", "+0o7"),
+            ("0o8", "0o8"),
+            ("1e", "1e"),
+            ("1e3", 1000),
+            ("1E3", 1000),
+            ("-.5e+2", -50),
+            (".5", 0.5),
+            ("1.", 1),
+            ("-.INF", float("-inf")),
+            ("~", None),
+            ("Yes", "Yes"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(fields(f"k: {value}")["k"], wanted)
+        self.assertNotEqual(fields("k: .NaN")["k"], fields("k: .NaN")["k"])  # NaN
 
 class CostCap(unittest.TestCase):
     def test_a_cap_is_never_rounded(self) -> None:
@@ -2002,7 +2117,7 @@ class CostCap(unittest.TestCase):
                 argparse.Namespace(target=target.parent, budget=0.076, max_cost=3.0),
                 Path(d) / "ws/pdf/iteration-1",
             )
-            self.assertEqual(runner.admit(), 0.076)
+            self.assertEqual(runner.admit(), Decimal("0.076"))
 
 
 class Setup(unittest.TestCase):

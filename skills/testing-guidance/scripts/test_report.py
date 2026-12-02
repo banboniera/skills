@@ -660,6 +660,15 @@ class Gates(unittest.TestCase):
         self.assertIn("undecided<td>check: c0", page)
         self.assertNotIn("check: stale", page)
 
+    def test_an_unplanned_grade_changes_nothing(self) -> None:
+        self.bench("control", [OK, OK, OK])
+        grading = self.out / "runs/case/with-1/grading.json"
+        data = json.loads(grading.read_text())
+        data["expectations"].append({"text": "stale", "passed": False})
+        grading.write_text(json.dumps(data))
+        b = report.benchmark(self.out)
+        self.assertEqual(b["gate"], "pass")
+        self.assertEqual(b["arms"]["with"]["graded"], 3)
 
 if __name__ == "__main__":
     unittest.main()

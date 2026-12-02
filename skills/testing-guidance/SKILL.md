@@ -66,8 +66,9 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
      --out "$cache/iteration-<N>-triggers" --split train --budget <USD>
    ```
 
-   A run exits 1 when the budget is spent or reserved, an arm loads the wrong
-   copy, or a file outside the trial changes; fix the cause before rerunning.
+   A run exits 1 when the budget is spent (a run waits while others hold
+   reservations), an arm loads the wrong copy, or a file outside the trial
+   changes; fix the cause before rerunning.
    Wait for a run to finish before editing the target, its eval set or
    fixtures: a guarded change stops the runs not yet started, and finished
    runs stay charged.
@@ -138,7 +139,7 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
    step 4. Then compare the candidate with the comparator once on `--split
    test`: `run` with both arms into `$cache/test-<K>-run`, and `triggers`
    once per arm that has the target into `$cache/test-<K>-triggers-<arm>`,
-   where K counts held-out decisions. Keep the shipped version (or, for new
+   with a new K for every attempt. Keep the shipped version (or, for new
    guidance, add nothing) unless the candidate passes every gate, every
    held-out query is conclusive, and it meets the goal against the
    comparator; once that comparison has decided, mark the test split spent

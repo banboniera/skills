@@ -21,9 +21,9 @@ import fcntl
 import functools
 import hashlib
 import json
-import math
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -35,6 +35,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,9 +59,9 @@ FOREIGN_SKILL_DIRS = (
 FRONTMATTER_NAME = re.compile(
     r"\A---\n(?:.*\n)*?name:\s*['\"]?([\w.-]+)['\"]?\s*\n(?:.*\n)*?---", re.MULTILINE
 )
-TRIGGER_KEYS = re.compile(
-    r"^(condition|astCondition|question|ttsr_trigger):", re.MULTILINE
-)
+PLAIN_SCALAR_LINE = re.compile(r"^(\s*[A-Za-z_][\w-]*:\s+)(\S.*?)(\s*)$", re.ASCII)
+FLOW_OR_EXPLICIT_START = frozenset("\"'[{|>!&*#")
+FALLBACK_LINE = re.compile(r"^([\w-]+):\s*(.*)$", re.ASCII)
 LOAD = re.compile(r"(skill|rule)://([^/:?#\s\"']+)")
 CACHE_DIRS = {"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".git"}
 MIN_RUN_BUDGET = 0.05  # USD; below this a run cannot get past its first request
@@ -117,9 +118,10 @@ def frontmatter(text: str) -> str:
 
 
 def frontmatter_fields(front: str) -> dict:
-    """Frontmatter values as omp reads them: YAML, kebab-case keys in camelCase; with invalid YAML,
-    each top-level `key: value` line on its own, as omp's fallback does."""
-    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
+    """Frontmatter values as omp reads them (pi-utils frontmatter.ts parseFrontmatter): YAML 1.2
+    with tabs as spaces, retried with ambiguous `key: a: b` values quoted, else each `key: value`
+    line on its own; kebab-case keys in camelCase."""
+    import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
 
     try:
         data = yaml.safe_load(front.removeprefix("---"))
@@ -128,23 +130,103 @@ def frontmatter_fields(front: str) -> dict:
     if not isinstance(data, dict):
         return {}
     return {
-        re.sub(r"-(\w)", lambda m: m[1].upper(), str(k)): v for k, v in data.items()
+        re.sub(r"-([a-z])", lambda m: m[1].upper(), str(k)) if "-" in str(k) else k: v
+        for k, v in data.items()
     }
 
 
-def line_field(line: str) -> tuple[str, object]:
-    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
-
-    key, _, value = line.partition(":")
+def yaml12(text: str) -> object:
+    """One YAML document read as omp's parser (the `yaml` package, YAML 1.2) reads it: only
+    true/false are booleans (not yes/no/on/off), dates stay strings, and `?` inside a plain
+    scalar of a flow collection is text (`{question: Is it bad?}`)."""
+    loader = yaml12_loader()(text)
     try:
-        return key.strip(), yaml.safe_load(value)
-    except yaml.YAMLError:
-        return key.strip(), value.strip()
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+@functools.cache
+def yaml12_loader() -> type:
+    import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
+
+    class Loader(yaml.SafeLoader):
+        in_plain_scalar = False
+
+        def scan_plain(self) -> object:
+            self.in_plain_scalar = True
+            try:
+                return super().scan_plain()
+            finally:
+                self.in_plain_scalar = False
+
+        def peek(self, index: int = 0) -> str:
+            # PyYAML (YAML 1.1) ends a flow plain scalar at `?`; YAML 1.2 does not. Inside
+            # scan_plain, peek only decides where the scalar ends: the text comes from prefix().
+            ch = super().peek(index)
+            return "x" if ch == "?" and self.in_plain_scalar else ch
+
+    # YAML 1.1 scalars omp's parser (the `yaml` package, 1.2 core schema) does not have.
+    dropped = {
+        f"tag:yaml.org,2002:{kind}"
+        for kind in ("bool", "int", "float", "timestamp", "merge", "value")
+    }
+    Loader.yaml_implicit_resolvers = {
+        first: [(tag, rx) for tag, rx in resolvers if tag not in dropped]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    for tag, pattern, first in (
+        ("bool", r"true|True|TRUE|false|False|FALSE", "tTfF"),
+        ("int", r"[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+", "-+0123456789"),
+        (
+            "float",
+            (
+                r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+                r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)"
+            ),
+            "-+.0123456789",
+        ),
+    ):
+        Loader.add_implicit_resolver(
+            f"tag:yaml.org,2002:{tag}", re.compile(f"^(?:{pattern})$"), list(first)
+        )
+    Loader.add_constructor("tag:yaml.org,2002:int", construct_core_int)
+    return Loader
+
+
+def construct_core_int(loader: object, node: object) -> int:
+    """A YAML 1.2 core int: decimal (a leading 0 is not octal), 0o octal or 0x hex."""
+    value = loader.construct_scalar(node)
+    if (base := {"0o": 8, "0x": 16}.get(value[:2])) is not None:
+        return int(value[2:], base)
+    return int(value)
+
+
+def quote_ambiguous_scalars(metadata: str) -> str | None:
+    """omp's repair for plain values holding `: `; None when no line needs it."""
+    lines = metadata.split("\n")
+    for i, line in enumerate(lines):
+        match = PLAIN_SCALAR_LINE.match(line)
+        value = match[2].rstrip() if match else ""
+        if ": " in value and value[0] not in FLOW_OR_EXPLICIT_START:
+            lines[i] = match[1] + json.dumps(value, ensure_ascii=False) + match[3]
+    return "\n".join(lines) if lines != metadata.split("\n") else None
+
+
+def line_field(match: re.Match[str]) -> tuple[str, object]:
+    """omp's last resort: a scalar or list value parsed on its own, anything else the raw text."""
+    import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
+
+    raw = match[2].strip()
+    try:
+        parsed = yaml12(raw) if raw else None
+    except yaml.YAMLError:  # omp keeps the raw text of a value it cannot parse
+        parsed = None
+    return match[1], raw if parsed is None or isinstance(parsed, dict) else parsed
 
 
 def is_triggered_rule(rule: Path) -> bool:
-    """A rule with condition, astCondition or question: injected on a match, not listed or read."""
-    return bool(TRIGGER_KEYS.search(frontmatter(rule.read_text())))
+    return triggered(frontmatter_fields(frontmatter(rule.read_text())))
 
 
 def hidden_skill(fields: dict) -> bool:
@@ -164,7 +246,7 @@ def unlisted(kind: str, target: Path) -> str | None:
             if hidden_skill(fields)
             else None
         )
-    if TRIGGER_KEYS.search(front):
+    if triggered(fields):
         return "a triggered rule is injected on a match, not chosen by the agent: test it with `rules`"
     if fields.get("alwaysApply") is True:
         return "a rule with alwaysApply: true is always in the prompt, never chosen from a listing"
@@ -452,7 +534,7 @@ class SessionMetrics:
     def __init__(self, markers: re.Pattern[str] | None) -> None:
         self.markers = markers
         self.tokens = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
-        self.cost = 0.0
+        self.cost = Decimal(0)
         self.tools: dict[str, int] = {}
         self.loads: dict[str, set[str]] = {"skill": set(), "rule": set()}
         self.child_loads: dict[str, set[str]] = {"skill": set(), "rule": set()}
@@ -467,7 +549,7 @@ class SessionMetrics:
         pending: dict[str, tuple[str, str]] = {}
         for entry in json_events(file.read_text().splitlines()):
             if entry.get("type") == "model_usage":
-                self.cost += float(
+                self.cost += dollars(
                     ((entry.get("usage") or {}).get("cost") or {}).get("total") or 0
                 )
             message = entry.get("message") if entry.get("type") == "message" else None
@@ -492,7 +574,7 @@ class SessionMetrics:
         usage = message.get("usage") or {}
         for key in self.tokens:
             self.tokens[key] += int(usage.get(key) or 0)
-        self.cost += float((usage.get("cost") or {}).get("total") or 0)
+        self.cost += dollars((usage.get("cost") or {}).get("total") or 0)
         has_calls = False
         for call in content:
             if call.get("type") != "toolCall":
@@ -535,7 +617,7 @@ def session_metrics(
         and metrics.first_user.strip() != prompt.strip()
     )
     return {
-        "cost": round(metrics.cost, 6),
+        "cost": float(metrics.cost),  # summed exactly; its shortest repr is that sum
         "models": sorted(metrics.models),
         "tokens": metrics.tokens,
         "tool_calls": metrics.tools,
@@ -635,34 +717,9 @@ def skill_hint(skill_md: Path) -> tuple[str, str, int]:
 
 
 def parse_description(front: str) -> str:
-    """The `description` of YAML frontmatter, as omp parses it; invalid YAML is read line by line, as omp does."""
-    import yaml  # noqa: PLC0415 - only `hint` and `triggers` need PyYAML
-
-    try:
-        data = yaml.safe_load(front.removeprefix("---"))
-    except yaml.YAMLError:
-        return description_by_line(front)
-    value = data.get("description") if isinstance(data, dict) else None
+    """The `description` of YAML frontmatter, as omp parses it."""
+    value = frontmatter_fields(front).get("description")
     return value if isinstance(value, str) else ""
-
-
-def description_by_line(front: str) -> str:
-    """The `description` of YAML frontmatter, plain or block scalar (enough for SKILL.md files)."""
-    lines = front.splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith("description:"):
-            value = line[len("description:") :].strip()
-            if value in (">-", ">", "|", "|-"):
-                block = []
-                for nxt in lines[i + 1 :]:
-                    if nxt and not nxt.startswith((" ", "\t")):
-                        break
-                    block.append(nxt.strip())
-                return (" " if value.startswith(">") else "\n").join(
-                    b for b in block if b
-                )
-            return value.strip("'\"")
-    return ""
 
 
 def git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -771,6 +828,7 @@ def save_replay(work: Path, run_dir: Path, base: str, case: dict) -> None:
     (run_dir / "replay.patch").write_text(changes(work, index_tree, "--binary"))
     replay = {
         "tree": tree,
+        "base": base,
         "env": eval_env_hash(case),
         "head_moved": git(work, "rev-parse", "HEAD").strip() != base,
         "staged": staged,
@@ -931,7 +989,7 @@ def check_timeout(value: object) -> bool:
 @dataclass(frozen=True)
 class OmpLimits:
     max_time: str
-    cap: float
+    cap: Decimal
 
 
 class Runner:
@@ -940,9 +998,9 @@ class Runner:
     def __init__(self, args: argparse.Namespace, out: Path) -> None:
         self.args = args
         self.out = out
-        self.spent = 0.0
-        self.reserved = 0.0
-        self.lock = threading.Lock()
+        self.spent = Decimal(0)
+        self.reserved = Decimal(0)
+        self.lock = threading.Condition()  # notified whenever a reservation is released
         self.stopped = ""
         self.ledger_lock: IO[str] | None = None
         self.ledger = out.parent / "spend.jsonl"
@@ -992,61 +1050,80 @@ class Runner:
             self.ledger_lock.close()
             self.ledger_lock = None
 
-    def ledger_total(self) -> float:
+    def ledger_total(self) -> Decimal:
         """Spend of every run under the ledger's directory, other invocations included."""
         if not self.ledger.exists():
-            return 0.0
+            return Decimal(0)
         return sum(
-            json.loads(line)["cost"]
-            for line in self.ledger.read_text().splitlines()
-            if line.strip()
+            (
+                dollars(json.loads(line)["cost"])
+                for line in self.ledger.read_text().splitlines()
+                if line.strip()
+            ),
+            Decimal(0),
         )
 
-    def admit(self) -> float | None:
-        """Reserve budget for one run and return its cost cap, or None when no run may start."""
+    def admit(self) -> Decimal | None:
+        """Reserve budget for one run and return its cost cap, or None when no run may start.
+
+        While runs in flight hold the budget a new run needs, wait for one to finish: its
+        unspent reservation comes back. Stop only when the money spent leaves too little.
+        """
+        budget = dollars(self.args.budget)
         with self.lock:
-            if self.stopped:
-                return None
-            remaining = self.args.budget - self.ledger_total() - self.reserved
-            if remaining < MIN_RUN_BUDGET:
-                self.stopped = (
-                    f"the approved budget of ${self.args.budget:.2f} is spent or reserved "
-                    f"(${self.ledger_total():.2f} spent); ask the user before spending more"
-                )
-                return None
-            cap = min(self.args.max_cost, remaining)  # exact: never above the remainder
-            self.reserved += cap
-            return cap
+            while not self.stopped:
+                spent = self.ledger_total()
+                remaining = budget - spent - self.reserved
+                if remaining >= MIN_RUN_BUDGET:
+                    # exact: never above the remainder, never rounded to zero
+                    cap = min(dollars(self.args.max_cost), remaining)
+                    self.reserved += cap
+                    return cap
+                if budget - spent < MIN_RUN_BUDGET:  # also covers nothing in flight
+                    self.stopped = (
+                        f"the approved budget of ${budget:.2f} is spent (${spent:.2f}); "
+                        "ask the user before spending more"
+                    )
+                    self.lock.notify_all()
+                    return None
+                self.lock.wait()  # a run in flight holds the rest; charge() releases it
+            return None
 
     def stop(self, reason: str) -> None:
         with self.lock:
             self.stopped = self.stopped or reason
+            self.lock.notify_all()
 
-    def charge(self, cost: float, cap: float) -> None:
-        """Record a finished run's cost and release its reservation; stop if files outside the trial changed."""
-        with self.lock:
-            self.spent += cost
-            self.reserved -= cap
-            self.ledger.parent.mkdir(parents=True, exist_ok=True)
-            with self.ledger.open("a") as ledger:
-                ledger.write(
-                    json.dumps(
-                        {
-                            "out": self.out.name,
-                            "cost": cost,
-                            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                        }
+    def charge(self, cost: float, cap: Decimal) -> None:
+        """Record a finished run's cost; stop if files outside the trial changed; only then
+        release its reservation, so no waiting run starts past a stop."""
+        try:
+            with self.lock:
+                self.spent += dollars(cost)
+                self.ledger.parent.mkdir(parents=True, exist_ok=True)
+                with self.ledger.open("a") as ledger:
+                    ledger.write(
+                        json.dumps(
+                            {
+                                "out": self.out.name,
+                                "cost": cost,
+                                "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                            }
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
-        after = guard_snapshot(self.guarded)
-        changed = sorted(
-            k
-            for k in set(self.before) | set(after)
-            if self.before.get(k) != after.get(k)
-        )
-        if changed:
-            self.stop("files outside the trial changed: " + ", ".join(changed[:5]))
+            after = guard_snapshot(self.guarded)
+            changed = sorted(
+                k
+                for k in set(self.before) | set(after)
+                if self.before.get(k) != after.get(k)
+            )
+            if changed:
+                self.stop("files outside the trial changed: " + ", ".join(changed[:5]))
+        finally:
+            with self.lock:
+                self.reserved -= cap
+                self.lock.notify_all()
 
     def session_args(self, session: Path) -> list[str]:
         cmd = ["omp", "--no-title", "--session-dir", str(session)]
@@ -1114,7 +1191,7 @@ class Runner:
             "--max-time",
             limits.max_time,
             "--max-cost",
-            str(limits.cap),
+            format(limits.cap, "f"),
         ]
         return subprocess.Popen(
             [*cmd, "--", prompt],
@@ -1306,13 +1383,15 @@ class Plan:
 
 
 def run_checks(
-    work: Path, env: dict[str, str], case: dict, eval_set: Path
+    work: Path, env: dict[str, str], case: dict, eval_set: Path, base: str
 ) -> list[dict]:
-    """Each check runs in the trial copy. EVAL_SET_DIR and TRIAL_SCRIPTS reach checker scripts; the agent sees neither.
+    """Each check runs in the trial copy. EVAL_SET_DIR and TRIAL_SCRIPTS reach checker scripts,
+    and TRIAL_BASE names the commit with the arm installed, before the agent ran (HEAD moves
+    when the agent commits); the agent sees none of them.
 
     `passed` is null when the check could not decide: it exited 125 or timed out.
     """
-    env = script_env(env, eval_set)
+    env = {**script_env(env, eval_set), "TRIAL_BASE": base}
     checks = []
     for check in case.get("checks", []):
         result = {"name": check["name"], "id": check_id(check, eval_set)}
@@ -1366,17 +1445,17 @@ def run_one(
     args = runner.args
     run_dir = runner.out / "runs" / ev["id"] / f"{re.sub(r'[^\w.-]', '-', arm)}-{rep}"
     meta = {"eval": ev["id"], "arm": arm, "rep": rep}
-    cap = 0.0
+    cap = Decimal(0)
     if not args.dry_run:
         admitted = runner.admit()
         if admitted is None:
             return {**meta, "status": f"skipped: {runner.stopped}"}
         cap = admitted
-    shutil.rmtree(run_dir, ignore_errors=True)
-    run_dir.mkdir(parents=True)
     work = None
     cost = 0.0
     try:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        run_dir.mkdir(parents=True)
         try:
             work = prepare_work(ev, ev_root)
         except (OSError, subprocess.SubprocessError) as error:
@@ -1410,7 +1489,7 @@ def run_one(
         # diff.patch is the judge's excerpt; replay saves the complete index and worktree changes.
         save_replay(work, run_dir, base_commit, ev)
         (run_dir / "diff.patch").write_text(changes(work, base_commit)[:400_000])
-        checks = run_checks(work, env, ev, ev_root)
+        checks = run_checks(work, env, ev, ev_root, base_commit)
         (run_dir / "checks.json").write_text(json.dumps(checks, indent=2))
         metrics = {
             **meta,
@@ -1459,10 +1538,13 @@ def load_evals(path: Path) -> dict:
     data = json.loads(path.read_text())
     validate_evals(data)
     env = eval_env(data)
-    for item in [*data.get("evals", []), *data.get("triggers", [])]:
+    items = [*data.get("evals", []), *data.get("triggers", [])]
+    for item in items:
         for key in ("fixture", "setup", "repo", "rev", "history"):
             item.setdefault(key, data.get(key))
         item["env"] = {**env, **eval_env(item)}
+    if problems := sorted({p for item in items if (p := repo_problem(item))}):
+        sys.exit("\n".join(problems))
     return data
 
 
@@ -1564,8 +1646,8 @@ def validate_evals(data: object) -> None:
     if not isinstance(data, dict):
         sys.exit("an eval set is a JSON object")
     evals, triggers = object_list(data, "evals"), object_list(data, "triggers")
-    object_list(data, "rule_cases")
     errors = [error for e in evals for error in eval_errors(e)]
+    errors += rule_case_errors(object_list(data, "rule_cases"))
     ids = [e["id"] for e in evals if isinstance(e.get("id"), str)]
     if len(ids) != len(set(ids)):
         errors.append("eval ids must be unique")
@@ -1703,7 +1785,11 @@ def counts_in(counts: dict[tuple[str, str], int], split: str) -> int:
     return sum(n for (_, s), n in counts.items() if s == split)
 
 
-SCRIPT_REFERENCE = re.compile(r"\$\{?(TRIAL_SCRIPTS|EVAL_SET_DIR)\}?/([\w./-]+)")
+SCRIPT_REFERENCE = re.compile(
+    r"\$(?:\{(TRIAL_SCRIPTS|EVAL_SET_DIR)\}|(TRIAL_SCRIPTS|EVAL_SET_DIR)(?!\w))/([^$`]+)",
+    re.ASCII,
+)
+REACHES_TRIAL_SCRIPTS = b"TRIAL_SCRIPTS"
 
 
 def check_id(check: dict, eval_set: Path) -> str:
@@ -1718,7 +1804,8 @@ def check_id(check: dict, eval_set: Path) -> str:
 
 
 def script_hashes(command: str, eval_set: Path) -> list[str]:
-    """The contents of every script a command calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR."""
+    """The contents of every script a command calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR,
+    and of the trial scripts when one of them reaches $TRIAL_SCRIPTS itself."""
     roots = {"TRIAL_SCRIPTS": SCRIPTS, "EVAL_SET_DIR": eval_set}
     return [
         hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
@@ -1726,6 +1813,33 @@ def script_hashes(command: str, eval_set: Path) -> list[str]:
             roots[root] / rel for root, rel in SCRIPT_REFERENCE.findall(command)
         )
     ]
+
+
+def shell_words(command: str) -> list[str]:
+    """The command's words after quote removal, as the shell splits them (`"$EVAL_SET_DIR/a b.sh"`
+    and `"${EVAL_SET_DIR}"/a.sh` each name one path); its blank-separated text when the quoting
+    is unbalanced and the shell would refuse it anyway."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # `${VAR##*:}` is no comment
+    try:
+        return list(lexer)
+    except ValueError:  # unbalanced quotes
+        return command.split()
+
+
+@functools.cache
+def trial_scripts_id() -> str:
+    """What a script reaching $TRIAL_SCRIPTS can import: every module there but the tests."""
+    return hashlib.sha256(
+        json.dumps(
+            [
+                [path.name, hashlib.sha256(path.read_bytes()).hexdigest()]
+                for path in sorted(SCRIPTS.glob("*.py"))
+                if not path.name.startswith("test_")
+            ]
+        ).encode()
+    ).hexdigest()[:12]
 
 
 def case_spec(e: dict, eval_set: Path, max_time: str | None = None) -> dict:
@@ -1754,7 +1868,7 @@ def case_spec(e: dict, eval_set: Path, max_time: str | None = None) -> dict:
             )
         },
         "source": source_id(e, eval_set),
-        "setup_scripts": script_hashes(e.get("setup") or "", eval_set),
+        "setup_scripts": setup_identity(e, eval_set),
         "split": e.get("split", "train"),
         "max_time": e.get("max_time", max_time),
         "env": eval_env_hash(e),
@@ -1784,13 +1898,44 @@ def repo_commit(repo: str, rev: str) -> str:
 
 @functools.cache
 def fixture_id(fixture: Path) -> str:
-    """Everything prepare_work copies from a fixture (all but .git): each path with its mode,
-    a file's bytes, a symlink's target, empty directories included.
+    """Everything prepare_work copies from a fixture (all but .git), with the trial scripts when
+    a fixture file reaches $TRIAL_SCRIPTS (setup runs it with that variable set).
 
     Cached: evals sharing a fixture hash it once per invocation.
     """
-    entries = []
-    for dirpath, dirnames, filenames in os.walk(fixture):
+    return tree_id(fixture, frozenset({".git"}), frozenset())
+
+
+def setup_identity(e: dict, eval_set: Path) -> list[str]:
+    """What a setup command can read beyond the trial copy: the whole eval set when it uses
+    $EVAL_SET_DIR (a `cd`, a copied directory or a script called by a script reads any of it),
+    the trial scripts when it uses $TRIAL_SCRIPTS."""
+    setup = e.get("setup") or ""
+    return [
+        *([eval_set_id(eval_set, e.get("fixture"))] if "EVAL_SET_DIR" in setup else []),
+        *([trial_scripts_id()] if "TRIAL_SCRIPTS" in setup else []),
+    ]
+
+
+@functools.cache
+def eval_set_id(eval_set: Path, fixture: str | None) -> str:
+    """The eval set's directory as a setup reads it, without what other fields already identify:
+    evals.json and the holdout sets (the case spec), the case's fixture (its `source`),
+    and caches that running checks rewrites."""
+    known = {"evals.json", *(p.name for p in eval_set.glob("holdout-*.json"))}
+    return tree_id(
+        eval_set,
+        frozenset(CACHE_DIRS),
+        frozenset(known | ({str(Path(fixture))} if fixture else set())),
+    )
+
+
+def tree_id(root: Path, skip_names: frozenset[str], skip_paths: frozenset[str]) -> str:
+    """Each path under `root` with its mode, a file's bytes, a symlink's target, empty
+    directories included; names in `skip_names` (at any depth) and paths in `skip_paths`
+    (relative to `root`) left out. A file that reaches $TRIAL_SCRIPTS adds the trial scripts."""
+    entries, reaches = [], False
+    for dirpath, dirnames, filenames in os.walk(root):
         base = Path(dirpath)
         entries.append(fixture_entry(fixture, base))
         names = sorted(n for n in (*dirnames, *filenames) if n != ".git")
@@ -1798,37 +1943,57 @@ def fixture_id(fixture: Path) -> str:
         dirnames[:] = [
             n for n in names if n in dirnames and not (base / n).is_symlink()
         ]
-        entries += [
-            fixture_entry(fixture, base / n) for n in names if n not in dirnames
-        ]
+        for name in names:
+            if name not in dirnames:
+                entry, script = tree_entry(root, base / name)
+                entries.append(entry)
+                reaches = reaches or script
+    if reaches:
+        entries.append(["$TRIAL_SCRIPTS", trial_scripts_id()])
     return hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:12]
 
 
-def fixture_entry(fixture: Path, path: Path) -> list:
-    rel = str(path.relative_to(fixture))
+def tree_entry(root: Path, path: Path) -> tuple[list, bool]:
+    """One path's identity, and whether it is a file that reaches $TRIAL_SCRIPTS."""
+    rel = str(path.relative_to(root))
     if path.is_symlink():
-        return [rel, "link", str(path.readlink())]
+        return [rel, "link", str(path.readlink())], False
     mode = stat.S_IMODE(path.stat().st_mode)
     if path.is_dir():
-        return [rel, "dir", mode]
-    return [rel, "file", mode, hashlib.sha256(path.read_bytes()).hexdigest()]
+        return [rel, "dir", mode], False
+    data = path.read_bytes()
+    return [
+        rel,
+        "file",
+        mode,
+        hashlib.sha256(data).hexdigest(),
+    ], REACHES_TRIAL_SCRIPTS in data
 
 
-def usd(text: str) -> float:
-    value = float(text)
-    if not math.isfinite(value) or value < 0:
-        msg = "a budget is a finite, nonnegative amount of USD"
+def money(text: str, *, minimum: Decimal, what: str) -> Decimal:
+    """An amount of USD parsed exactly (never through a float), at least `minimum`."""
+    try:
+        value = Decimal(text.strip())
+    except InvalidOperation:
+        value = Decimal("NaN")
+    if not value.is_finite() or value < minimum:
+        msg = f"{what} is a finite amount of at least ${minimum:.2f}"
         raise argparse.ArgumentTypeError(msg)
     return value
 
 
-def cost_cap(text: str) -> float:
-    """--max-cost: finite, and at least what a run needs to get past its first request."""
-    value = float(text)
-    if not math.isfinite(value) or value < MIN_RUN_BUDGET:
-        msg = f"a cost cap is a finite amount of at least ${MIN_RUN_BUDGET:.2f}"
-        raise argparse.ArgumentTypeError(msg)
-    return value
+def usd(text: str) -> Decimal:
+    return money(text, minimum=Decimal(0), what="a budget")
+
+
+def dollars(amount: object) -> Decimal:
+    """An exact amount of USD; a float by its shortest repr, so 0.15 - 0.10 is 0.05."""
+    return Decimal(str(amount))
+
+
+def cost_cap(text: str) -> Decimal:
+    """--max-cost: at least what a run needs to get past its first request."""
+    return money(text, minimum=MIN_RUN_BUDGET, what="a cost cap")
 
 
 def prepare_args(args: argparse.Namespace) -> None:
@@ -1942,7 +2107,7 @@ def run_iteration(
             e["id"]: case_spec(e, args.evals.parent, args.max_time) for e in evals
         },
         "runs": results,
-        "spent": round(runner.spent, 4),
+        "spent": float(round(runner.spent, 4)),
         "stopped": runner.stopped,
     }
     (args.out / "index.json").write_text(json.dumps(index, indent=2))
@@ -1993,8 +2158,10 @@ def read_replay(run_dir: Path, case: dict) -> dict:
     return replay
 
 
-def apply_replay(work: Path, run_dir: Path, replay: dict) -> None:
-    tree = git(work, "rev-parse", f"{commit_all(work, 'arm')}^{{tree}}").strip()
+def apply_replay(work: Path, run_dir: Path, replay: dict) -> str:
+    """Rebuild the run's working tree; return the arm commit, the replay's TRIAL_BASE."""
+    base = commit_all(work, "arm")
+    tree = git(work, "rev-parse", f"{base}^{{tree}}").strip()
     if replay["tree"] != tree:
         msg = "the rebuilt fixture differs from the run's starting tree; rerun this iteration"
         raise ValueError(msg)
@@ -2009,6 +2176,7 @@ def apply_replay(work: Path, run_dir: Path, replay: dict) -> None:
     patch = run_dir / "replay.patch"
     if patch.stat().st_size:
         git(work, "apply", "--whitespace=nowarn", str(patch))
+    return base
 
 
 class Recheck:
@@ -2057,14 +2225,14 @@ class Recheck:
             )
             arm = Arm(self.kind, self.name, source, hide_skills, hide_rules)
             env = self.prepare_overlay(work, case, arm, settings)
-            apply_replay(work, run_dir, replay)
+            base = apply_replay(work, run_dir, replay)
             for artifact in ("final.md", "events.jsonl"):
                 shutil.copyfile(run_dir / artifact, work.parent / artifact)
             if (run_dir / "session").is_dir():  # omp may exit before writing a session
                 shutil.copytree(
                     run_dir / "session", work.parent / "session", symlinks=True
                 )
-            checks = run_checks(work, env, case, self.eval_root)
+            checks = run_checks(work, env, case, self.eval_root, base)
         finally:
             shutil.rmtree(work.parent)
         return run_dir, old, checks
@@ -2173,11 +2341,11 @@ def probe_trigger(runner: Runner, plan: Plan, job: tuple[int, dict, int]) -> dic
         return {**meta, "status": f"skipped: {runner.stopped}"}
     args = runner.args
     run_dir = args.out / "triggers" / args.split / f"q{i}-{rep}"
-    shutil.rmtree(run_dir, ignore_errors=True)
-    run_dir.mkdir(parents=True)
     work = None
     cost = 0.0
     try:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        run_dir.mkdir(parents=True)
         try:
             work = prepare_work(query, args.evals.parent)
         except (OSError, subprocess.SubprocessError) as error:
@@ -2291,7 +2459,7 @@ def report_triggers(
                 "near_misses": counts[False],
                 "models": models,
                 "queries": rows,
-                "spent": runner.spent,
+                "spent": float(runner.spent),
             },
             indent=2,
         )
@@ -2451,9 +2619,6 @@ def copy_rule_for_test(rule: Path, scratch: Path) -> tuple[Path, bool]:
 
 
 def rule_case_snippet(case: dict) -> str:
-    if "fires" in case and not isinstance(case["fires"], bool):
-        msg = "fires must be a boolean"
-        raise ValueError(msg)
     snippet = case["snippet"]
     # Mined cases may hold an agent's mistaken paste.
     if "fires" in case and RULE_CASE_ENVELOPE.search(snippet):
