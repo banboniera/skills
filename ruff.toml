@@ -3,7 +3,7 @@ required-version = "==0.17.6"
 target-version = "py314"
 # Eval data: planted bugs, weak tests for agents to review, and reference answers.
 # Markdown: skill and rule bodies are what the evals measure; their examples stay as written.
-extend-exclude = ["evals/**/fixture-*", "evals/*/gold", "evals/*/review", "*.md"]
+extend-exclude = ["evals/**/fixture-*", "evals/*/fixtures", "evals/*/gold", "evals/*/review", "*.md"]
 
 [lint]
 select = ["ALL"]

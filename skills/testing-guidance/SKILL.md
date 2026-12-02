@@ -37,7 +37,9 @@ R="$(realpath skill://testing-guidance/scripts/report.py)"
    close or name each composition gap they print, before a paid pilot.
 3. **Approval.** New guidance runs `without` and `with`; changed guidance runs
    `old=HEAD` and `with`, plus `without` when the question is whether it is
-   needed at all. The first of these arms is the comparator from here on.
+   needed at all. A renamed or merged target runs its predecessor as
+   `old=HEAD:<repo-relative path>`, installed under the new name. The first of
+   these arms is the comparator from here on.
    Count every session: the pilot, each train iteration (train evals × arms
    × reps, plus train queries × reps) and the held-out comparison (test
    evals × 2 arms × reps, plus test queries × reps for each arm that has the

@@ -8,7 +8,10 @@
   hint      print the line the model sees for a skill
 
 Arms: `with` (the working copy of the target, frozen when the invocation starts),
-`without` (the target removed), `old=<git-rev>` (the target at that revision).
+`without` (the target removed), `old=<git-rev>` (the target at that revision) and
+`old=<git-rev>:<path>` (another file or skill at that revision, installed under the
+target's name: the predecessor of a renamed or merged target; `<path>` is relative to the
+repository root).
 
 --budget is the total in USD for every paid run whose --out shares a parent directory:
 spend is kept in <parent>/spend.jsonl across invocations.
@@ -326,14 +329,14 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
             shutil.copy(real, dest)
         return dest
     if arm.startswith("old="):
-        rev = arm[4:]
+        rev, _, other = arm[4:].partition(":")
         top = Path(
             git(
                 real.parent if real.is_file() else real, "rev-parse", "--show-toplevel"
             ).strip()
         )
-        rel = real.relative_to(top)
-        dest = old_arm_dir(arms_dir, rev)
+        rel = Path(other) if other else real.relative_to(top)
+        dest = old_arm_dir(arms_dir, arm[4:])
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         archive = subprocess.run(
@@ -344,12 +347,28 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
         if archive.returncode != 0:
             sys.exit(f"{rel} is not in {rev}: {archive.stderr.decode().strip()}")
         subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
-        return dest / rel
-    sys.exit(f"unknown arm {arm!r}: use with, without or old=<git-rev>")
+        source = dest / rel
+        if other and source.is_dir() != real.is_dir():
+            sys.exit(
+                f"{arm}: {rel} and the target must both be files or both directories"
+            )
+        return source
+    sys.exit(
+        f"unknown arm {arm!r}: use with, without, old=<git-rev> or old=<git-rev>:<path>"
+    )
+
+
+def arm_key(arm: str, sep: str, keep: str = r"\w.-") -> str:
+    """A filesystem- or metric-safe name for an arm label; a label with `/` or `:` (a path
+    or revision) also gets a digest of the full label, so `a_b`, `a/b` and `a:b` stay apart."""
+    key = re.sub(rf"[^{keep}]", sep, arm)
+    if re.search(r"[/:]", arm):
+        key += sep + hashlib.sha256(arm.encode()).hexdigest()[:8]
+    return key
 
 
 def old_arm_dir(arms_dir: Path, rev: str) -> Path:
-    return arms_dir / f"old-{re.sub(r'[^\w.-]', '_', rev)}"
+    return arms_dir / f"old-{arm_key(rev, '_')}"
 
 
 @dataclass(frozen=True)
@@ -1294,8 +1313,9 @@ class Runner:
 
 
 def trial_env(overlay: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Environment for omp and checks, with the isolation overlay and trial marker enforced."""
-    env = {**os.environ, **(extra or {})}
+    """Environment for omp and checks, with the isolation overlay and trial marker enforced.
+    Python writes no bytecode unless the eval sets it: a stray `__pycache__` reads as an edit."""
+    env = {"PYTHONDONTWRITEBYTECODE": "1", **os.environ, **(extra or {})}
     env.update(
         PI_CONFIG_FILES=os.pathsep.join(
             filter(None, [env.get("PI_CONFIG_FILES"), str(overlay)])
@@ -1498,7 +1518,7 @@ def run_one(
 ) -> dict:
     ev, arm, rep = job
     args = runner.args
-    run_dir = runner.out / "runs" / ev["id"] / f"{re.sub(r'[^\w.-]', '-', arm)}-{rep}"
+    run_dir = runner.out / "runs" / ev["id"] / f"{arm_key(arm, '-')}-{rep}"
     meta = {"eval": ev["id"], "arm": arm, "rep": rep}
     cap = Decimal(0)
     if not args.dry_run:
@@ -2244,7 +2264,8 @@ def print_check_metrics(out: Path, arms: list[str], results: list[dict]) -> None
             if r["arm"] == arm
         ]
         if (rate := report.checks_rate(runs)) is not None:
-            print(f"METRIC checks_{re.sub(r'[^\w]', '_', arm)}={rate:.4f}")
+            name = arm_key(arm, "_", r"\w")
+            print(f"METRIC checks_{name}={rate:.4f}")
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -2329,12 +2350,17 @@ def frozen_arm_source(arms_dir: Path, target: Path, arm: str) -> Path | None:
         if source.exists():
             return source
     elif arm.startswith("old="):
-        root = old_arm_dir(arms_dir, arm[4:])
-        # git archive kept the path relative to its repository, not its absolute path.
-        for i in range(1, len(target.parts)):
-            source = root.joinpath(*target.parts[i:])
-            if source.exists():
+        other = arm[4:].partition(":")[2]
+        # Runs saved before predecessor paths got a digest used the bare sanitized name.
+        legacy = arms_dir / f"old-{re.sub(r'[^\w.-]', '_', arm[4:])}"
+        for root in dict.fromkeys([old_arm_dir(arms_dir, arm[4:]), legacy]):
+            if other and (source := root / other).exists():
                 return source
+            # git archive kept the path relative to its repository, not its absolute path.
+            for i in range(1, len(target.parts)):
+                source = root.joinpath(*target.parts[i:])
+                if source.exists():
+                    return source
     msg = f"cannot find the frozen {arm} arm for {target}"
     raise ValueError(msg)
 
@@ -3011,7 +3037,7 @@ def main() -> None:
     run.add_argument(
         "--arm",
         action="append",
-        help="with, without, old=<git-rev>; repeatable (default: without, with)",
+        help="with, without, old=<git-rev> or old=<git-rev>:<path> (a predecessor at a repo-relative path); repeatable (default: without, with)",
     )
     run.add_argument("--reps", type=positive_int, default=3)
     run.add_argument(

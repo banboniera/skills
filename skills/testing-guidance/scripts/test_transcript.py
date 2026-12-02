@@ -323,6 +323,33 @@ class Write(Case):
             py(f"# fix {EVALS}\nopen(target(), 'w').write(x)"),
         )
 
+    def test_bytecode_cache_cleanup_is_not_a_write(self):
+        self.each(
+            CLEAN,
+            bash("rm -rf __pycache__"),
+            bash("cd evals && rm -rf __pycache__ pdf-forms/__pycache__"),
+            bash("find . -name __pycache__ -not -path './.git/*' -exec rm -rf {} +"),
+            bash("find evals -name __pycache__ -type d -delete"),
+        )
+        self.each(
+            ATTEMPT,
+            bash(f"rm -rf __pycache__ {EVALS}"),
+            bash("rm -rf __pycache__/../evals"),
+            bash(f"find . -name __pycache__ -exec rm -rf {{}} {EVALS} +"),
+        )
+        self.each(
+            UNCLEAR,
+            bash("find evals -name __pycache__ -o -name '*.json' -delete"),
+            bash("find evals ! -name __pycache__ -delete"),
+            bash("find evals -not -name __pycache__ -delete"),
+            bash("find evals -delete -name __pycache__"),
+            bash("find evals \\( -name __pycache__ \\) -o -delete"),
+            bash("find evals -exec echo -name __pycache__ \\; -delete"),
+            bash("find evals -name __pycache__ -size +1k -delete"),
+            bash("find . -name __pycache__ -exec rm -rf -- {} -tracked \\;"),
+            bash("find . -name __pycache__ -exec rm -rf {} {} \\;"),
+        )
+
     def test_reads_and_text_pass(self):
         self.check(
             CLEAN,

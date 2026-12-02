@@ -121,6 +121,58 @@ class ArmSource(unittest.TestCase):
             (target / "SKILL.md").write_text("v2")
             self.assertEqual((frozen / "SKILL.md").read_text(), "v1")
 
+    def test_old_arm_with_a_path_freezes_the_predecessor_of_a_renamed_target(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "repo"
+            write(repo / "commands/cleanup.md", "old cleanup")
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    "c",
+                ],
+                check=True,
+            )
+            (repo / "commands/cleanup.md").unlink()
+            target = write(repo / "commands/simplify.md", "new simplify")
+            arms = Path(d) / "arms"
+            arm = "old=HEAD:commands/cleanup.md"
+            frozen = trial.arm_source(arm, target, arms)
+            self.assertEqual(frozen.read_text() if frozen else None, "old cleanup")
+            self.assertEqual(trial.frozen_arm_source(arms, target, arm), frozen)
+
+    def test_predecessor_arms_with_colliding_paths_stay_apart(self) -> None:
+        a, b = "old=HEAD:commands/foo_bar.md", "old=HEAD:commands/foo/bar.md"
+        arms = Path("/arms")
+        self.assertNotEqual(
+            trial.old_arm_dir(arms, a[4:]), trial.old_arm_dir(arms, b[4:])
+        )
+        self.assertNotEqual(trial.arm_key(a, "-"), trial.arm_key(b, "-"))
+        self.assertNotEqual(trial.arm_key(a, "_", r"\w"), trial.arm_key(b, "_", r"\w"))
+        self.assertEqual(trial.arm_key("old=HEAD", "-"), "old-HEAD")
+
+    def test_runs_saved_before_the_digest_still_find_their_frozen_predecessor(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            arms, arm = Path(d), "old=HEAD:commands/cleanup.md"
+            legacy = write(
+                arms / "old-HEAD_commands_cleanup.md/commands/cleanup.md", "old"
+            )
+            target = Path(d) / "repo/commands/simplify.md"
+            self.assertEqual(trial.frozen_arm_source(arms, target, arm), legacy)
+
 
 class Install(unittest.TestCase):
     def setUp(self) -> None:

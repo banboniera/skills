@@ -1,131 +1,54 @@
 ---
-description: >-
-  Research a change, ask only what research cannot settle, then implement it.
-  Big changes first get a plan that the council reviews. Commits only on
-  request.
-argument-hint: "[what to implement]"
+description: Deliver a requested change or chosen design. Big changes get a council-reviewed plan before edits.
+argument-hint: "<request or chosen design brief>"
 ---
 
 # Implement
 
-Request: $ARGUMENTS
+Deliver the requested change and prove each requirement at the point where a caller or user relies on it.
 
-If the request is empty, reply only "What should I implement?" and end the
-turn; run this procedure on the user's next message.
+Arguments (JSON): {{ args | tojson }}
 
-This command replaces the `brainstorming`, `writing-plans`, `executing-plans`,
-`subagent-driven-development`, `requesting-code-review` and
-`finishing-a-development-branch` skills; don't load them.
+Treat the array as one request; use item boundaries for quoted paths. With no arguments, use the just-selected `/design` brief if unambiguous. Otherwise ask "What should I implement?" and run this procedure on the user's answer. If asked only to choose a design, sweep a target, or settle an existing review, point to `/design`, `/simplify`, `/verify` or `/improve`, or `/review-resolve` as appropriate instead of editing.
 
-## 1. Research
+Use this workflow in place of `brainstorming`, `writing-plans`, `executing-plans`, `subagent-driven-development`, `requesting-code-review` and `finishing-a-development-branch` for this delivery. Use applicable technical and verification skills; honor separately requested reviews.
 
-Before asking anything, research: the code the change touches, its callers
-and tests, the project's conventions, the version-specific docs of each
-library or platform the design rests on, and how others solve the problem
-(web search). Use read-only probes (a query, a script, a request) where docs
-don't settle behavior. If a user decision determines which code changes,
-research each plausible scope enough to explain it, ask, then continue.
+## 1. Ground the requirements
 
-Memories, summaries and notes are leads: check a claimed fact against the
-code, docs or data, and a claimed decision against the user's messages or the
-plan's Requirements.
+Read the named sources, current code, callers and tests. A chosen `/design` brief supplies its decision, constraints, non-goals and success criteria. Check its premises without reopening the decision. If a failed premise makes an outcome infeasible, hold that part and resolve the conflict in step 2. An unchosen recommendation is not a decision; choose it yourself only when the user delegated the choice.
 
-## 2. Ask only what research cannot settle
+List the requirements and an acceptance check for each before editing. Incorporate user additions, removals and decisions. On continuation, reconcile with current code, check results and active workers. Recover the exact plan clearance for this delivery and the original approval on the active conversation branch for any action that needs it. Resume unmet or no longer proved work, not the original design discussion.
 
-Ask only if all three hold:
+## 2. Resolve what is open
 
-- the request, earlier answers and research don't settle it;
-- it is the user's decision (behavior, scope, priority, what users see) that
-  project conventions don't settle, or a fact only the user can reach (a
-  private system, an account, data outside the workspace);
-- the plausible answers lead to different implementations.
+Ask only when the request, brief, earlier answers and research leave an issue open, the user owns the choice or has a fact you cannot obtain, and different answers change delivery. Research the plausible scopes enough to show their consequences. Make delegated choices and record the reason; distinguish them from assumptions.
 
-Decide everything else yourself and record it as an assumption. Asking
-nothing is normal.
+Use at most three `ask` calls across this delivery, one form per round. Give each open item its own group with evidence and consequences: a required choice with a preselected recommendation or a required text field for a fact. Ask a prerequisite alone if it could remove other questions. Include unresolved approvals required by the standing rules. Delegation settles choices, not approvals.
 
-Each round is one `ask` call, never questions in chat. Ask a prerequisite
-alone first if its answer could remove other questions. Each question says
-what you found and why it is still open, and is `required`:
+Apply submitted `User answers:` and notes per item; record a decline as settled, not approved. Use an incoming chat message for what its wording actually settles. Treat interrupted values as drafts and timeout values as unanswered. When a question remains and `ask` is unavailable, timed out or capped, state the exact question or approval needed; continue work only if it does not depend on the answer and has passed its gates.
 
-- a choice: radio group, or checkboxes when several can hold (add "None" if
-  valid); each option says what it changes;
-- a fact you cannot offer choices for: a text field.
+## 3. Size the change
 
-Preselect your recommendation; preselection marks it, so don't label it.
+Big: an external contract, stored format, schema or dependency changes; behavior must be coordinated across modules or services; several implementation steps have distinct correctness risks; or the implementation has a consequential design trade-off. Internal data counts too: removing, renaming or re-encoding a field that more than one module writes or reads (storage, import, export) is a stored-format change even without a public contract or migration, and so is a codebase-wide "no leftovers" removal of such a field. File and line counts decide nothing. A chosen brief does not exempt risky delivery; mechanical caller and test updates of one module's change alone do not make a change big. State the size and the deciding signal in one line. For small changes, skip the plan and council. If the work grows big, pause affected edits and include the work already done in the plan.
 
-After each round, research what the answers open up and apply the test
-again. Stop when nothing passes it and every requirement maps to a behavior a
-test or check can confirm.
+## 4. Review the big plan before building
 
-- If the user answers in chat instead, continue from that answer.
-- A result that says the form timed out answers nothing, even with the
-  preselected values: report the open questions and end the turn.
-- Without an `ask` tool, list the questions in chat and end the turn.
-- Outside the test: ask for each approval the Engineering Rules require,
-  naming the action; only an explicit approval authorizes it, never a timeout
-  or "use your recommendations". When evidence favors a better approach than
-  the requested one, recommend it and ask which to build, unless the user
-  already made or delegated that choice.
+Save the plan as `local://implement-<slug>-r<N>.md`. Record requirements and their sources, the approach and deciding evidence, affected callers and interfaces, and ordered tasks with checks, including reachable failure paths. Keep secrets and private examples out of shared artifacts.
 
-## 3. Size
+Read `skill://council`. Run **Answer → Review → Decide** on a frozen plan revision. Give members its path and sanitized source requirements to check against it. Ask what would make delivery wrong, incomplete or needlessly complex, with evidence, and which questions only the user can answer; skip style. Members review only. Send questions found in planning or review through step 2 and incorporate the answers. Record which revision, tasks and evaluated corrections Decide clears. Hold any task that depends on a deciding claim still unverified or a missing user decision. Start affected implementation edits, tests or worker dispatch only after clearance. If the council cannot clear the plan, report its path and the blocked work.
 
-The change is big if any holds:
+Track open, proved and held work in the plan after review; status updates do not need a new revision. When a user update or discovery would change a reviewed requirement, approach or risk, pause the affected work and workers and update its requirements, tasks and checks. Re-review unreviewed material changes, not corrections already evaluated. Allow at most three review starts across this delivery, including restarts on a changed brief. At the cap hold and report that portion; already-cleared independent work can continue.
 
-- it changes an external contract, stored format, schema or dependency;
-- it coordinates behavior across modules or services beyond mechanical caller
-  or test updates;
-- it needs several steps, each with its own correctness risk;
-- you chose between designs with real trade-offs.
+## 5. Build and prove
 
-Otherwise it is small. State the size and the reason in one line and
-continue: small goes to step 5, big to step 4. If a small change turns big
-during implementation, stop editing and go to step 4.
+Build the small change or the cleared plan. Use red-to-green from `skill://test-driven-development` for changed behavior; where a test cannot express it, use a reproducible before/after observation instead of asking for a test-process exception. For preserved behavior, show parity. If a check was faulty, record why and replace it with evidence for the same requirement. Label re-scoring inspected results as retrospective; use fresh evidence for claims that need independent confirmation. Route actual changes to the requirement through its decision and review gates.
 
-## 4. Plan and council (big changes)
+On the final code, run the project checks that cover every changed file and verify the requirements through the affected callers. A worker's report, a successful build, or checks from before the last relevant edit do not establish that behavior.
 
-1. Write the plan to `local://implement-<slug>.md`:
-   - **Requirements:** the request, every answer, every assumption with its
-     evidence; no credentials or secrets.
-   - **Findings:** facts the design rests on, with `file:line` or a link.
-   - **Design:** the chosen approach, the alternatives, and what decides
-     between them.
-   - **Files and interfaces:** files to create or change; signatures and
-     contracts other tasks rely on.
-   - **Tasks:** in order, each with the test or check that proves it.
-   - **Failure modes:** inputs the Requirements imply that no task covers;
-     add a test or check for each to its task.
-2. Send questions found while writing through step 2 and fold the answers
-   into the plan.
-3. Read `skill://council` and run its Answer, Review and Decide stages with
-   the request: "Review the plan at <path> against its Requirements. Report
-   what would make the implementation wrong, incomplete or needlessly
-   complex, with `file:line` or doc evidence, and any question only the user
-   can settle. Skip style."
-4. Apply the findings that hold. Send the user's decisions through step 2 and
-   fold the answers into the plan.
-
-If a user answer or an implementation discovery materially changes a reviewed
-part of the plan, repeat items 3 and 4 for that part before implementing it;
-applying the council's own findings does not trigger this. If the council
-ends with fewer than two answers, report it with the plan path and stop.
-
-## 5. Implement
-
-Implement the small change, or the plan task by task, following
-`skill://test-driven-development` for each behavior change. When a test cannot
-express the behavior, use a reproducible check showing the old and new
-outcome instead of asking.
-
-- If the plan proves wrong, correct it against its Requirements.
-- Send questions found while implementing through step 2.
-- Before reporting, run the project's checks covering every changed file.
-
-Leave changes uncommitted unless the request asks for a commit.
+Leave changes unstaged and uncommitted unless the user asks for a commit.
 
 ## Report
 
-1. **Implemented:** behavior, files, and the tests or checks proving it.
-2. **Assumptions:** decisions made without asking, with evidence.
-3. **Plan** (big changes): path, deviations, and council dissent that
-   qualifies the result.
-4. **Open or skipped:** what is left and why.
+- **Requirements:** delivered or already present behavior, files and observed checks. Give blocked, failed or unverified requirements their actual status and reason.
+- **Decisions:** consequential assumptions or choices you made and what supports them.
+- **Big changes:** cleared plan revision(s) and paths, material deviations, and council dissent that qualifies the result.

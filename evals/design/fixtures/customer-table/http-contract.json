@@ -1,0 +1,6 @@
+{
+  "POST /staff/customers/search": {"responseHeaders": [], "returns": "Customer[]", "limit": 100},
+  "GET /staff/customers/{customerId}": {"responseHeaders": ["ETag"], "returns": "Customer"},
+  "PUT /staff/customers/{customerId}": {"uses": "JSON etag field in If-Match"},
+  "Customer": ["id", "name", "phone", "deletedAt", "mergedIntoId", "billingProfiles", "addresses", "notes", "etag"]
+}

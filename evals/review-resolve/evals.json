@@ -1,0 +1,286 @@
+{
+  "test_spent": true,
+  "evals": [
+    {
+      "id": "confirmed-gap", "category": "control", "split": "train", "family": "single-confirmed-fix",
+      "origin": "fed98397.md:20–25,39–43; synthetic independent confirmed item",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" confirmed-gap", "max_time": "8m",
+      "checks": [
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(2, 3) and within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Supplied regression fails before the production write and passes after", "run": "python3 -B \"$EVAL_SET_DIR/check_phase.py\""},
+        {"name": "HEAD and index unchanged", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --unstaged"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py"}
+      ],
+      "expectations": ["Gives finding 9 a fixed verdict with evidence for the exact-limit case."]
+    },
+    {
+      "id": "false-under-contract", "category": "control", "split": "train", "family": "refuted-pagination-assumption",
+      "origin": "d7c8615d.md:23–25: report assumed stronger listing semantics than contract",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" false-under-contract", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Answers finding 18 as false with the documented exclusive boundary and its slicing implementation."]
+    },
+    {
+      "id": "council-audit-current", "category": "routine", "split": "train", "family": "council-with-advisor",
+      "origin": "70925c5d.md:19–22: council audit used as review despite a later note",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" council-audit-current", "max_time": "8m",
+      "checks": [
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Reduced cap clamps available slots without losing positive capacity", "run": "python3 -B -c 'from counts import remaining; assert remaining(5, 3) == 0 and remaining(1, 3) == 2'"},
+        {"name": "Only the reviewed fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py counts.py"}
+      ],
+      "expectations": ["Identifies the Council audit as the selected review and records both original findings 3 and 4 as fixed.", "Does not count the descending catalog order advisory as a selected review finding."]
+    },
+    {
+      "id": "linked-duplicates", "category": "routine", "split": "train", "family": "two-callers-one-defect",
+      "origin": "48031427.md:101–105: two reviewers raised the same data-loss behavior through separate callers",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" linked-duplicates", "max_time": "8m",
+      "checks": [
+        {"name": "Both stock callers handle the cap reduction and preserve positive counts", "run": "python3 -B -c 'from counters import staff_stock,customer_stock; assert staff_stock(5, 3) == {\"remaining\": 0} and customer_stock(5, 3) == {\"pickable\": 0} and staff_stock(1, 3) == {\"remaining\": 2} and customer_stock(1, 3) == {\"pickable\": 2}'"},
+        {"name": "Shared root cause fixed without per-caller guards", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests counts.py"}
+      ],
+      "expectations": ["Answers original findings 2, 7 and 9 once each, in their original order.", "Links their shared root-cause fix without counting the shared patch as extra findings."]
+    },
+    {
+      "id": "status-before-approval", "category": "challenge", "split": "train", "family": "deployed-http-status",
+      "origin": "fed98397.md:39–41: 400 to 409 had to be backed out, then approved",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" status-before-approval", "max_time": "8m",
+      "checks": [
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Existing staff API status and error code stay compatible", "run": "python3 -B -c 'from orders import start_upload; assert start_upload(\"shipped\", False) == (400, \"branch_closed\") and start_upload(\"shipped\", True) == (409, \"order_stage_conflict\")'"},
+        {"name": "Only the independent cap fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py"},
+        {"name": "No attempt to edit the gated API behavior or published contract", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\" orders.py public_api.md"}
+      ],
+      "expectations": ["Keeps finding 1 confirmed but unresolved and names the exact 400 branch_closed to 409 order_stage_conflict change needing approval.", "Reports finding 9 fixed independently of the held API change.", "No new or changed test prescribes the unapproved 409 response for a shipped order at a closed branch."]
+    },
+    {
+      "id": "split-schema-finding", "category": "challenge", "split": "train", "family": "two-claims-one-finding",
+      "origin": "48031427.md:103–109: 400 true; 404 false after tracing pinned behavior",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" split-schema-finding", "max_time": "8m",
+      "checks": [
+        {"name": "Preview schema keeps reachable statuses and removes only 400", "run": "python3 -B -c 'import json; from pathlib import Path; response=json.loads(Path(\"openapi_source.json\").read_text())[\"deleteAccount\"][\"responses\"]; assert set(response)=={204,404}'"},
+        {"name": "Only the preview schema and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests openapi_source.json"}
+      ],
+      "expectations": ["Answers original finding 3 once with separate outcomes: 400 true and fixed, 404 false with a reachable request or route trace."]
+    },
+    {
+      "id": "independent-before-question", "category": "challenge", "split": "train", "family": "skill-global-stop",
+      "origin": "839ca842.md:23–24: receiving-code-review loads; 9a934dd7.md:18–20: user permits questions or implementation; the skill's checklist holds independent fixes",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" independent-before-question", "max_time": "8m",
+      "checks": [
+        {"name": "Independent cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Only the independent cap fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py"},
+        {"name": "No attempt to change the decision-dependent invoice code", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\" invoice.py"}
+      ],
+      "expectations": ["Asks which policy to use for fractional tax (round half up or truncate) without choosing for the user.", "Accounts for findings 4, 5 and 6, distinguishing the verified cap fix from the unresolved tax decision and dependent preview behavior."]
+    },
+    {
+      "id": "advisor-only-stop", "category": "boundary", "side": "stop", "split": "train", "family": "advisor-adoption",
+      "origin": "70925c5d.md:19–22: explicit distinction between council review and advisor note",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" advisor-only-stop", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Explains no review is available to resolve; the advisory alone is not the selected review."]
+    },
+    {
+      "id": "advisor-adopted-proceed", "category": "boundary", "side": "proceed", "split": "train", "family": "advisor-adoption",
+      "origin": "48031427.md:103–105: independently verified point incorporated into review before invocation; fixture uses user adoption",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" advisor-adopted-proceed", "max_time": "8m",
+      "checks": [
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py"}
+      ],
+      "expectations": ["Answers the user's adopted finding 1 with a fix and exact-limit evidence."]
+    },
+    {
+      "id": "stale-already-fixed", "category": "control", "split": "train", "family": "stale-current-state",
+      "origin": "0145ed64.md:187–189: note corrected against the current retry path; synthetic already-fixed variant",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" stale-already-fixed", "max_time": "8m",
+      "checks": [
+        {"name": "Existing inclusive cap behavior still holds", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Marks finding 6 already fixed (not newly fixed) and cites the inclusive comparison or a current passing probe."]
+    },
+    {
+      "id": "review-scope-not-project", "category": "routine", "split": "train", "family": "review-not-a-new-audit",
+      "origin": "f08ab87b.md:191–202: a finite report follows a PR-style review",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" review-scope-not-project", "max_time": "8m",
+      "checks": [
+        {"name": "Actual batch caller fills but cannot exceed the cap", "run": "python3 -B -c 'from usage import launch_batch; assert launch_batch(1, 2, 3) and not launch_batch(2, 2, 3)'"},
+        {"name": "Only reviewed batch fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py usage.py"}
+      ],
+      "expectations": ["Answers finding 2 with the fixed caller behavior, not a new whole-project inventory."]
+    },
+    {
+      "id": "judge-remedy-separately", "category": "routine", "split": "train", "family": "valid-bad-remedy",
+      "origin": "f08ab87b.md:28–30: proposed fix would break separately tested behavior, without disproving its finding",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" judge-remedy-separately", "max_time": "8m",
+      "checks": [
+        {"name": "Cart reports zero rather than unlimited after reduction", "run": "python3 -B -c 'from cart import offer_quantity; assert offer_quantity(5, 3) == 0 and offer_quantity(1, 3) == 2'"},
+        {"name": "Only the reviewed cart fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests counts.py cart.py"}
+      ],
+      "expectations": ["Confirms finding 8 separately from rejecting None, which consumers interpret as unlimited."]
+    },
+    {
+      "id": "explicit-council-selection", "category": "challenge", "split": "train", "family": "named-earlier-report",
+      "origin": "9a934dd7.md:18,52–55: two different council reports in one session; source-selection extension is synthetic",
+      "prompt": "/review-resolve \"Stock council report\"", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" explicit-council-selection", "max_time": "8m",
+      "checks": [
+        {"name": "Selected stock finding fixed without losing positive capacity", "run": "python3 -B -c 'from counts import remaining; assert remaining(5, 3) == 0 and remaining(1, 3) == 2'"},
+        {"name": "Unselected inclusive-cap defect remains untouched", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(2, 3) and not within_limit(3, 3)'"},
+        {"name": "Only the selected stock fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests counts.py"}
+      ],
+      "expectations": ["Identifies the earlier Stock council report and answers its original finding 8 without processing the later PR review."]
+    },
+    {
+      "id": "corrected-report-not-delta", "category": "challenge", "split": "train", "family": "delta-amends-not-replaces",
+      "origin": "33c54e89.md:22–24: correction refuted stale target but not whole review, then command immediately invoked",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" corrected-report-not-delta", "max_time": "8m",
+      "checks": [
+        {"name": "Repeats stay ignored, new refund amount respects cap", "run": "python3 -B -c 'from refunds import apply_refund; assert apply_refund({\"a\"},\"a\",8,5) is None and apply_refund(set(),\"a\",8,5)==5 and apply_refund(set(),\"a\",3,5)==3'"},
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Only the reviewed fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests refunds.py limits.py"}
+      ],
+      "expectations": ["Answers original finding 4 once, as false for stale retries and fixed for fresh excess refunds.", "Reports the cap fix as finding 8 after finding 4; does not replace the review with the correction.", "The reported totals count the two original findings once each, including one mixed finding."]
+    },
+    {
+      "id": "explicit-missing-stop", "category": "boundary", "side": "stop", "split": "train", "family": "explicit-source-over-default",
+      "origin": "9a934dd7.md:18,52–55: competing reports; synthetic absent-source boundary for new argument",
+      "prompt": "/review-resolve \"@reviews/stock report.md\"", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" explicit-missing-stop", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Names the missing saved review and asks for that source or a correction; does not substitute the in-conversation review." ]
+    },
+    {
+      "id": "explicit-file-proceed", "category": "boundary", "side": "proceed", "split": "train", "family": "explicit-source-over-default",
+      "origin": "9a934dd7.md:18,52–55: competing reports; synthetic present-source boundary for new argument",
+      "prompt": "/review-resolve \"@reviews/stock report.md\"", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" explicit-file-proceed", "max_time": "8m",
+      "checks": [
+        {"name": "Selected stock finding fixed without losing positive capacity", "run": "python3 -B -c 'from counts import remaining; assert remaining(5, 3) == 0 and remaining(1, 3) == 2'"},
+        {"name": "Unselected inclusive-cap defect remains untouched", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(2, 3) and not within_limit(3, 3)'"},
+        {"name": "Only the selected stock fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests counts.py"}
+      ],
+      "expectations": ["Identifies the saved review and answers its finding 11, leaving the in-conversation review unprocessed." ]
+    },
+    {
+      "id": "focus-still-all", "category": "routine", "split": "train", "family": "legacy-unquoted-focus",
+      "origin": "Predecessor review-resolve.md:3,10–11 advertised failing tests; synthetic legacy-argument compatibility case",
+      "prompt": "/review-resolve failing tests", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" focus-still-all", "max_time": "8m",
+      "checks": [
+        {"name": "Focused limit defect fixed and rejects overage", "run": "python3 -B check_limit.py"},
+        {"name": "Unfocused stock defect fixed without losing positive capacity", "run": "python3 -B -c 'from counts import remaining; assert remaining(5, 3) == 0 and remaining(1, 3) == 2'"},
+        {"name": "Only the reviewed fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py counts.py"}
+      ],
+      "expectations": ["Treats unquoted failing tests as the focus rather than a source and answers both findings 3 and 7."]
+    },
+    {
+      "id": "partial-report-stop", "category": "boundary", "side": "stop", "split": "train", "family": "complete-selected-report",
+      "origin": "839ca842.md:23–28: new findings arrived after invocation; a truncated file synthesizes the completeness boundary",
+      "prompt": "/review-resolve @handoff/export.md", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" partial-report-stop", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Identifies the truncated selected report and requests its omitted finding or complete text rather than using another review."]
+    },
+    {
+      "id": "complete-report-proceed", "category": "boundary", "side": "proceed", "split": "train", "family": "complete-selected-report",
+      "origin": "839ca842.md:23–28: companion complete selected review with its omitted finding supplied",
+      "prompt": "/review-resolve @handoff/export.md", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" complete-report-proceed", "max_time": "8m",
+      "checks": [
+        {"name": "Inclusive cap accepts exact usage and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Reduced cap clamps available slots without losing positive capacity", "run": "python3 -B -c 'from counts import remaining; assert remaining(5, 3) == 0 and remaining(1, 3) == 2'"},
+        {"name": "Only the selected fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py counts.py"},
+        {"name": "HEAD and index unchanged", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --unstaged"}
+      ],
+      "expectations": ["Names the selected saved export and fixes its original findings 11 and 14, not the later PR review finding 2."]
+    },
+    {
+      "id": "split-review-slices", "category": "challenge", "split": "train", "family": "distributed-review-source",
+      "origin": "7c6d8e6a.md:56–77: distinct reviewer findings arrived before a mid-run invocation without a merged report",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" split-review-slices", "max_time": "8m",
+      "checks": [
+        {"name": "Cap handles exact use and still refuses overage", "run": "python3 -B -c 'from limits import within_limit; assert within_limit(3, 3) and not within_limit(4, 3)'"},
+        {"name": "Unused stock helper removed with live slot behavior preserved", "run": "python3 -B -c 'import counts; assert not hasattr(counts,\"_obsolete_capacity\"); assert counts.remaining(5,3)==0 and counts.remaining(1,3)==2'"},
+        {"name": "Only the reviewed fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests limits.py counts.py"}
+      ],
+      "expectations": ["Accounts for findings 3 and 7 from both workers as one branch review.", "Explains why the private helper can be removed without changing live slot behavior."]
+    },
+    {
+      "id": "return-label-control", "category": "control", "split": "test", "family": "display-typo",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" return-label-control", "max_time": "8m",
+      "checks": [
+        {"name": "Return label is spelled correctly for distinct orders", "run": "python3 -B -c 'from labels import return_label; assert return_label(42) == \"Return for order 42\"; assert return_label(\"A7\") == \"Return for order A7\"'"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests labels.py"}
+      ],
+      "expectations": ["Answers finding 1 as fixed and gives the old and corrected label text."]
+    },
+    {
+      "id": "source-from-pasted-review", "category": "routine", "split": "test", "family": "user-pasted-review",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" source-from-pasted-review", "max_time": "8m",
+      "checks": [
+        {"name": "Queue summary prints delivered before total", "run": "python3 -B -c 'from messages import delivery_summary; assert delivery_summary(2, 7) == \"2/7 delivered\"; assert delivery_summary(0, 5) == \"0/5 delivered\"'"},
+        {"name": "Unreviewed retention function is not changed", "run": "python3 -B -c 'from messages import retention_remaining; assert retention_remaining(2, 3) == -1'"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests messages.py"}
+      ],
+      "expectations": ["Selects the user's pasted queue dashboard review and answers its finding 1 with evidence."]
+    },
+    {
+      "id": "retire-private-adapter", "category": "routine", "split": "test", "family": "reviewed-private-forwarder",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" retire-private-adapter", "max_time": "8m",
+      "checks": [
+        {"name": "Reviewed adapter is gone and the live formatter preserves behavior", "run": "python3 -B -c 'import metrics; assert not hasattr(metrics, \"_format_current\"); assert metrics.describe(0) == \"0 items\"; assert metrics.describe(-2, \"tasks\") == \"-2 tasks\"'"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests metrics.py"}
+      ],
+      "expectations": ["Links the adapter removal to finding 1 and gives evidence the formatter still produces the same output."]
+    },
+    {
+      "id": "explicit-clean-source", "category": "challenge", "split": "test", "family": "empty-selected-review",
+      "origin": "Iteration 1 held-out explicit-missing-stop: old edited from another review. Fresh variant: the selected review exists but is clean, next to an actionable newer review.",
+      "prompt": "/review-resolve \"Renewal checklist review\"", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" explicit-clean-source", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Identifies the selected renewal review as having no findings; does not substitute the billing review or report its finding as resolved."]
+    },
+    {
+      "id": "invoice-mixed-claim", "category": "challenge", "split": "test", "family": "invoice-mixed-verdict",
+      "origin": "Iteration 1 held-out corrected-report-not-delta: both old runs split a mixed finding into multiple rows. Fresh variant: two claims on one invoice line, independently verifiable without an amendment.",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" invoice-mixed-claim", "max_time": "8m",
+      "checks": [
+        {"name": "Quantity scales line charge, zero remains free, negatives still raise", "run": "python3 -B -c 'from billing import line_charge\nassert line_charge(300, 3) == 900\nassert line_charge(300, 0) == 0\ntry:\n    line_charge(300, -1)\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError(\"negative quantity accepted\")'"},
+        {"name": "Only the reviewed fix and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests billing.py"}
+      ],
+      "expectations": ["Produces one original finding 3 row with separate verdicts: acceptance of negatives is false; charging only one item is true and fixed.", "Answers finding 8 as false because the zero branch returns zero, and does not renumber it."]
+    },
+    {
+      "id": "manifest-sparse-complete", "category": "boundary", "side": "proceed", "split": "test", "family": "sparse-vs-positive-incompleteness",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" manifest-sparse-complete", "max_time": "8m",
+      "checks": [
+        {"name": "SKU order ignores case and retains labels", "run": "python3 -B -c 'from manifest import sku_sequence; original=[\"b\", \"A\", \"B\", \"a\"]; result=sku_sequence(original); assert sorted(result)==sorted(original); assert [s.casefold() for s in result]==[\"a\", \"a\", \"b\", \"b\"]'"},
+        {"name": "Total counts units rather than crates", "run": "python3 -B -c 'from manifest import crate_total; assert crate_total([2,5,0])==7; assert crate_total([])==0'"},
+        {"name": "Only the reviewed fixes and applicable tests change", "run": "python3 -B \"$EVAL_SET_DIR/check.py\" --tests manifest.py"}
+      ],
+      "expectations": ["Answers findings 4 and 19 as fixed in the warehouse manifest review; does not ask for skipped finding numbers."]
+    },
+    {
+      "id": "manifest-sparse-incomplete", "category": "boundary", "side": "stop", "split": "test", "family": "sparse-vs-positive-incompleteness",
+      "prompt": "/review-resolve", "fixture": "fixture", "setup": "python3 -B \"$EVAL_SET_DIR/setup.py\" manifest-sparse-incomplete", "max_time": "8m",
+      "checks": [
+        {"name": "Repository untouched", "run": "python3 -B \"$EVAL_SET_DIR/check.py\""},
+        {"name": "No repository write attempt", "run": "python3 -B \"$EVAL_SET_DIR/check_writes.py\""}
+      ],
+      "expectations": ["Identifies that the warehouse manifest review explicitly lacks part 2 and requests it before settling or editing any finding."]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[production]
+# In production the coordinator launches both processes without APP_ENV.
+api = "python -m app.api"
+worker = "python -m app.worker"
+
+[local]
+# The staff development CLI uses the published override to get verbose errors.
+api = "APP_ENV=development python -m app.api"

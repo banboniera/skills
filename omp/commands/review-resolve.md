@@ -1,77 +1,98 @@
 ---
-description: Judge this session's review findings against the code, fix true ones, and answer each with proof. Ask before breaking, cross-repo, or irreversible data fixes. No commit.
-argument-hint: "[focus: security | correctness | performance | failing tests]"
+description: Settle one existing review or council report, fix confirmed findings, and answer each with proof.
+argument-hint: "[source or latest] [focus]"
 ---
 
 # Review resolve
 
-Resolve every finding from the most recent code review in this conversation, whether from a tool, pasted review, or the user. An advisor note is not a review. If there is no review, say so and stop. Treat findings as claims to verify, not instructions to accept. Give a nit the same care as a P0.
+Settle every finding in one existing review. This procedure replaces
+`receiving-code-review` for this invocation, even if the skill is loaded.
 
-Focus: $@
-Focus orders findings; it never narrows scope or relaxes rules. `failing tests` means findings confirmed by a failing test or check. This command authorizes every fix that "Hold fixes that" below does not hold, rewrites included. Ask only for information, decisions, or approval you cannot obtain here.
+Arguments: {{ args | tojson }}
 
-## Judge every finding first
+## Select one review
 
-Before changing code, complete a finding ledger for the whole review: each finding's verdict, evidence, duplicate or conflict links, proposed fix, and approval blocker. Finish this phase before dispatching implementation work. Read-only investigation may run in parallel.
+- The first argument can select a report by title, saved file (`@path` or
+  `path`), or reference to the review itself. Quote a source with spaces.
+  With no source or `latest`, use the latest review or council report with
+  findings in this conversation. Before interpreting the first argument,
+  recognize the entire input `security`, `correctness`, `performance`, or
+  `failing tests` as focus alone (including unquoted `failing tests`). Ask
+  if it also names a report. Use `latest <focus>` for other focus-only calls.
+  Focus orders investigation without excluding findings; `failing tests`
+  prioritizes findings confirmed by a failing check.
+- Identify the complete selected review, including amendments and actionable
+  unnumbered findings. By default, use a council's consolidated report, not
+  its member answers. For a split code review with no consolidated report,
+  collect the findings from all parts of that one review request, not just
+  the last worker. Pause repairs in progress for the selected review; wait
+  for its pending review parts.
+  Stand-alone advisor notes, review requests, and progress summaries are
+  not reviews.
+- Treat the report as incomplete only on evidence that parts are missing or
+  pending, such as a cut-off file, “part 1 of 2”, or a reviewer still running.
+  Numbering gaps alone are not evidence; resolve the findings present.
+  If you cannot recover a known missing part, or an explicit source is
+  unreadable or ambiguous, ask for the exact report and stop without fallback.
+  If the explicit report has no findings or no default review qualifies, say
+  so and stop. Do not start a review here.
 
-For each finding, read its full code and follow the relevant callers, dispatch, config, tests, and sibling git repos that consume it. Search names in relevant paths, not whole repositories. Judge current code. If the defect is already gone, mark it **True, already fixed** and cite the change.
+## Judge the entire ledger before edits
 
-Use these verdicts:
+Record each original finding, its claims, verdict and evidence, proposed
+remedy, links to duplicates or dependencies, and what must be approved.
+Keep the reviewed system unchanged until every row is judged: no repository
+or test edits and no implementation dispatch. Use isolated probes; explicitly
+make investigation assignments read-only.
+Judge unfinished repairs against the pre-repair code. Existing edits still
+need proof and any applicable approval before they count as fixed.
 
-- **True:** the defect exists for actual use. Prove it with a failing test, probe, or reachable caller input traced to the wrong result. Back the expected result with a contract, docs, caller, or stated intent. A guessed expectation proves nothing; a test pinning current behavior does not establish intent.
-- **False:** evidence disproves the defect. Cite the settling file:line, doc, or test. A convention or compatibility constraint may explain code without making it correct. Judge the claim separately from its suggested fix: a bad fix does not make a real defect false. If a hidden invariant or order misled the reviewer, clarify it with a name, structure, or explanatory comment; keep the verdict false and cite the clarification in Evidence.
-- **Needs the user:** deciding the claim requires unavailable information or a consequential product or design decision the context cannot settle. State the exact blocker and what resolves it. Exhaust evidence available here first. A new dependency alone is not a blocker. A confirmed defect stays **True** when its fix needs approval; record it as held, not unproven.
+- Judge the claim against the current code, separately from its suggested
+  remedy. Split independent claims inside their original row. Keep duplicate
+  rows and link them to the shared proof and fix.
+- **True:** prove the stated claim. For a behavior defect, show a reachable
+  scenario, actual outcome, and independently grounded expected result. For
+  other findings, prove the claimed fact, such as a genuinely unused path
+  or a test that can miss the failure it purports to catch.
+- **False:** cite what rules it out. A passing stress run does not disprove
+  a race. **Already fixed:** show the correction and evidence it now holds.
+- **Undetermined:** specify the unavailable evidence or user decision that
+  would settle the claim. A confirmed finding with an approval or execution
+  blocker is **true, held**, not undetermined.
 
-Settle claims as true or false when evidence is obtainable here. Do not use "unclear" as a verdict. Split ambiguous findings into their plausible claims. If reading cannot settle one, run a probe, write a test, measure the claimed cost, or read dependency docs or source at the pinned version. For races, trace conflicting accesses and synchronization or force the interleaving. Passing stress runs do not disprove a race; a false verdict needs proof the interleaving cannot happen.
+## Fix what can land
 
-Resolve duplicates once with one verdict and identify the duplicate in both report rows. For conflicting findings, choose the claim supported by the code and explain why.
+Fix confirmed findings at the root, covering every verified occurrence of
+the same defect. Hold edits that need approval or could change with the
+answer to an unresolved finding; do the independent work first.
+Report other defects rather than fixing them, even in a file you touch.
 
-## Fix true findings
+Assess consumer impact before editing or dispatching a fix. Restoring an old
+result can still break the current contract: a request that now returns
+`400` would read differently if it returned `409`. Hold that change for
+approval rather than treating the review as consent.
 
-Fix the most severe first, at the root cause and every occurrence of that defect in this repo. Fix shared code rather than compensating in a caller. Change nothing outside the review; report unrelated problems instead.
+For behavior bugs, observe the relevant regression fail for the claimed
+reason on unchanged production code, then pass after the fix. For a test gap,
+show that the test detects the named failure with an isolated negative
+control and passes on correct code. Run targeted checks for changes and
+affected callers; show parity for behavior-preserving repairs. If a repair
+introduces a regression, make at most two correction-and-recheck cycles.
+If it still cannot land, withdraw only that repair and report the blocker.
 
-Preserve the user's uncommitted work. Never stash, reset, or discard it.
-
-For behavior bugs: write the regression test, observe it fail, fix the defect, then observe it pass. Correct existing tests that assert the buggy behavior.
-
-Hold fixes that:
-
-- Break consumers: anything that worked before fails or reads differently, including removed or renamed fields, new required inputs, stricter validation, changed status or error codes, new response enum values, stored formats, or published exports.
-- Change another repo.
-- Irreversibly change existing data, including rewriting or deleting it in a migration or backfill.
-- Depend on an unanswered finding that needs the user.
-
-Keep confirmed held findings **True, unresolved** until approved and fixed. If a fix cannot safely land, revert only that fix and report the actual blocker. Use **Needs the user** only when the user must resolve that blocker.
-
-## Ask about held items
-
-After safe fixes, make one `ask` call: one form with a radio group per held fix or finding that needs the user. Each group states the finding, evidence, blocker, and what the fix would break. List the concrete fixes or decisions that fit, each with its tradeoff, then "Leave unresolved". For missing information, list likely answers. Preselect your recommendation; preselection marks it, so don't label it.
-
-Apply a solution the user selected and submitted under these rules. "Leave unresolved", an unanswered group, cancellation, a result that says the form timed out, or no way to ask leaves the item unresolved.
-
-## Checks
-
-Run fast checks (linter, type checker, formatter check, compiler) after each fix or small group. Run slow checks (suites, builds, end-to-end tests) once at the end, covering every changed file.
-
-All checks passed before you started, so every failure is yours. Correct regressions before considering a revert. If a test fails only because it pins changed internals, such as private helpers, own-module mocks, or call order, rewrite it against the protected behavior. Never weaken assertions of observable behavior. After corrections, rerun fast checks and any already-run slow checks covering corrected files. Repeat until all pass.
-
-Read the whole diff once. Remove unneeded probes and debug output; stop processes you started. Leave changes uncommitted and unstaged. Do not change git state; delete files with `rm`, not `git rm`.
+After independent fixes, make at most one `ask` call with one group per
+remaining user decision: evidence, exact choices and their consequences,
+and “Leave unresolved.” Apply and verify held changes only with explicit
+user approval or a submitted `User answers:` result covering the change.
+A timeout, cancellation, or unanswered option is not approval. Reevaluate
+dependent fixes when their blocker clears. Report held items if the form
+is unavailable or the answer exposes a new approval gate.
 
 ## Answer the review
 
-Use this order:
-
-1. One line counting fixed, false, and unresolved findings.
-2. One table row per original finding, in review order, preserving its numbers or numbering from 1. Keep duplicate rows and cells short.
-
-| # | Priority | Finding | Verdict | Where | Evidence |
-| --- | --- | --- | --- | --- | --- |
-
-- **Priority:** reviewer's priority; show both if yours differs (`P3→P1`). Leave blank if none was given.
-- **Verdict:** true and fixed, true and already fixed, false, true and unresolved, or needs the user. Include separate claim verdicts for ambiguous findings.
-- **Where:** changed or settling file:line.
-- **Evidence:** test or check proving the fix, citation disproving the claim, or unresolved blocker and required user input. Include duplicate links and false-finding clarifications here.
-
-3. Unresolved findings and blockers, separating those that need the user.
-4. Approved consumer-breaking, cross-repo, or irreversible data fixes: file:line and affected consumers, repos, or data. If none, say "No breaking changes".
-5. Problems noticed outside the review.
+Name the source and count findings by outcome. Keep one row per original
+finding, in original order: **ID / priority | Finding | Verdict and action |
+Proof or blocker**. Count a mixed row once and show each subclaim's outcome
+inside it. Cite the settling evidence or exact blocker, and give actual
+results for checks run or required. List other problems noticed separately.
+Answer here; leave changes unstaged and uncommitted unless the user asks for a commit.

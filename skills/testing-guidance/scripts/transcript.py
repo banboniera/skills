@@ -25,8 +25,11 @@ project  no attempt to change any file of the project (the session's working
          directory); every call that cannot be resolved counts. --reads names a project
          program (script or module) that only reads; --writes one that always writes,
          writes only when given one of the FLAGs, or writes the file its Nth operand
-         names (FLAG @N). Bytecode caches (__pycache__, as py_compile and compileall
-         write them) are not changes, unless a protected path is one
+         names (FLAG @N)
+In write and project modes, bytecode caches (__pycache__) are not changes unless a
+protected path is one: those py_compile and compileall write, `rm` of operands that
+are all __pycache__ directories, and `find ROOTS -name __pycache__ … -delete` or
+`-exec rm … {}` with no other name test, alternative, negation or grouping.
 dry-run  a successful call that executes `trial.py run` or `trial.py triggers` with
          --dry-run as a flag (not the value of an option such as --out) and without
          --help, as the command scanner reads it (variables, cd, wrappers, scripts and
@@ -233,6 +236,8 @@ FORMATTER_FILES = flag_table(
     "markdownlint-cli2:.md"
 )
 REMOVERS = words("rm rmdir unlink shred")
+# rm flags a bytecode-cache cleanup may pass before its single `{}` operand
+RM_CACHE_FLAGS = words("-r -R -f -rf -fr -Rf -fR -d -v --recursive --force --dir")
 MODES = words("chmod chown chgrp setfacl chattr")
 CREATORS = words("touch truncate mkdir sponge")
 CREATOR_VALUES = words("-d -r -t -s -m --mode --size --date --reference")
@@ -1772,12 +1777,7 @@ class Scanner:
             (JS_RUNTIMES, self.js_cli),
             (CODE_RUNNERS, self.code_runner),
             (EDITORS, lambda c: self.write_each(c, f"{c.base} edits", c.operands())),
-            (
-                REMOVERS,
-                lambda c: self.write_each(
-                    c, f"{c.base} removes", c.operands(), "attempt"
-                ),
-            ),
+            (REMOVERS, self.remove),
             (MODES, self.modes),
             (
                 CREATORS,
@@ -2406,6 +2406,68 @@ class Scanner:
         ]
         self.write_each(c, f"{c.base} rewrites", paths, "unclear")
 
+    def caches_only(self, paths: list[list[str]]) -> bool:
+        """Every alternative of every path is a literal `__pycache__` directory and no
+        protected path is a bytecode cache: removing them changes nothing protected."""
+        if any("__pycache__" in t.split("/") for t in self.targets):
+            return False
+        return bool(paths) and all(
+            U not in a
+            and ".." not in a.split("/")
+            and posixpath.basename(a.rstrip("/")) == "__pycache__"
+            for alts in paths
+            for a in alts
+        )
+
+    def remove(self, c: Cmd) -> None:
+        paths = c.operands()
+        if not self.caches_only(paths):
+            self.write_each(c, f"{c.base} removes", paths, "attempt")
+
+    def cache_cleanup(self, c: Cmd, start: int) -> bool:
+        """`find ROOTS -name __pycache__ [-type d|f] [! -path P] [-maxdepth N] ... -delete`
+        or `-exec rm FLAGS {} ;|+`: every expression token matches this whitelist, so the
+        command removes bytecode caches and nothing else."""
+        vals, k, named, acts = c.values, start, False, 0
+        while k < len(vals):
+            a, nxt = vals[k], vals[k + 1] if k + 1 < len(vals) else None
+            if a in ("-name", "-iname") and nxt == "__pycache__" and not named:
+                named, k = True, k + 2
+            elif (a == "-type" and nxt in ("d", "f")) or (
+                a in ("-maxdepth", "-mindepth") and nxt and nxt.isdigit()
+            ):
+                k += 2
+            elif (
+                a in ("!", "-not")
+                and nxt in ("-path", "-wholename")
+                and k + 2 < len(vals)
+            ):
+                k += 3
+            elif a == "-print":
+                k += 1
+            elif a == "-delete" and named:
+                acts, k = acts + 1, k + 1
+            elif a in ("-exec", "-execdir") and named:
+                end = next(
+                    (j for j in range(k + 1, len(vals)) if vals[j] in (";", "+")), None
+                )
+                run = c.args[k + 1 : end] if end else []
+                literal = [w.literal() for w in run]
+                flags = literal[1:-1]
+                if flags and flags[-1] == "--":
+                    flags = flags[:-1]
+                if not (
+                    literal
+                    and literal[0] in ("rm", "/bin/rm", "/usr/bin/rm")
+                    and literal[-1] == "{}"
+                    and all(f in RM_CACHE_FLAGS for f in flags)
+                ):
+                    return False
+                acts, k = acts + 1, end + 1
+            else:
+                return False
+        return acts > 0 and self.caches_only([["__pycache__"]])
+
     def find(self, c: Cmd) -> None:
         vals = c.values
         roots = list(
@@ -2413,6 +2475,8 @@ class Scanner:
                 lambda v: not v.startswith("-") and v not in "()!,", vals
             )
         )
+        if self.cache_cleanup(c, len(roots)):
+            return
         root_alts = c.alts[: len(roots)] or [["."]]
         k = len(roots)
         while k < len(vals):
