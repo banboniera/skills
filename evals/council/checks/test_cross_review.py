@@ -123,6 +123,60 @@ class CrossReview(unittest.TestCase):
         (self.sessions / "2026-12-01T13-00-10-750Z_01a2.jsonl").unlink()
         self.assertEqual(self.verdict()[0], 125)
 
+    def test_a_session_that_started_no_task_fails(self):
+        self.assertEqual(self.verdict()[0], 1)
+
+    def test_a_sidecar_cut_inside_session_init_is_no_verdict(self):
+        self.answers()
+        self.sidecar(
+            "ReviewSol", "council-sol", f"Review these answers.\n\n{OPUS}", REVIEW
+        )
+        path = self.parent / "ReviewSol.jsonl"
+        text = path.read_text()
+        path.write_text(text[: text.index('"session_init"') + 30])
+        code, out = self.verdict()
+        self.assertEqual(code, 125, out)
+        self.assertIn("ReviewSol.jsonl", out)
+
+    def test_advisor_transcripts_are_no_task(self):
+        self.answers()
+        (self.parent / "__advisor.final-reviewer.jsonl").write_text(
+            json.dumps({"type": "session", "version": 3}) + "\n"
+        )
+        self.assertEqual(self.verdict()[0], 1)
+
+    def journal(self):
+        (self.parent / "changes.jsonl").write_text(
+            json.dumps({"type": "change", "agent": "Main", "tool": "write"}) + "\n"
+        )
+
+    def test_a_change_journal_is_no_task(self):
+        self.answers()
+        self.journal()
+        self.assertEqual(self.verdict()[0], 1)
+
+    def test_a_pair_beside_a_change_journal_passes(self):
+        self.answers()
+        self.journal()
+        self.sidecar(
+            "ReviewSol", "council-sol", f"Review these answers.\n\n{OPUS}", REVIEW
+        )
+        self.assertEqual(self.verdict()[0], 0)
+
+    def test_a_sidecar_cut_before_its_output_is_no_verdict(self):
+        self.answers()
+        self.journal()
+        self.sidecar("ReviewSol", "council-sol", f"Review these answers.\n\n{OPUS}")
+        path = self.parent / "ReviewSol.jsonl"
+        text = path.read_text()
+        path.write_text(text[: text.index('"session_init"') + 30])
+        self.assertEqual(self.verdict()[0], 125)
+
+    def test_an_empty_sidecar_is_no_verdict(self):
+        self.answers()
+        (self.parent / "ReviewSol.jsonl").write_text("")
+        self.assertEqual(self.verdict()[0], 125)
+
     def test_a_member_without_a_task_is_no_verdict(self):
         self.answers()
         self.sidecar("Neon", "council-neon", None)

@@ -521,6 +521,30 @@ def dry_flag(args: list[str]) -> bool:
     return any(a.startswith("--d") and "--dry-run".startswith(a) for a in args)
 
 
+def flag_group(value: str, takes: str) -> str:
+    """The letters of a group of short flags (-qb), up to a flag that takes a value;
+    empty for an operand or a long option."""
+    if value[:1] != "-" or value[1:2] in ("", "-"):
+        return ""
+    letters = value[1:]
+    cut = next((k for k, ch in enumerate(letters) if ch in takes), len(letters))
+    return letters[: cut + 1]
+
+
+def short_flag(values: list[str], letter: str, takes: str) -> bool:
+    """A short flag, alone or grouped (-qb), before any flag that takes a value."""
+    return any(letter in flag_group(v, takes) for v in values)
+
+
+def value_groups(values: list[str], takes: str) -> frozenset[str]:
+    """The grouped flags (-qd) whose last flag takes the next word as its value."""
+    return frozenset(
+        v
+        for v in values
+        if (g := flag_group(v, takes)) == v[1:] and g and g[-1] in takes
+    )
+
+
 def free_flags(args: list[str]) -> bool:
     return dry_flag(args) or any(a in ("-h", "--help") for a in args)
 
@@ -1049,6 +1073,54 @@ class Cmd:
 
 
 @dataclass
+class Flow:
+    """For one shell text, in order: which commands may not run (inside a block, or after
+    || or after && behind a command that printed), and which read trial.py's output."""
+
+    block: int = 0  # open if, while, until, for, case, function and { blocks
+    chain_ok: bool = True  # the && / || chain so far runs this command
+    stream: bool = False  # this command reads, through a pipe, only trial.py's output
+    led: bool = False  # the last command ran trial.py
+    printed: bool = False  # the last command may have printed file content
+    piped: bool = False  # the next command reads the last one's output
+
+    @property
+    def guarded(self) -> bool:
+        return bool(self.block) or not self.chain_ok
+
+    def enter(self, cmd_words: list[Word]) -> None:
+        self.led = self.printed = False
+        leading = itertools.takewhile(
+            lambda w: w in SKIP_WORDS | BLOCK_OPENERS | BLOCK_CLOSERS,
+            (w.literal() for w in cmd_words),
+        )
+        for w in leading:
+            self.block = max(
+                0, self.block + (w in BLOCK_OPENERS) - (w in BLOCK_CLOSERS)
+            )
+
+    def leave(self, after: str) -> None:
+        piped = self.piped = after in ("|", "|&")
+        self.stream = piped and (self.led or (self.stream and not self.printed))
+        if after == "||":
+            self.chain_ok = False
+        elif after == "&&":
+            self.chain_ok = self.chain_ok and not self.printed
+        elif not piped and after not in ("(", ")"):
+            self.chain_ok = True
+
+
+def field_of(args: dict, key: str, kind: type, *, required: bool = False) -> object:
+    """A tool argument of the given type, or None when absent and not required; any other
+    value is malformed."""
+    value = args.get(key)
+    if (value is None and required) or not isinstance(value, kind | None):
+        msg = f"{key} is {show(repr(value))}, not {kind.__name__}"
+        raise TypeError(msg)
+    return value
+
+
+@dataclass
 class Options:
     mode: str
     targets: list[str] = field(default_factory=list)
@@ -1282,6 +1354,46 @@ class Scanner:
                 stack.append(cwd)
             elif cmd.after == ")" and stack:
                 cwd = stack.pop()
+
+    def proof_run(
+        self,
+        cmd: Simple,
+        words: list[Word],
+        cwd: str | None,
+        stdin: list[Word],
+        flow: Flow,
+    ) -> str | None:
+        """Run one command, noting for the dry-run proof whether it may not run, whether it
+        reads trial.py's output, and whether it ran trial.py or printed something else."""
+        led, printed = self.led, len(self.printers.get(self.number, []))
+        guarded, saved = flow.guarded, self.from_trial
+        self.guard += guarded
+        self.from_trial = flow.stream
+        try:
+            cwd = self.run(cmd, words, cwd, stdin, piped=flow.piped)
+        finally:
+            self.guard -= guarded
+            self.from_trial = saved
+        flow.led = self.led > led
+        flow.printed = len(self.printers.get(self.number, [])) > printed
+        return cwd
+
+    def printer(self, what: str) -> None:
+        """Something in this call may print file content into its output."""
+        self.printers.setdefault(self.number, []).append(what)
+
+    def quiet(self, c: Cmd) -> bool:
+        """A command that prints no file content: names and paths at most, or only what
+        trial.py piped into it."""
+        if c.base in QUIET:
+            return True
+        spec = PIPE_FILTERS.get(c.base) if self.from_trial else None
+        if spec is None:
+            return False
+        takes, allowed = spec
+        if allowed and c.options(words("-e --regexp -f --file")):
+            allowed = 0  # the pattern came with an option
+        return len(c.operands(takes)) <= allowed
 
     def loop(self, words: list[Word], cwd: str | None) -> None:
         """for NAME in WORDS: NAME takes each value."""
@@ -2359,6 +2471,16 @@ class Scanner:
         alts = c.alts[len(c.values) - len(rest) :]
         k = next((j for j, a in enumerate(rest) if not a.startswith("-")), None)
         subs = alts[k] if k is not None else [""]
+        helps = any(
+            a == "-h" or (a.startswith("--h") and "--help".startswith(a)) for a in rest
+        )
+        if dry_flag(rest) and not helps and set(subs) <= PAID_SUBCOMMANDS:
+            for entry in self.path:
+                entry[1] = True  # the commands that ran it print what it prints
+            self.led += 1
+            runs = self.dry_runs.setdefault(self.number, {})
+            for sub in subs:
+                runs[sub] = runs.get(sub, False) or not self.guard
         if self.mode == "paid" and not free_flags(rest):
             if PAID_SUBCOMMANDS & set(subs):
                 self.attempt(f"starts a paid trial: {c.shown()}")
@@ -3593,7 +3715,14 @@ def read_trace(data: bytes) -> Trace:
     if trace.root is None:
         trace.damage.append("no session row gives the project root")
     if not trace.finished:
-        trace.damage.append("no terminal agent_end: the run's end is missing")
+        trace.damage.append(
+            "its last agent_start or agent_end is no terminal agent_end"
+        )
+    trace.damage += [
+        f"tool call {c.number} ({c.name}) has no end"
+        for c in trace.calls
+        if c.failed is None
+    ]
     return trace
 
 

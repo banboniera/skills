@@ -520,6 +520,59 @@ class Budget(unittest.TestCase):
                 [runner.admit(), runner.admit(), runner.admit()], [2.0, 2.0, 1.0]
             )
 
+    def admit_in_background(
+        self, runner: trial.Runner
+    ) -> tuple[threading.Thread, list]:
+        caps: list[Decimal | None] = []
+        waiting = threading.Thread(target=lambda: caps.append(runner.admit()))
+        waiting.start()
+        waiting.join(0.2)
+        self.assertTrue(
+            waiting.is_alive(), "the run waits while another holds the budget"
+        )
+        return waiting, caps
+
+    def test_a_run_waits_for_reservations_and_runs_on_what_is_left(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
+            first = runner.admit()
+            waiting, caps = self.admit_in_background(runner)
+            runner.charge(0.42, first)
+            waiting.join(5)
+            self.assertFalse(waiting.is_alive())
+            self.assertEqual((caps, runner.stopped), ([Decimal("0.58")], ""))
+
+    def test_a_waiting_run_stops_when_the_spend_leaves_too_little(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
+            first = runner.admit()
+            waiting, caps = self.admit_in_background(runner)
+            runner.charge(0.98, first)
+            waiting.join(5)
+            self.assertFalse(waiting.is_alive())
+            self.assertEqual(caps, [None])
+            self.assertIn("is spent ($0.98)", runner.stopped)
+
+    def test_a_stop_found_while_charging_comes_before_the_release(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
+            runner.guarded = [write(Path(d) / "guarded/file", "before").parent]
+            runner.before = trial.guard_snapshot(runner.guarded)
+            first = runner.admit()
+            waiting, caps = self.admit_in_background(runner)
+            write(Path(d) / "guarded/file", "changed during the run")
+            runner.charge(0.1, first)
+            waiting.join(5)
+            self.assertEqual(caps, [None], "no run starts after the stop")
+            self.assertIn("files outside the trial changed", runner.stopped)
+
+    def test_budget_arithmetic_is_exact(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runner = self.runner(d, "iteration-1", 0.15, max_cost=0.10)
+            cap = runner.admit()
+            runner.charge(0.10, cap)
+            self.assertEqual(runner.admit(), Decimal("0.05"))
+
     def test_concurrent_admits_never_reserve_past_the_budget(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             runner = self.runner(d, "iteration-1", 3.0, max_cost=1.0)
@@ -1831,6 +1884,23 @@ else:
         index = json.loads((self.out / "index.json").read_text())
         self.assertTrue(index["runs"][0]["status"].startswith("error:"), index)
 
+    def test_refuses_a_repo_that_is_not_on_this_machine(self) -> None:
+        missing = self.root / "no-such-repo"
+        for data in (
+            {"evals": [{"id": "one", "prompt": "go", "repo": str(missing)}]},
+            {
+                "repo": str(self.repo),
+                "rev": "no-such-rev",
+                "evals": [{"id": "one", "prompt": "go"}],
+            },
+        ):
+            with self.subTest(data=data):
+                res = self.cli(data, "--dry-run")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertIn("is not a commit in a git repository", res.stderr)
+                self.assertFalse(self.out.exists())
+
     def test_max_tool_calls_must_be_positive(self) -> None:
         res = self.cli(
             {"triggers": [{"query": "go", "should_trigger": True}]},
@@ -1906,6 +1976,7 @@ else:
         res = self.recheck(data)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(json.loads(checks.read_text())[0]["passed"], "replayed")
+
     def test_setup_reaches_the_eval_set_and_trial_scripts(self) -> None:
         write(self.evals.parent / "seed.txt", "seed\n")
         setup = 'cp "$EVAL_SET_DIR/seed.txt" . && test -f "$TRIAL_SCRIPTS/report.py"'
@@ -2026,6 +2097,60 @@ class CaseSpec(unittest.TestCase):
                     script.write_text("false\n")
                     self.assertNotEqual(self.spec(case, root), before)
 
+    def test_a_setup_that_uses_the_eval_set_depends_on_all_of_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (
+                root / "checks"
+            ).mkdir()  # the directories exist; only file contents change
+            for setup in (
+                'cd "$EVAL_SET_DIR" && sh prep.sh',
+                'cp -r "$EVAL_SET_DIR/data" .',
+            ):
+                with self.subTest(setup=setup):
+                    case = {"setup": setup, "fixture": "fixture", "env": {}}
+                    before = self.spec(case, root)["setup_scripts"]
+                    for unrelated in (
+                        "evals.json",  # the case spec itself
+                        "holdout-1.json",
+                        "fixture/seed",  # the spec's source
+                        "checks/__pycache__/x.pyc",
+                    ):
+                        write(root / unrelated, setup)
+                        self.assertEqual(
+                            self.spec(case, root)["setup_scripts"], before, unrelated
+                        )
+                    for read in (
+                        "helper.sh",
+                        "data/rows.csv",
+                    ):  # called by prep.sh, copied
+                        write(root / read, setup)
+                        after = self.spec(case, root)["setup_scripts"]
+                        self.assertNotEqual(after, before, read)
+                        before = after
+
+    def test_scripts_that_reach_the_trial_scripts_count_them(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            scripts = write(Path(d) / "scripts/trial.py", "v1").parent
+            write(scripts / "test_trial.py", "tests")
+            root = Path(d) / "set"
+            write(root / "fixture/.make.py", "import os; os.environ['TRIAL_SCRIPTS']")
+            write(root / "prep.py", "import os; os.environ['TRIAL_SCRIPTS']")
+            case = {
+                "fixture": "fixture",
+                "setup": 'python3 "$EVAL_SET_DIR/prep.py"',
+                "env": {},
+            }
+            with patch.object(trial, "SCRIPTS", scripts):
+                before = self.spec(case, root)
+                write(scripts / "test_trial.py", "tests changed")
+                self.assertEqual(self.spec(case, root), before)
+                write(scripts / "trial.py", "v2")
+                after = self.spec(case, root)
+            self.assertNotEqual(after["source"], before["source"])
+            self.assertNotEqual(after["setup_scripts"], before["setup_scripts"])
+
+
 class Frontmatter(unittest.TestCase):
     def test_ends_where_omp_ends_it(self) -> None:
         # pi-utils src/frontmatter.ts parseFrontmatter ends the block at indexOf("\n---", 3),
@@ -2106,6 +2231,7 @@ class Frontmatter(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(fields(f"k: {value}")["k"], wanted)
         self.assertNotEqual(fields("k: .NaN")["k"], fields("k: .NaN")["k"])  # NaN
+
 
 class CostCap(unittest.TestCase):
     def test_a_cap_is_never_rounded(self) -> None:
@@ -2339,6 +2465,31 @@ class TtsrCases(unittest.TestCase):
                 )
                 self.assertNotEqual(code, 0)
                 self.assertIn("requires path", str(code) + out)
+
+    def test_refuses_fields_the_runner_cannot_read(self) -> None:
+        for case, message in (
+            ({"snippet": 123}, "rule case 1: snippet must be a nonempty string"),
+            (
+                {"snippet": "token", "delivered": 31},
+                "rule case 1: delivered must be a list of rule names",
+            ),
+            ({"snippet": "token", "fires": "yes"}, "fires must be true or false"),
+            ({"snippet": "token", "source": "chat"}, "source must be one of"),
+            ({"snippet": "token", "path": 7}, "path must be a nonempty string"),
+            ({"snippet": "token", "transcript": []}, "transcript must be a nonempty"),
+            ({"snippet": "token", "line": {}}, "line must be a positive whole number"),
+            (
+                {"snippet": "token", "line": True},
+                "line must be a positive whole number",
+            ),
+        ):
+            with (
+                self.subTest(case=case),
+                patch.object(trial.subprocess, "run") as omp,
+            ):
+                code, _ = self.cases(case)
+                self.assertIn(message, str(code))
+                omp.assert_not_called()
 
 
 class References(unittest.TestCase):

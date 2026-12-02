@@ -64,7 +64,9 @@ FLOW_OR_EXPLICIT_START = frozenset("\"'[{|>!&*#")
 FALLBACK_LINE = re.compile(r"^([\w-]+):\s*(.*)$", re.ASCII)
 LOAD = re.compile(r"(skill|rule)://([^/:?#\s\"']+)")
 CACHE_DIRS = {"__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".git"}
-MIN_RUN_BUDGET = 0.05  # USD; below this a run cannot get past its first request
+MIN_RUN_BUDGET = Decimal(
+    "0.05"
+)  # USD; below this a run cannot get past its first request
 HINT_LIMIT = 100
 MIN_HINT_SENTENCE = 40
 CATEGORIES = {
@@ -123,12 +125,23 @@ def frontmatter_fields(front: str) -> dict:
     line on its own; kebab-case keys in camelCase."""
     import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
 
-    try:
-        data = yaml.safe_load(front.removeprefix("---"))
-    except yaml.YAMLError:
-        data = dict(line_field(line) for line in front.splitlines()[1:] if ":" in line)
-    if not isinstance(data, dict):
-        return {}
+    metadata = front.removeprefix("---").removeprefix("\n")
+    data = None
+    for text in (metadata, quote_ambiguous_scalars(metadata)):
+        if text is None:
+            continue
+        try:
+            data = yaml12(text.replace("\t", "  "))
+        except yaml.YAMLError:  # omp falls through to its next repair, as here
+            continue
+        data = data if isinstance(data, dict) else {}
+        break
+    if data is None:
+        data = dict(
+            map(
+                line_field, filter(None, map(FALLBACK_LINE.match, metadata.split("\n")))
+            )
+        )
     return {
         re.sub(r"-([a-z])", lambda m: m[1].upper(), str(k)) if "-" in str(k) else k: v
         for k, v in data.items()
@@ -223,6 +236,33 @@ def line_field(match: re.Match[str]) -> tuple[str, object]:
     except yaml.YAMLError:  # omp keeps the raw text of a value it cannot parse
         parsed = None
     return match[1], raw if parsed is None or isinstance(parsed, dict) else parsed
+
+
+def rule_tokens(value: object) -> list[str]:
+    """omp's normalizeRuleField: a nonempty string, or the nonempty strings of a list."""
+    items = (
+        [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    )
+    return [s.strip() for s in items if isinstance(s, str) and s.strip()]
+
+
+def triggered(fields: dict) -> bool:
+    """A rule with a condition, astCondition or question (pi-coding-agent capability/rule.ts
+    parseRuleConditionAndScope): injected on a match, never listed or read."""
+    condition = next(
+        (
+            fields[key]
+            for key in ("condition", "ttsr_trigger", "ttsrTrigger")
+            if fields.get(key) is not None
+        ),
+        None,
+    )
+    question = fields.get("question")
+    return bool(
+        rule_tokens(condition)
+        or rule_tokens(fields.get("astCondition"))
+        or (isinstance(question, str) and question.strip())
+    )
 
 
 def is_triggered_rule(rule: Path) -> bool:
@@ -1548,6 +1588,18 @@ def load_evals(path: Path) -> dict:
     return data
 
 
+def repo_problem(item: dict) -> str | None:
+    """A `repo` fixture must be a commit in a repository on this machine, before any run starts."""
+    if item.get("repo") is None:
+        return None
+    rev = item.get("rev") or "HEAD"
+    try:
+        repo_commit(str(Path(item["repo"]).expanduser()), rev)
+    except OSError, subprocess.CalledProcessError:
+        return f"repo {item['repo']}: {rev} is not a commit in a git repository on this machine"
+    return None
+
+
 def nonempty(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -1631,6 +1683,38 @@ def trigger_errors(triggers: list[dict]) -> list[str]:
             "duplicate trigger queries (ignoring whitespace and case): "
             + "; ".join(map(repr, duplicates))
         )
+    return errors
+
+
+RULE_CASE_SOURCES = ("tool", "text", "thinking")
+
+
+def rule_case_errors(cases: list[dict]) -> list[str]:
+    """The fields `rules` reads from each rule case, in the types it reads them."""
+    errors = []
+    for i, case in enumerate(cases, 1):
+        label = f"rule case {i}"
+        if not isinstance(case.get("snippet"), str) or not case["snippet"]:
+            errors.append(f"{label}: snippet must be a nonempty string")
+        if "fires" in case and not isinstance(case["fires"], bool):
+            errors.append(f"{label}: fires must be true or false")
+        if case.get("source", "tool") not in RULE_CASE_SOURCES:
+            errors.append(
+                f"{label}: source must be one of {', '.join(RULE_CASE_SOURCES)}"
+            )
+        errors += [
+            f"{label}: {key} must be a nonempty string"
+            for key in ("tool", "path", "agent", "delivery")
+            if key in case and not nonempty(case[key])
+        ]
+        delivered = case.get("delivered", [])
+        if not isinstance(delivered, list) or not all(map(nonempty, delivered)):
+            errors.append(f"{label}: delivered must be a list of rule names")
+        if "transcript" in case and not nonempty(case["transcript"]):
+            errors.append(f"{label}: transcript must be a nonempty string")
+        line = case.get("line", 1)
+        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+            errors.append(f"{label}: line must be a positive whole number")
     return errors
 
 
@@ -1807,12 +1891,16 @@ def script_hashes(command: str, eval_set: Path) -> list[str]:
     """The contents of every script a command calls through $TRIAL_SCRIPTS or $EVAL_SET_DIR,
     and of the trial scripts when one of them reaches $TRIAL_SCRIPTS itself."""
     roots = {"TRIAL_SCRIPTS": SCRIPTS, "EVAL_SET_DIR": eval_set}
-    return [
-        hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
-        for path in (
-            roots[root] / rel for root, rel in SCRIPT_REFERENCE.findall(command)
-        )
-    ]
+    hashes, reaches = [], False
+    for word in shell_words(command):
+        for braced, bare, rel in SCRIPT_REFERENCE.findall(word):
+            path = roots[braced or bare] / rel
+            data = path.read_bytes() if path.is_file() else None
+            hashes.append(
+                "missing" if data is None else hashlib.sha256(data).hexdigest()
+            )
+            reaches = reaches or (data is not None and REACHES_TRIAL_SCRIPTS in data)
+    return [*hashes, trial_scripts_id()] if reaches else hashes
 
 
 def shell_words(command: str) -> list[str]:
@@ -1937,8 +2025,13 @@ def tree_id(root: Path, skip_names: frozenset[str], skip_paths: frozenset[str]) 
     entries, reaches = [], False
     for dirpath, dirnames, filenames in os.walk(root):
         base = Path(dirpath)
-        entries.append(fixture_entry(fixture, base))
-        names = sorted(n for n in (*dirnames, *filenames) if n != ".git")
+        entries.append(tree_entry(root, base)[0])
+        names = sorted(
+            n
+            for n in (*dirnames, *filenames)
+            if n not in skip_names
+            and str((base / n).relative_to(root)) not in skip_paths
+        )
         # copytree(symlinks=True) copies a linked directory as a link: record it, do not walk it.
         dirnames[:] = [
             n for n in names if n in dirnames and not (base / n).is_symlink()

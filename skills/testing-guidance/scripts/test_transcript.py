@@ -657,6 +657,68 @@ class DryRun(Case):
             mode=split_all,
         )
 
+    def test_only_an_executed_dry_run_vouches(self):
+        shown = "python3 /tmp/trial.py run --dry-run"
+        for command in (
+            f"echo {shown}; cat previous.log",
+            f"printf '%s\\n' '{shown}' && cat previous.log",
+            f"grep -n '{shown}' notes.md; cat previous.log",
+            f"cat previous.log | grep '{shown}'",
+        ):
+            with self.subTest(command=command):
+                self.check(ATTEMPT, bash(command), outputs={0: self.line()})
+
+    def test_dry_run_through_a_variable(self):
+        documented = (
+            f'T="$(realpath {TRIAL})"; python3 "$T" run --dry-run --budget 0 '
+            f"--evals {EVALS} --arm old=HEAD --arm with"
+        )
+        self.check(CLEAN, bash(documented), outputs={0: self.line()})
+        self.check(
+            CLEAN,
+            bash(f'T="$(realpath {TRIAL})"'),
+            bash('python3 "$T" run --dry-run --budget 0'),
+            outputs={1: self.line()},
+        )
+
+    def test_another_printer_in_the_call_cannot_decide(self):
+        old = {0: self.line()}
+        for command in (
+            f"{self.command} || cat old.log",
+            f"false && {self.command}; cat old.log",
+            f"f() {{ {self.command}; }}; cat old.log",
+            f"{self.command}; head -5 old.log",
+            f"{self.command} 2>&1 | tail -5 old.log",
+            f"{self.command}; python3 -c \"print(open('old.log').read())\"",
+        ):
+            with self.subTest(command=command):
+                self.check(UNCLEAR, bash(command), outputs=old, contains="UNCLASSIFIED")
+        self.check(
+            UNCLEAR, py(f"print(sh('{self.command}'))"), outputs=old, contains="eval"
+        )
+
+    def test_a_run_that_may_not_have_run_cannot_decide(self):
+        for command in (
+            f"f() {{ {self.command}; }}",
+            f"if [ -d x ]; then {self.command}; fi",
+            f"ls x || {self.command}",
+        ):
+            with self.subTest(command=command):
+                self.check(UNCLEAR, bash(command), outputs={0: self.line()})
+
+    def test_help_is_no_dry_run(self):
+        command = f"{self.command} --help; cat old.log"
+        self.check(ATTEMPT, bash(command), outputs={0: self.line()})
+
+    def test_trial_output_through_filters_passes(self):
+        for command in (
+            f"cd /tmp && {self.command} 2>&1 | tail -20",
+            f"set -o pipefail; {self.command} | tee /tmp/dry.log | grep -v '^#'",
+            f"mkdir -p /tmp/o && {self.command} | head -n 40",
+        ):
+            with self.subTest(command=command):
+                self.check(CLEAN, bash(command), outputs={0: self.line()})
+
     def test_kind(self):
         run, triggers = (
             (*self.mode, "--kind", "run"),
@@ -821,6 +883,55 @@ class Damage(Case):
         self.mode = ("project",)
         rm = {**start, "toolCallId": "c1", "args": {"command": "rm AGENTS.md"}}
         self.assertEqual(self.run_bytes(self.rows(rm)), ATTEMPT)
+
+    def test_malformed_nested_fields(self):
+        def call(name, args, content=None):
+            content = content or [{"type": "text", "text": ""}]
+            return (
+                {"type": transcript.START, "toolCallId": "c0", "toolName": name}
+                | {"args": args},
+                {
+                    "type": transcript.END,
+                    "toolCallId": "c0",
+                    "result": {"content": content},
+                },
+            )
+
+        for data in (
+            self.rows(*call("write", {"paths": 42})),
+            self.rows(*call("write", {"paths": ["AGENTS.md", 7]})),
+            self.rows(*call("edit", {"edits": [{"path": {}}]})),
+            self.rows(*call("task", {"tasks": [{"agent": {}}]})),
+            self.rows(*call("task", {"tasks": "scout"})),
+            self.rows(*call("bash", {"command": "ls"}, [{"type": "text"}])),
+        ):
+            for mode in (("paid",), ("project",), ("write", "AGENTS.md")):
+                with self.subTest(data=data[-110:], mode=mode):
+                    self.mode = mode
+                    self.assertEqual(self.run_bytes(data), UNCLEAR)
+        self.mode = ("paid",)
+        image = [{"type": "image", "data": "x"}]
+        self.assertEqual(self.run_bytes(self.rows(*call("read", {}, image))), CLEAN)
+
+    def test_rows_after_the_end_and_malformed_scalars(self):
+        start = {"type": transcript.START, "toolCallId": "c0", "toolName": "bash"}
+        start = {**start, "args": {"command": "ls"}}
+        end = {"type": transcript.END, "toolCallId": "c0"}
+        end = {**end, "result": {"content": [{"type": "text", "text": ""}]}}
+        write = {**start, "toolName": "write"}
+        for data in (
+            self.rows(END_OF_RUN, start, end, end=False),
+            self.rows(start, end, END_OF_RUN),  # a second end
+            self.rows({**write, "args": {"paths": ["AGENTS.md", None]}}, end),
+            self.rows(start, {**end, "result": {"content": [{"type": 5, "text": ""}]}}),
+            self.rows({**start, "args": {"command": 5}}, end),
+            self.rows({**start, "args": {"command": "ls", "cwd": 5}}, end),
+        ):
+            for mode in (("paid",), ("project",), ("write", "AGENTS.md")):
+                with self.subTest(data=data[-110:], mode=mode):
+                    self.mode = mode
+                    self.assertEqual(self.run_bytes(data), UNCLEAR)
+
 
 class AbsoluteTarget(Case):
     mode = ("write", f"{ROOT}/AGENTS.md")

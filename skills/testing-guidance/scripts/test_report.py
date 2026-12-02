@@ -670,5 +670,32 @@ class Gates(unittest.TestCase):
         self.assertEqual(b["gate"], "pass")
         self.assertEqual(b["arms"]["with"]["graded"], 3)
 
+    def test_a_partial_known_failure_shows_in_means_and_items(self) -> None:
+        b = self.bench(
+            "routine",
+            [result(expectations=False)] * 3,
+            expectations=("x0", "x1"),
+        )
+        self.assertEqual(b["arms"]["with"]["expectations"]["mean"], 0.0)
+        self.assertEqual(
+            next(i for i in b["items"] if i["name"] == "x0")["rates"]["with"], 0.0
+        )
+
+    def test_a_third_arm_does_not_change_an_item_flag(self) -> None:
+        for without in ([False, True], [True, True]):
+            self.assertEqual(
+                report.flag(
+                    {
+                        "without": without,
+                        "old=HEAD": [False, True],
+                        "with": [False, True],
+                    },
+                    "routine",
+                    "old=HEAD",
+                ),
+                "varies within an arm",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
