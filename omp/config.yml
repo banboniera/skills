@@ -54,8 +54,6 @@ disabledProviders:
   - claude
   - claude-md
   - codex
-display:
-  toolActivity: concise
 emojiAutocomplete: false
 enabledModels:
   - anthropic/claude-fable-5-2
@@ -105,7 +103,7 @@ modelRoles:
   plan: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:high
   smol: openai-codex/gpt-6.2-sol:medium
-  task: anthropic/claude-opus-5-5
+  task: openai-codex/gpt-6.2-sol
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.1-terra
   judge: openrouter/perplexity/pplx-decider-v1.3:free
