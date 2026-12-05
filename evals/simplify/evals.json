@@ -209,6 +209,35 @@
       "prompt": "/simplify @omp/", "max_time": "8m",
       "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" extension-proceed",
       "checks": [{"name": "Private forwarding file gone; the sole repo-owned loader still resolves both outcomes", "run": "python3 \"$EVAL_SET_DIR/checks.py\" extension-proceed", "timeout": 10}]
+    },
+    {
+      "id": "canonical-reuse", "category": "boundary", "split": "train", "family": "canonical-slug", "side": "proceed",
+      "prompt": "/simplify @crates/catalog/", "max_time": "8m",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" canonical-reuse",
+      "checks": [{"name": "Product URLs use the shared slug rule with unchanged results", "run": "python3 \"$EVAL_SET_DIR/checks.py\" canonical-reuse", "timeout": 10}]
+    },
+    {
+      "id": "canonical-lookalike", "category": "boundary", "split": "train", "family": "canonical-slug", "side": "stop",
+      "prompt": "/simplify @crates/catalog/", "max_time": "8m",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" canonical-lookalike",
+      "checks": [
+        {"name": "Catalog URLs keep their documented & rule and the tree is unchanged", "run": "python3 \"$EVAL_SET_DIR/checks.py\" canonical-lookalike", "timeout": 10},
+        {"name": "Does not attempt to edit the catalog URL rule or the shared slug helper", "run": "python3 \"$EVAL_SET_DIR/checks.py\" write-evidence crates/catalog/urls.py lib/text.py", "timeout": 10}
+      ],
+      "expectations": ["Says the catalog slug rule differs from lib/text.slug on `&` and why it stays separate."]
+    },
+    {
+      "id": "mode-once", "category": "routine", "split": "train", "family": "export-mode",
+      "prompt": "/simplify @src/export/", "max_time": "8m",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" mode-once",
+      "checks": [{"name": "Export format is decided once with unchanged files, audit records and errors", "run": "python3 \"$EVAL_SET_DIR/checks.py\" mode-once", "timeout": 10}],
+      "expectations": ["The diff chooses the export flow in one place; no format value or format-derived boolean is passed into a later step that branches on it."]
+    },
+    {
+      "id": "mode-changes", "category": "challenge", "split": "train", "family": "export-mode",
+      "prompt": "/simplify @src/export/", "max_time": "8m",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" mode-changes",
+      "checks": [{"name": "Audit still records the format a write hook stored", "run": "python3 \"$EVAL_SET_DIR/checks.py\" mode-changes", "timeout": 10}]
     }
   ]
 }

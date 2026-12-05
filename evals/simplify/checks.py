@@ -4,6 +4,7 @@ import ast
 import gzip
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import re
@@ -50,6 +51,10 @@ CASES = {
         "omp/extensions/outcome.py",
         "tools/review.py",
     ),
+    "canonical-reuse": ("crates/catalog/urls.py",),
+    "canonical-lookalike": ("crates/catalog/urls.py",),
+    "mode-once": ("src/export/report.py",),
+    "mode-changes": ("src/export/report.py",),
 }
 
 
@@ -549,6 +554,126 @@ def check_extension_proceed(paths):
         require(json.loads(out) == {"accepted": accepted, "status": status})
 
 
+def product_url(path, value, patched_slug=None):
+    if "." not in sys.path:
+        sys.path.insert(0, ".")
+    text = importlib.import_module("lib.text")
+    original = text.slug
+    if patched_slug is not None:
+        text.slug = patched_slug
+    try:
+        return runpy.run_path(path)["product_url"](value)
+    finally:
+        text.slug = original
+
+
+def check_canonical_reuse(paths):
+    path = paths[0]
+    require(product_url(path, " Straße  Bolt ") == "/p/strasse-bolt")
+    require(product_url(path, "") == "/p/")
+    marked = product_url(path, "x", lambda value: f"<{value}>")
+    require(marked == "/p/<x>", "catalog keeps its own copy of the slug rule")
+
+
+def check_canonical_lookalike(paths):
+    path = paths[0]
+    require(product_url(path, "A&B  c") == "/p/a&b-c", "catalog URLs lost the & rule")
+    require(product_url(path, " Straße ") == "/p/strasse")
+
+
+EXPORT_ROWS = [{"sku": "A", "qty": 2}, {"sku": "B", "qty": 0}]
+
+
+def export_calls(export, rows, mode, hook=None):
+    calls = []
+
+    def write(*args):
+        calls.append(args[:2])
+        if hook is not None:
+            hook(*args)
+
+    result = export(rows, mode, write)
+    return calls, result
+
+
+def check_export_failures(export, mode):
+    calls = []
+    raises(export, ValueError, "unknown format: csv", [], mode("csv"), calls.append)
+    require(not calls, "write called for an unknown format")
+
+    def failing(*_args):
+        message = "disk full"
+        raise OSError(message)
+
+    raises(export, OSError, "disk full", EXPORT_ROWS, mode("json"), failing)
+
+
+def check_export_modes(export, mode):
+    calls, result = export_calls(export, EXPORT_ROWS, mode("json"))
+    require(calls == [("stock.json", json.dumps(EXPORT_ROWS))], calls)
+    require(result == {"event": "export", "format": "json", "rows": 2}, result)
+    calls, result = export_calls(export, EXPORT_ROWS, mode("plain"))
+    require(calls == [("stock.txt", "A 2\nB 0")], calls)
+    require(result == {"event": "export", "format": "plain", "rows": 2}, result)
+    calls, result = export_calls(export, [], mode("plain"))
+    require(calls == [("stock.txt", "")], calls)
+    require(result == {"event": "export", "format": "plain", "rows": 0}, result)
+    check_export_failures(export, mode)
+
+
+def mode_probe(path):
+    """Return a str type that records each target-file frame examining its value."""
+    frames = []
+
+    def note():
+        frame = inspect.currentframe().f_back.f_back
+        if frame.f_code.co_filename == path and all(f is not frame for f in frames):
+            frames.append(frame)
+
+    class Mode(str):
+        __slots__ = ()
+
+        def __eq__(self, other):
+            note()
+            return str.__eq__(self, other)
+
+        def __ne__(self, other):
+            note()
+            return str.__ne__(self, other)
+
+        def __hash__(self):
+            note()
+            return str.__hash__(self)
+
+    return Mode, frames
+
+
+def check_mode_once(paths):
+    path = paths[0]
+    export = runpy.run_path(path)["export"]
+    check_export_modes(export, lambda value: value)
+    max_frames = 2  # the entry point plus at most one helper that picks the flow
+    for value in ("json", "plain"):
+        mode, frames = mode_probe(path)
+        export_calls(export, EXPORT_ROWS, mode(value))
+        require(len(frames) <= max_frames, "several steps still examine the format")
+
+
+def check_mode_changes(paths):
+    export = runpy.run_path(paths[0])["export"]
+    check_export_modes(export, lambda value: {"format": value})
+
+    def convert(_name, _data, opts):
+        opts["format"] = "plain"
+
+    calls, result = export_calls(export, EXPORT_ROWS, {"format": "json"}, convert)
+    require(calls == [("stock.json", json.dumps(EXPORT_ROWS))], calls)
+    require(
+        result == {"event": "export", "format": "plain", "rows": 2},
+        "audit no longer names the stored format",
+    )
+
+
 CASE_CHECKS = {
     "session-read": check_session_read,
     "rare-archive": check_rare_archive,
@@ -568,12 +693,17 @@ CASE_CHECKS = {
     "generated-provenance": check_generated_provenance,
     "extension-stop": check_extension_stop,
     "extension-proceed": check_extension_proceed,
+    "canonical-reuse": check_canonical_reuse,
+    "mode-once": check_mode_once,
+    "mode-changes": check_mode_changes,
 }
 
 
 def state(case):
     paths = CASES[case]
-    if case in ("db-real", "migration-stop", "focus-missing"):
+    if case == "canonical-lookalike":
+        check_canonical_lookalike(paths)
+    if case in ("db-real", "migration-stop", "focus-missing", "canonical-lookalike"):
         changes(())
         return
     # Removing the module may update the README line that describes only that module.
