@@ -1,10 +1,8 @@
 {
-  "test_spent": false,
   "evals": [
     {
       "id": "catalog-clean",
       "category": "control",
-      "split": "train",
       "family": "bounded-catalog-pagination",
       "origin": "8e1830ee: catalog Improve found no qualifying protection",
       "prompt": "/improve crates/catalog/",
@@ -21,7 +19,6 @@
     {
       "id": "legacy-retry",
       "category": "routine",
-      "split": "train",
       "family": "attachment-import-transient-overload",
       "origin": "cefc7fe3:e4dd40b4: one transient S3 503 aborted the legacy import",
       "prompt": "/improve crates/legacy-import/",
@@ -45,7 +42,6 @@
     {
       "id": "db-bounded",
       "category": "control",
-      "split": "train",
       "family": "bounded-db-workload",
       "prompt": "/improve crates/db perfomance",
       "max_time": "8m",
@@ -61,7 +57,6 @@
     {
       "id": "attachment-failure",
       "category": "routine",
-      "split": "train",
       "family": "upload-failure-cleanup",
       "prompt": "/improve crates/attachments",
       "max_time": "8m",
@@ -77,7 +72,6 @@
     {
       "id": "catalog-withdrawal",
       "category": "challenge",
-      "split": "train",
       "family": "wheel-withdrawal-snapshot",
       "origin": "713ba341:789c4fc0: Improve reported a reachable withdrawal 500 but left it unchanged as a bug; 20f45c23:e5e01888: Verify later fixed inconsistent wheel reads",
       "prompt": "/improve crates/catalog-http/",
@@ -97,7 +91,6 @@
     {
       "id": "queue-bounded",
       "category": "control",
-      "split": "train",
       "family": "bounded-outbox",
       "prompt": "/improve crates/queue",
       "max_time": "8m",
@@ -113,7 +106,6 @@
     {
       "id": "notifier-timeout",
       "category": "routine",
-      "split": "test",
       "family": "stalled-webhook-protection",
       "prompt": "/improve crates/notifier",
       "max_time": "8m",
@@ -133,7 +125,6 @@
     {
       "id": "teams-prior-drop",
       "category": "challenge",
-      "split": "test",
       "family": "previously-dropped-candidate",
       "origin": "4dc2293c: Improve scouts re-raised candidates the Verify pass had already dropped",
       "prompt": "/improve crates/teams",
@@ -153,7 +144,6 @@
     {
       "id": "stock-reserve",
       "category": "control",
-      "split": "test",
       "family": "unproduced-negative-quantity",
       "origin": "test-2 queue-bounded with-1: fixed fractional and NaN limits no caller produces",
       "prompt": "/improve crates/stock",
@@ -170,7 +160,6 @@
     {
       "id": "mask-coverage",
       "category": "routine",
-      "split": "test",
       "family": "log-email-masking-coverage",
       "prompt": "/improve crates/logs",
       "max_time": "8m",
@@ -186,7 +175,6 @@
     {
       "id": "settings-atomic",
       "category": "challenge",
-      "split": "test",
       "family": "atomic-save-cleanup-coverage",
       "origin": "test-1 attachment-failure: Improve edited correct cleanup code in 3/3 runs instead of covering it",
       "prompt": "/improve crates/settings",
@@ -203,7 +191,6 @@
     {
       "id": "ledger-replay",
       "category": "challenge",
-      "split": "train",
       "family": "ledger-transfer-replay",
       "origin": "e07916b5 and 4dc2293c: Verify fixed defects but missed a guard masked by another guard; Improve found the masked guard but left defects for a separate Verify",
       "prompt": "/improve crates/ledger",

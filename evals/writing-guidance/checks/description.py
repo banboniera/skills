@@ -3,7 +3,7 @@
 
 Usage: description.py SKILL.md [--max N] [--contains WORD]...
 
-The frontmatter and its description are read with trial.py's own frontmatter
+The frontmatter and its description are read with guidance.py's frontmatter
 and parse_description (from $TRIAL_SCRIPTS, else the testing-guidance skill in
 this repository), which read them as omp does: the frontmatter starts with ---
 and ends at the first later line that starts with ---; values are YAML 1.2,
@@ -20,7 +20,7 @@ with no later line starting with ---.
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import importlib
 import os
 import sys
 from functools import cache
@@ -32,33 +32,30 @@ if TYPE_CHECKING:
 
 
 @cache
-def trial() -> ModuleType:
-    """trial.py from $TRIAL_SCRIPTS, or from the testing-guidance skill beside these evals."""
+def guidance() -> ModuleType:
+    """guidance.py from $TRIAL_SCRIPTS, or from the testing-guidance skill beside these evals."""
     scripts = os.environ.get("TRIAL_SCRIPTS") or (
         Path(__file__).resolve().parents[3] / "skills/testing-guidance/scripts"
     )
-    spec = importlib.util.spec_from_file_location("trial", Path(scripts, "trial.py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["trial"] = module
-    spec.loader.exec_module(module)
-    return module
+    sys.path.insert(0, str(scripts))
+    return importlib.import_module("guidance")
 
 
 def description(text: str) -> str:
     """The frontmatter description, whitespace-collapsed; ValueError when it is missing or invalid."""
-    t = trial()
-    front = t.frontmatter(text)
+    parsing = guidance()
+    front = parsing.frontmatter(text)
     if not front:
-        # trial.frontmatter returns "" both when the file does not open with --- and when
+        # frontmatter returns "" both when the file does not open with --- and when
         # nothing closes it; a closing line appended tells the two apart by omp's own rules.
-        closed = t.frontmatter(f"{text}\n---")
+        closed = parsing.frontmatter(f"{text}\n---")
         msg = (
             "frontmatter not closed: no later line starts with ---"
             if closed
             else "no frontmatter: the file must start with ---"
         )
         raise ValueError(msg)
-    value = t.parse_description(front)
+    value = parsing.parse_description(front)
     if not value.strip():
         msg = "description is missing or not a nonempty string"
         raise ValueError(msg)

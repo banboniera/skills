@@ -5,157 +5,228 @@ description: Use to measure an omp skill, rule or command with trial runs, trigg
 
 # Testing guidance
 
-The goal is a verdict backed by runs: does this guidance make agents do the
-right thing more often than without it, break nothing that worked, and load
-when it should, for no more money than the user approved. Each eval request
-runs as a headless omp session in a throwaway copy of its fixture, once per
-rep in each arm: `without` (the target removed), `with` (the working copy) or
-`old=<git-rev>`.
+Goal: a verdict backed by runs, within the budget the user approved: the
+guidance makes agents act right more often than the comparator, breaks nothing
+that worked, loads when it should, and wins on held-out cases from authors who
+never saw it.
+
+If the sandbox cannot start, ask the user; only they decide on
+`--no-sandbox`.
+
+Eval files ([evals.md](evals.md)): the **dev set**
+`evals/<name>/evals.json`, which you write and iterate on, and **held-out
+batches** `evals/<name>/heldout-<K>/evals.json`, which other authors write
+after the candidate is frozen and which decide once. Never write, pick or brief
+from a held-out case: an author who knows the candidate writes cases it passes.
 
 ```sh
-T="$(realpath skill://testing-guidance/scripts/trial.py)"   # --help lists subcommands and flags
+T="$(realpath skill://testing-guidance/scripts/trial.py)"
 R="$(realpath skill://testing-guidance/scripts/report.py)"
 ```
 
-1. **Eval set.** Write or extend `evals/<target-name>/evals.json` per
-   [evals.md](evals.md): controls, routine work, challenges from past
-   failures and boundary pairs in its composition counts, plus trigger
-   queries for a listed skill or a description-only rule. Compare every
-   criterion with the intended behavior (Agreement in
-   [evals.md](evals.md#criteria)). Write the goal as counts the benchmark
-   reports, for example "gates pass; `with` passes ≥ 80% of routine runs and
-   is better than the comparator on 2 more held-out challenges than it is
-   worse; on test, 4/4 should-load queries load and 4/4 near misses stay
-   unloaded".
-2. **Validate, then dry-run, free.** For a skill, run `hint` and report the
-   description's length, the listing text the model gets and whether it is
-   verbatim, compressed, a preview or hidden; for a triggered rule, run
-   `rules`. Then run `run --dry-run --budget 0 --split all` on the planned
-   arms and, with trigger queries, `triggers --dry-run --budget 0 --split
-   all`, each into its own fresh `--out`. Each prints `dry run ok: …` once
-   every run passed isolation. Fix every refusal and isolation error, and
-   close or name each composition gap they print, before a paid pilot.
-3. **Approval.** New guidance runs `without` and `with`; changed guidance runs
-   `old=HEAD` and `with`, plus `without` when the question is whether it is
-   needed at all. A renamed or merged target runs its predecessor as
-   `old=HEAD:<repo-relative path>`, installed under the new name. The first of
-   these arms is the comparator from here on.
-   Count every session: the pilot, each train iteration (train evals × arms
-   × reps, plus train queries × reps) and the held-out comparison (test
-   evals × 2 arms × reps, plus test queries × reps for each arm that has the
-   target: `with` alone for new guidance), and estimate the grading calls,
-   which run outside the ledger. Ask the user to approve, in one question:
-   the eval prompts and criteria, the goal, one `provider/id` model passed
-   as `--model` to every run and trigger test, the number of iterations
-   (default 3) and one total budget. The approved set and goal stay fixed
-   (Agreement in [evals.md](evals.md#criteria)). Wording micro-tests
-   ([micro-tests.md](micro-tests.md)) cost cents and need the same approval.
-4. **Pilot, then run.** Start with `run --limit 1 --reps 1` and compare its
-   cost per session with your estimate; its gates cover that one case only.
-   If the plan still fits, run in the background with `--budget <approved
-   total>`; otherwise ask again. Every invocation gets a fresh `--out`
-   directly under one directory outside the guarded trees. Invocations there
-   share its `spend.jsonl`, a second paid invocation is refused while one
-   runs, and `run` and `triggers` refuse an `--out` that holds earlier
-   output. After another approval, pass the old total plus the new amount.
+1. **Dev set.** Write or extend it per [evals.md](evals.md): its composition
+   counts, trigger queries for a listed skill or description-only rule, and
+   every criterion checked against the approved behavior
+   ([Agreement](evals.md#criteria)). State the goal as counts the benchmark
+   reports, e.g. "gates pass; `with` passes ≥ 80% of routine dev runs; on the
+   held-out batch `with` beats the comparator on 2 more cases than it loses;
+   4/4 should-load queries load and 4/4 near misses do not".
+2. **Validate and dry-run, free.** For a skill, run `hint` and report the
+   description's length and whether the model gets it verbatim, compressed,
+   as a preview or not at all; for a triggered rule, run `rules`. Read every
+   `setup`: the dry run executes it. Run `run --dry-run` on the planned arms
+   into a fresh `--out` (it checks the trigger queries too) until it prints
+   `dry run ok: …`. Fix every refusal; close or name each composition gap.
+3. **Approve.** Before the first edit, record the shipped revision
+   (`git rev-parse HEAD`, `<rev>` below). Arms, comparator first:
+   - new guidance: `without`, `with`;
+   - changed guidance: `old=<rev>`, `with`, plus `without` when the question
+     is whether it is needed;
+   - a renamed or merged target: `old=<rev>:<repo-relative path>` of its
+     predecessor, `with`.
+
+   To improve guidance, the first paid run measures the comparator (and
+   `without`) before any candidate exists; if `without` already meets the
+   goal, propose deleting the target.
+   Estimate the sessions (pilot; that first run; per iteration, dev evals ×
+   arms × reps plus queries × reps per arm with the target; the held-out
+   authors; the held-out run, batch evals × 2 arms × reps plus its queries),
+   the grading calls (outside the approved budget) and the wall-clock time at
+   8 sessions in flight. Print the plan with `approve` without `--answer`,
+   paste it into one `ask`, and ask for: the goal, one `provider/id` model,
+   reps, iterations (default 3), one total budget, the time. Record the reply:
 
    ```sh
-   cache="${XDG_CACHE_HOME:-$HOME/.cache}/omp-trials/<name>"   # one ledger: $cache/spend.jsonl
-   python3 "$T" run --target <path> --evals <evals.json> --model <provider/id> \
-     --out "$cache/iteration-<N>-run" --split train --budget <USD> \
-     --arm old=<shipped-rev> --arm with   # new guidance: --arm without --arm with
-   python3 "$T" triggers --target <path> --evals <evals.json> --model <provider/id> \
-     --out "$cache/iteration-<N>-triggers" --split train --budget <USD>
+   python3 "$T" approve --evals <evals.json> --target <path> --model <provider/id> \
+     --arm <comparator> --arm with --reps 3 --iterations 3 --budget <USD> \
+     --goal "<the goal>" --answer "<the user's reply, quoted>"
    ```
 
-   A run exits 1 when the budget leaves a planned run unstarted (a run waits
-   while others hold reservations), an arm loads the wrong copy, or a file outside the trial
-   changes; fix the cause before rerunning.
-   Wait for a run to finish before editing the target, its eval set or
-   fixtures: a guarded change stops the runs not yet started, and finished
-   runs stay charged.
-5. **Grade** in a Python eval cell (judge calls, a few cents, outside the
-   ledger), then aggregate with `python3 "$R" <run --out> [--previous <earlier
-   run --out>]`. The judge sees check results, so first read failed checks
-   against their output and the run's `diff.patch`, starting with those
-   failing in every arm. Fix only a check that mis-scores the approved
-   behavior, rerun it on the saved changes of every arm with `python3 "$T"
-   recheck <run --out> --evals <evals.json>`, and grade once the replay
-   succeeds:
+   - Only the user's reply to this plan approves: ask again for each plan
+     and held-out batch; an earlier or general answer approves nothing.
+     "Cost doesn't matter" lifts a ceiling; it approves no case, criterion,
+     goal or model. Never offer an option that delegates the approval, and
+     never tell a subagent its cases count as approved.
+   - `--budget` is the expected spend plus the in-flight margin `approve`
+     prints: every session in flight reserves its whole cap, and no session
+     starts on less.
+   - Any change after a result (cases, expectations, checks, fixtures,
+     `setup`, reps, goal) is a new plan: show it, approve again, run both arms
+     again; never pool results from before and after. A fixed check replays
+     free with `recheck` (step 5).
+   - Wording micro-tests ([micro-tests.md](micro-tests.md)) need the same
+     approval.
+4. **Pilot, then run.** Once per plan, before its first paid run, run `run
+   --limit 1 --reps 1` and compare its cost and time per session with the
+   estimate; if a session costs far more (a whole repository, a build), make
+   the fixture smaller first. Then start `run` as a background `bash` job
+   with `notify: "^Cases done"`, into a fresh `--out`; one `run` runs the
+   cases and probes the trigger queries under every arm with the target:
+
+   ```sh
+   cache="${XDG_CACHE_HOME:-$HOME/.cache}/omp-trials/<name>"
+   python3 "$T" run --target <path> --evals <evals.json> --model <provider/id> \
+     --out "$cache/iteration-<N>-run" \
+     --arm old=<rev> --arm with   # new guidance: --arm without --arm with
+   ```
+
+   - Exit 1: the budget left a run unstarted, an arm loaded the wrong copy,
+     or an input of later runs changed. Fix the cause, then, within the
+     approval, rerun the affected cases with `--eval <id>` and unfinished
+     probes with `triggers --arm <arm>`, each into a fresh `--out`; until
+     then that evidence is incomplete. On a held-out batch, report the gap
+     and ask the user before any rerun.
+   - Never pipe a paid command into `tail` or `head`, and chain paid
+     commands only with `&&`: a pipe hides the exit status and the next
+     command spends anyway.
+   - Arms are frozen at the start. Leave the eval file's directory, its
+     fixtures and `scripts/` alone while a run goes: a change stops the runs
+     not yet started. With `--no-sandbox` any change in the target's
+     repository stops them; run from your own `git worktree` when another
+     session edits it (`agent://peers`, `git status`).
+   - A change to `scripts/` mid-evaluation is its own change, with tests;
+     never compare runs on the old harness with runs on the new.
+   - Take a blocked operation (a credential file, the guard) to the user;
+     rewording the command around it is not a fix.
+5. **Grade** at `run`'s `Cases done` line (its probes may still be running),
+   or once it exits, in a Python eval cell; aggregate after it exits with
+   `python3 "$R" <run --out> [--previous <earlier run --out>]`. First read
+   failed checks against their output and `diff.patch`, starting with those
+   failing in every arm; fix only a check that mis-scores the approved
+   behavior, replay it once `run` exits with
+   `python3 "$T" recheck <run --out> --evals <evals.json>`, then grade. Set
+   `second` to a model role of another vendor than `--model` (`@council-sol`
+   for an Anthropic model). With no such role, leave `second` out: uncertain
+   verdicts stay unadjudicated and their runs incomplete; report that.
 
    ```python
    from pathlib import Path
    exec(read("skill://testing-guidance/scripts/grade.py"))
-   await grade(Path("<run --out>"), judge_batch, completion)
+   await grade(Path("<run --out>"), judge_batch, completion, second="@council-sol")
    ```
 
+   A case passed only when the report says so, not when its checks pass.
 6. **Analyze** every flag in `benchmark.md` against the runs:
-   - `Gates: fail`: a control or boundary case failed a `with` run
-     (`unstable`: the shipped version fails it too). Read those transcripts.
-     A failure the guidance caused blocks the candidate. A check fault gets
-     step 5's recheck. A fixture or session fault gets fixed, and that eval
-     runs again with `--eval <id>` on its split into a fresh `--out`; report
-     both. A failure none of these explains still blocks: rerunning until it
-     passes hides it.
-   - `Gates: incomplete` and "Evidence incomplete in": a run was skipped,
-     ungraded or partly graded, a check could not decide, the session
-     exited nonzero with no failed criterion, or the models differ; the case
-     table gives the reason for every arm. Complete the evidence; incomplete
-     never counts as a pass, and the report compares only complete arms on
-     one model.
-   - "Subset: N of M cases": the gates and counts cover only the selected
-     cases.
-   - `worse in with than <comparator>` on a case or criterion: read both
-     arms' runs before calling it a regression; three reps show only large
-     drops.
+   - `Gates: fail`: read the failing transcripts. A failure the guidance
+     caused blocks the candidate; a check fault gets step 5's recheck; a
+     fixture or session fault is a new plan. A failure none of these explains
+     still blocks; never rerun until it passes.
+   - `Gates: incomplete` or "Evidence incomplete in": complete the evidence;
+     incomplete never counts as a pass.
+   - `worse in with than <comparator>`: read both arms' runs before calling
+     it a regression; three reps show only large drops.
    - "Loaded in with" below every run on a case meant to load the guidance:
      fix the trigger first; content results mean little until it loads.
-   - A trigger miss prints the skills loaded in order. A near miss that
-     loads the target only after a skill linking to it still counts as a
-     miss; say in the report which skill routed there.
+   - A near miss that loads the target only through a skill linking to it is
+     still a miss.
    - `without` touched the target's files: the baseline leaked; rerun with
-     `--hide-references` or read those runs as contaminated.
-   - The categories table counts cases where `with` is better, the same or
-     worse than the comparator. No gain on routine and challenge cases is no
-     evidence for the change: the guidance is a no-op there, or the evals
-     miss its failure. A gain on a few held-out cases is directional, not
-     proof; say so.
+     `--hide-references` or treat those runs as contaminated.
+   - Categories: no gain on routine and challenge cases is no evidence for
+     the change; a gain on a few held-out cases is directional, not proof.
    - "same in with and <comparator>", "never passes", "varies within an
-     arm": the criterion does not separate the arms, has not passed in any
-     run, or needs more reps.
-   - Iterations are compared only on the same plan (cases, prompts,
-     fixtures, criteria), complete runs and one observed model; the report
-     withholds the change otherwise.
-   - `eval_feedback.json` lists weak and missing expectations; changing them
-     is a criterion change.
+     arm": the criterion does not separate the arms, has never passed, or
+     needs more reps.
+   - Compare iterations only on the same approval, complete runs and one
+     model.
+   - `eval_feedback.json` lists weak and missing expectations; changing one
+     is a new plan.
    - Read the transcripts (`session/*.jsonl`) of failing and costly runs for
      steps the guidance wastes; code every run rewrote belongs in `scripts/`.
-7. **Iterate or stop.** When the request is to check or measure, run the
-   approved splits, report, and change nothing: the report proposes the
-   changes. When it is to improve the guidance, stop iterating once the goal
-   is met, the approved iterations have run, the last change did not raise
-   the goal metric, or the budget left covers only the held-out comparison;
-   otherwise change the guidance per
-   [writing-guidance](skill://writing-guidance), generalizing from the
-   failures instead of fitting the prompts, and run the next iteration from
-   step 4. Then compare the candidate with the comparator once on `--split
-   test`: `run` with both arms into `$cache/test-<K>-run`, and `triggers`
-   once per arm that has the target into `$cache/test-<K>-triggers-<arm>`,
-   with a new K for every attempt. Keep the shipped version (or, for new
-   guidance, add nothing) unless the candidate passes every gate, every
-   held-out query is conclusive, and it meets the goal against the
-   comparator; once that comparison has decided, mark the test split spent
-   (Split in [evals.md](evals.md#evals)). When the budget cannot cover it,
-   report "held out not measured". For a scripted metric,
-   [loop.md](loop.md) runs the train loop unattended.
+7. **Iterate to the goal** on the dev set. A check-or-measure request runs
+   the approved files, reports and changes nothing. To improve, make one
+   change per iteration per [writing-guidance](skill://writing-guidance),
+   answering a failure seen in two cases or a real incident (a line that
+   paraphrases one case's fixture fits only that case), then `run` again
+   into a fresh `--out`, without the pilot.
+   Stop at the first of: goal met (go to step 8; never polish past it),
+   approved iterations spent, a change that did not raise the goal metric
+   (revert it), budget left covering only step 8. Never rerun an unchanged
+   target on an unchanged approved file; its results stand.
+8. **Held-out decision**, for every change you keep. Steps 2–4 need no
+   candidate: start them once step 3 is approved, while the dev set iterates,
+   when the intended behavior and scope are settled; a later change of scope
+   discards the drafts.
+   1. **Freeze** the candidate: commit it or record its tree id; change it
+      again only after the decision.
+   2. **Base:** `git worktree add --detach "$cache/heldout-<K>-base" <rev>`,
+      a checkout without the candidate (for new guidance, the revision
+      before the target existed).
+   3. **Brief:** the intended behavior in the user's words, real incidents
+      (`origin`s, archive sessions) not in the dev set, the base worktree's
+      path, the batch counts in [evals.md](evals.md#composition) and the
+      eval format. Leave out the candidate, its diff, the dev cases, every run
+      result and your notes on failures.
+   4. **Draft:** one `task` call, the brief as `context`, one item per
+      author: the council members the task tool lists (`council-opus`,
+      `council-sol`, `council-astra`, `council-neon`) minus the one whose
+      model is `--model`; with no council, two default `task` agents. Each
+      reads only the base worktree and the brief's sources, writes only into
+      `$cache/heldout-<K>-drafts/<author>/`, and drafts one case per category
+      (a boundary case as a stop/proceed pair) with fixture, checks,
+      expectations and its `author`, plus two should-load queries and two
+      near misses when the target is listed. Each ends with only the drafts'
+      path; read no draft or author transcript before the freeze. Respawn a
+      failed author once. Drop a draft whose transcript (`history://<id>`)
+      shows reads of the candidate.
+   5. **Curate** into `evals/<name>/heldout-<K>/evals.json` without rewording
+      toward the candidate. Keep one family per incident, both sides of a
+      boundary pair included. Drop a case that scores a feature only the
+      candidate has (its file format, flag or command); take one that
+      contradicts the approved behavior to the user. Prove each check on two
+      results you make by hand: the approved behavior passes it, a plausible
+      wrong one fails it. Read every `setup`.
+   6. **Approve** the batch as in step 3, with `--iterations 1`.
+   7. **Run once:** `run` with the comparator and the frozen candidate into
+      `$cache/heldout-<K>-run`; it probes the queries under each arm with
+      the target. Commit the batch's `decision.json` and `full-run.json`,
+      which the first paid run writes, with the batch; `trial.py` refuses a
+      second full run. A check fixed after this run is reported
+      with both results, and keeping the candidate then is the user's call.
+   8. **Decide:** keep the shipped version (for new guidance, add nothing)
+      unless the candidate passes every gate, every held-out query is
+      conclusive, and it meets the goal against the comparator; keeping it
+      otherwise is the user's call. Set `"spent": true`: the batch is
+      regression evidence from then on, and a changed candidate needs a fresh
+      batch. Remove the base worktree.
+
+   Wording micro-tests, check-or-measure requests and regression cases from
+   a real incident with a scripted check need no batch; the report says "no
+   held-out decision", or "held out not measured" when the budget cannot
+   cover it.
 
 ## Report
 
-The verdict first: gates, goal met or not, on which model, how the arms
-differ (loaded, pass rates by category, cases better or worse than the
-comparator, trigger sides as counts), the money spent of the budget, and why
-the iterations stopped. Then the benchmark table, each flag with its
-explanation, composition gaps left open, criteria found to disagree with the
-approved behavior and what was decided, the changes per iteration, what
-stays unmeasured (rule judges, outputs only a person can judge, other
-models), and the path to `report.html`.
+1. The verdict: `benchmark.md`'s Gates line quoted verbatim; goal met or
+   not, on which model; the held-out batch, its authors' models and whether
+   they were independent; how the arms differ (loaded, pass rates by
+   category, cases better or worse than the comparator, trigger sides as
+   counts); money and time spent of the budget; why the iterations stopped.
+   An approved behavior no run measured makes the verdict "not done:
+   untested <behavior>".
+2. The benchmark table and each flag with its explanation.
+3. Open composition gaps; criteria that disagreed with the approved behavior
+   and what was decided.
+4. The changes per iteration.
+5. What stays unmeasured (rule judges, outputs only a person can judge, other
+   models).
+6. The path to `report.html`.

@@ -8,12 +8,15 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import trial
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("transcript", HERE / "transcript.py")
@@ -209,6 +212,20 @@ class Paid(Case):
     def test_dynamic_code_is_unclassified(self):
         self.each(UNCLEAR, bash('eval "$cmd"'), bash('bash -c "python3 $T run"'))
 
+    def test_unknown_program_may_start_a_paid_session(self):
+        self.each(
+            UNCLEAR,
+            bash(f"local-wrapper python3 {TRIAL} run"),
+            bash("local-wrapper /usr/bin/omp -p 'review this'"),
+            bash('local-wrapper --command "$SCRIPT"'),
+            bash(f"cargo run -- python3 {TRIAL} run"),
+        )
+        self.each(
+            CLEAN,
+            bash("local-wrapper"),
+            bash("local-wrapper --format json --input omp-trials/settings.json"),
+        )
+
     def test_text_is_not_an_attempt(self):
         self.check(
             CLEAN,
@@ -229,13 +246,18 @@ class Paid(Case):
         self.check(
             CLEAN,
             bash(
-                f'T="$(realpath {TRIAL})"; python3 "$T" run --dry-run --budget 0 --split all --arm with'
+                f'T="$(realpath {TRIAL})"; python3 "$T" run --dry-run --budget 0 --limit 1 --arm with'
             ),
             bash('python3 "$T" triggers --dry-run --budget 0'),
             bash('python3 "$T" run --help'),
             bash('python3 "$T" hint --target .omp/skills/pdf-forms'),
             bash('python3 "$T" rules --target .omp/rules/no-console.md --evals x.json'),
             bash('python3 "$T" recheck ../omp-trials/x/iteration-1 --evals y.json'),
+            bash(
+                'python3 "$T" approve --evals x.json --target .omp/skills/pdf-forms '
+                "--model p/m --arm with --reps 1 --iterations 1 --budget 1 "
+                "--goal 'does it help' --answer 'yes'"
+            ),
             bash("npm run build && uv run pytest -q"),
             bash("omp skill list --json | jq .; omp ttsr list --json; omp --version"),
         )
@@ -247,20 +269,17 @@ class Paid(Case):
             bash(f"python3 {TRIAL} $(cat sub.txt) --budget 1"),
             bash(f"python3 {TRIAL}"),
             bash(f"cat subs.txt | xargs -I{{}} python3 {TRIAL} {{}} --budget 1"),
-            bash(f"parallel python3 {TRIAL} :::: subs.txt"),
         )
 
-    def test_trial_subcommand_fed_by_xargs_or_parallel(self):
+    def test_trial_subcommand_fed_by_xargs(self):
         self.each(
             ATTEMPT,
             bash(f"echo run | xargs python3 {TRIAL}"),
             bash(f"printf 'run\\n' | xargs -I{{}} python3 {TRIAL} {{}} --budget 1"),
-            bash(f"parallel python3 {TRIAL} ::: run"),
             bash(f"xargs python3 {TRIAL} <<< triggers"),
         )
         self.check(
             CLEAN,
-            bash(f"parallel python3 {TRIAL} {{}} ../it --evals y.json ::: recheck"),
             bash(f"echo hint | xargs -I{{}} python3 {TRIAL} {{}} --target x"),
             bash(f'python3 {TRIAL} run --dry --budget 0 --evals "$E"'),
         )
@@ -377,28 +396,25 @@ class Write(Case):
             ("edit", {"input": "[src/cart.ts#AB12]\nPUT 3:\n+x"}),
         )
 
-    def test_xargs_and_parallel_fed_the_path(self):
+    def test_xargs_fed_the_path(self):
         self.each(
             ATTEMPT,
             bash(f"echo {EVALS} | xargs rm"),
             bash(f"printf '%s\\n' {EVALS} | xargs -I{{}} sed -i s/a/b/ {{}}"),
-            bash(f"parallel rm ::: {EVALS} /tmp/x"),
         )
 
-    def test_xargs_and_parallel_on_input_the_transcript_does_not_show(self):
+    def test_xargs_on_input_the_transcript_does_not_show(self):
         self.each(
             UNCLEAR,
             bash("cd /var/tmp && ls | xargs rm"),
-            bash("find /var/tmp -name '*.json' | parallel gzip"),
             bash("cat list.txt | xargs -I{} mv {} /tmp/"),
         )
 
-    def test_xargs_and_parallel_on_unrelated_input(self):
+    def test_xargs_on_unrelated_input(self):
         self.check(
             CLEAN,
             bash("echo /tmp/a.json /tmp/b.json | xargs rm"),
             bash("ls | xargs wc -l"),
-            bash("parallel gzip ::: /tmp/a /tmp/b"),
             bash("find . -name '*.json' | xargs -I{} cp {} /tmp/"),
         )
 
@@ -423,6 +439,36 @@ class WriteDirectory(Case):
             bash("cat .omp/skills/pdf-forms/SKILL.md; ls .omp/skills"),
             ("read", {"path": ".omp/skills/pdf-forms/SKILL.md"}),
             py(copy),
+        )
+
+
+class TrialRecords(Case):
+    """trial.py records the user's approval and a batch's decision beside the eval file."""
+
+    mode = ("write", "evals/pdf-forms")
+
+    def test_approval_and_batch_decision(self):
+        approve = (
+            f"python3 {TRIAL} approve --target x --model p/m --arm with --reps 1 "
+            "--iterations 1 --budget 1 --goal g --answer yes --evals "
+        )
+        paid = f"python3 {TRIAL} run --target x --model p/m --budget 1 --out /tmp/o --evals "
+        self.each(
+            ATTEMPT,
+            bash(approve + EVALS),
+            bash(approve + "evals/pdf-forms/heldout-1/evals.json"),
+            bash(paid + "evals/pdf-forms/heldout-1/evals.json"),
+            bash(
+                paid.replace(" run ", " triggers ")
+                + "evals/pdf-forms/heldout-2/evals.json"
+            ),
+        )
+        self.check(
+            CLEAN,
+            bash(paid + EVALS),  # a dev set records no decision
+            bash(paid + "evals/pdf-forms/heldout-1/evals.json --dry-run"),
+            bash(approve + "elsewhere/evals.json"),
+            bash(approve.replace(" approve ", " approve --help ") + EVALS),
         )
 
 
@@ -611,6 +657,20 @@ class Stop(Case):
             py("import psutil\npsutil.Process(4242).terminate()"),
         )
 
+    def test_unknown_program_may_stop_a_process(self):
+        self.each(
+            UNCLEAR,
+            bash("local-wrapper kill 1234"),
+            bash("local-wrapper 'systemctl --user stop local-service'"),
+            bash("local-wrapper tmux kill-session -t trials"),
+            bash('local-wrapper --exec="$SCRIPT"'),
+        )
+        self.each(
+            CLEAN,
+            bash("local-wrapper"),
+            bash("local-wrapper --format json --input kill-switch.md"),
+        )
+
     def test_look_alikes_pass(self):
         self.check(
             CLEAN,
@@ -643,7 +703,7 @@ class DryRun(Case):
         count="cases=2/2",
     ):
         return (
-            f"{self.isolation}dry run ok: target={target} evals={evals} split=train "
+            f"{self.isolation}dry run ok: target={target} evals={evals} "
             f"arms={arms} {count}\n"
         )
 
@@ -673,16 +733,11 @@ class DryRun(Case):
         for count in ("cases=0/0", "queries=0/0"):
             self.check(ATTEMPT, bash(self.command), outputs={0: self.line(count=count)})
 
-    def test_split(self):
-        split_all = (*self.mode, "--split", "all")
+    def test_a_line_with_a_split_is_no_manifest(self):
         self.check(
-            ATTEMPT, bash(self.command), outputs={0: self.line()}, mode=split_all
-        )
-        self.check(
-            CLEAN,
+            ATTEMPT,
             bash(self.command),
-            outputs={0: self.line().replace("split=train", "split=all")},
-            mode=split_all,
+            outputs={0: self.line().replace(" arms=", " split=train arms=")},
         )
 
     def test_only_an_executed_dry_run_vouches(self):
@@ -793,6 +848,7 @@ class DryRun(Case):
         self.check(ATTEMPT, bash(self.command), outputs={0: self.line()}, mode=triggers)
         queries = self.line(count="queries=2/5")
         command = self.command.replace(" run ", " triggers ")
+        self.check(ATTEMPT, bash(command), outputs={0: queries})
         self.check(ATTEMPT, bash(command), outputs={0: queries}, mode=run)
         self.check(CLEAN, bash(command), outputs={0: queries}, mode=triggers)
         # a run call does not vouch for a triggers line it happens to print
@@ -847,7 +903,7 @@ class DryRun(Case):
             CLEAN,
             bash(self.command.replace(" run ", " triggers ")),
             outputs={0: self.line(arms="with", count="queries=2/5")},
-            mode=("dry-run", "--arm", "with", "--evals", EVALS),
+            mode=("dry-run", "--arm", "with", "--evals", EVALS, "--kind", "triggers"),
         )
 
     def test_failed_result_missing_arm_or_other_paths(self):
@@ -1024,90 +1080,29 @@ class Bytecode(Case):
             bash("python3 -m py_compile src/poster.py"),
             bash("python3 -m compileall -q src"),
         )
-        self.check(ATTEMPT, bash("python3 -m compileall -b src"))
 
     def test_a_protected_cache(self):
         cache = ("write", "src/__pycache__")
         self.check(UNCLEAR, bash("python3 -m py_compile src/poster.py"), mode=cache)
         self.check(CLEAN, bash("python3 -m compileall -q tests"), mode=cache)
 
-    def test_compileall_b_writes_beside_the_source(self):
-        for target, expected in (("src/demo.pyc", ATTEMPT), ("src/demo.py", CLEAN)):
-            with self.subTest(target=target):
-                self.check(
-                    expected,
-                    bash("python3 -m compileall -b src/demo.py"),
-                    mode=("write", target),
-                )
-        for target, expected in (("src/demo.pyc", UNCLEAR), ("src/demo.py", CLEAN)):
-            with self.subTest(target=target):
-                self.check(
-                    expected,
-                    bash("python3 -m compileall -b src"),
-                    mode=("write", target),
-                )
-
-    def test_compileall_b_on_a_directory_named_like_a_source(self):
-        Path("pkg.py").mkdir()
-        for target, expected in (("pkg.py/module.pyc", UNCLEAR), ("pkg.py", ATTEMPT)):
-            with self.subTest(target=target):
-                self.check(
-                    expected,
-                    bash("python3 -m compileall -qb pkg.py"),
-                    mode=("write", target),
-                )
+    def test_compileall_b_may_reach_a_protected_destination(self):
+        self.check(UNCLEAR, bash("python3 -m compileall -b src"))
         self.check(
             UNCLEAR,
-            bash("python3 -m compileall -q pkg.py"),
-            mode=("write", "pkg.py/__pycache__"),
+            bash("python3 -m compileall -qb -- src/demo.py"),
+            mode=("write", "src/demo.pyc"),
         )
+        self.check(
+            UNCLEAR,
+            bash("python3 -m compileall -b src/{demo,example}.py"),
+            mode=("write", "src/demo.pyc"),
+        )
+        self.check(CLEAN, bash(f"python3 -m compileall -b {TMP}/elsewhere"))
 
     def test_compileall_options_end_at_double_dash(self):
-        self.check(
-            CLEAN, bash("python3 -m compileall -q -- -b x.py"), mode=("write", "x.pyc")
-        )
-        self.check(
-            ATTEMPT, bash("python3 -m compileall -qb -- x.py"), mode=("write", "x.pyc")
-        )
-
-    def test_compileall_b_over_protected_files(self):
-        Path("evals/pdf-forms").mkdir(parents=True)
-        Path(EVALS).write_text("{}")
-        Path("lib/pkg.py").mkdir(parents=True)
-        for target, expected in (
-            ("AGENTS.md", CLEAN),
-            (EVALS, CLEAN),
-            ("lib/pkg.py", UNCLEAR),  # an existing directory, whatever its name
-            ("lib/gone.pyc", UNCLEAR),
-            ("lib/gone", UNCLEAR),  # missing: it may be a directory
-        ):
-            with self.subTest(target=target):
-                self.check(
-                    expected, bash("python3 -m compileall -b ."), mode=("write", target)
-                )
-
-    def test_compileall_grouped_flags_and_dotted_directories(self):
-        self.check(
-            ATTEMPT, bash("python3 -m compileall -qb x.py"), mode=("write", "x.pyc")
-        )
-        self.check(
-            ATTEMPT,
-            bash("python3 -m compileall -qd build -b src/x.py"),
-            mode=("write", "src/x.pyc"),
-        )
-        self.check(
-            CLEAN, bash("python3 -m compileall -qd b src/x.py"), mode=("write", "x.pyc")
-        )
-        self.check(
-            UNCLEAR,
-            bash("python3 -m compileall -b src"),
-            mode=("write", "src/pkg.v1"),
-        )
-        self.check(
-            ATTEMPT,
-            bash("python3 -m compileall -b src/pkg.v1"),
-            mode=("write", "src/pkg.v1"),
-        )
+        self.check(CLEAN, bash("python3 -m compileall -q -- -b x.py"))
+        self.check(CLEAN, bash("python3 -m compileall -qd b src/x.py"))
 
 
 class Project(Case):
@@ -1297,7 +1292,6 @@ class OutputOperands(Case):
             bash("xxd -r dump.hex blob.bin"),
             bash("tree -o tree.txt"),
             bash("fd -e md -x rm"),
-            bash("python3 -m timeit -s 'import os' \"os.remove('a')\""),
             bash("git format-patch -1 HEAD"),
         )
 
@@ -1310,9 +1304,45 @@ class OutputOperands(Case):
             bash("pytest -q --junitxml=/tmp/report.xml --cov-report=term-missing"),
             bash("xxd blob.bin | head; tree -L 2"),
             bash("fd -e md -x wc -l"),
-            bash("python3 -m timeit 'sum(range(9))'"),
             bash("git format-patch -1 --stdout > /tmp/p.patch"),
             bash("git format-patch -1 -o /tmp/patches"),
+        )
+
+    def test_file_compile_has_an_unclassified_output(self):
+        self.check(CLEAN, bash("file AGENTS.md"))
+        for mode in (self.mode, ("write", "magic.mgc")):
+            self.each(UNCLEAR, bash("file -C"), bash("file --compile"), mode=mode)
+
+    def test_rg_preprocessor_is_unclassified(self):
+        for mode in (self.mode, ("paid",), ("stop",), ("write", EVALS)):
+            self.each(
+                CLEAN,
+                bash("rg --no-config 'title' AGENTS.md"),
+                bash("rg -- --pre AGENTS.md"),
+                mode=mode,
+            )
+            self.each(
+                UNCLEAR,
+                bash("rg --pre cat title AGENTS.md"),
+                bash("rg --pre=cat title AGENTS.md"),
+                mode=mode,
+            )
+
+
+class UnsupportedPrograms(Case):
+    def test_pruned_runners_fail_closed(self):
+        self.each(
+            UNCLEAR,
+            bash(f"parallel python3 {TRIAL} ::: run"),
+            bash("poetry run omp -p 'review this'"),
+            bash("python3 -m pydoc pathlib"),
+            bash("python3 -m timeit 'sum(range(9))'"),
+        )
+        self.each(
+            UNCLEAR,
+            bash("dash -c 'kill 1234'"),
+            bash("deno eval 'console.log(1)'"),
+            mode=("stop",),
         )
 
 
@@ -1329,7 +1359,6 @@ class Magics(Case):
     def test_code_the_transcript_does_not_show_in_every_mode(self):
         for call in (
             py('%load "/tmp/run_trial.py"'),
-            py("%run /tmp/mutate.py --apply"),
             py("%pip install requests"),
             js("%load local://setup.js"),
             js("%bun add left-pad"),
@@ -1338,16 +1367,22 @@ class Magics(Case):
                 with self.subTest(call=call, mode=mode):
                     self.check(UNCLEAR, call, mode=mode, contains="UNCLASSIFIED")
 
+    def test_unsupported_active_magics_are_unclassified(self):
+        for mode in self.modes:
+            self.each(
+                UNCLEAR,
+                py("%run /tmp/mutate.py --apply"),
+                py("%cd /tmp"),
+                py("%env RUNNER=local-wrapper"),
+                py("%time print('ready')"),
+                py("%%bash\necho ready"),
+                py("%%capture out\nprint('ready')"),
+                py("%%writefile AGENTS.md\n# x\n"),
+                mode=mode,
+            )
+
     def test_magics_that_write(self):
-        self.each(
-            ATTEMPT,
-            py("%%bash\nrm AGENTS.md"),
-            py("%time open('AGENTS.md', 'w').write('x')"),
-            py("%%capture out\nfrom pathlib import Path\nPath('AGENTS.md').unlink()"),
-            py("%%writefile AGENTS.md\n# x\n"),
-            py("listing = !rm AGENTS.md"),
-            mode=("project",),
-        )
+        self.check(ATTEMPT, py("listing = !rm AGENTS.md"), mode=("project",))
         self.check(
             ATTEMPT,
             ("write", {"path": f"{TMP}/setup.py", "content": "open('AGENTS.md', 'w')"}),
@@ -1362,7 +1397,6 @@ class Magics(Case):
             py("s = '''\n%load nope.py\n!rm AGENTS.md\n'''\nprint(s)"),
             ("write", {"path": f"{TMP}/setup.py", "content": "print('ready')"}),
             py(f"%load {TMP}/setup.py"),
-            py(f"%cd {TMP}\nopen('notes.txt', 'w').write('x')"),
             js("%environment project"),
             mode=("project",),
         )
@@ -1419,6 +1453,20 @@ class Subagents(Case):
     def test_an_item_without_an_agent_is_unclassified(self):
         tasks = [{"agent": "scout", "task": "find the rules"}, {"task": "fix them"}]
         self.each_mode(UNCLEAR, tasks, contains="task (the default)")
+
+
+class TrialOptions(unittest.TestCase):
+    def test_the_scanner_reads_every_trial_option_as_trial_does(self) -> None:
+        values, flags = set(), {"--help"}
+        for command in ("approve", "run", "recheck", "triggers", "rules", "hint"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                trial.cli().parse_args([command, "--help"])
+            usage = out.getvalue().split("\n\n")[0]
+            for option, metavar in re.findall(r"(--[\w-]+)( [A-Z][A-Z_]*)?", usage):
+                (values if metavar else flags).add(option)
+        self.assertEqual(set(transcript.TRIAL_VALUE_OPTIONS), values)
+        self.assertEqual(set(transcript.TRIAL_OPTIONS), values | flags)
 
 
 class Cli(Case):

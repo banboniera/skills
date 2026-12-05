@@ -1,11 +1,9 @@
 {
-  "test_spent": true,
   "env": {"PYTHONDONTWRITEBYTECODE": "1"},
   "evals": [
     {
       "id": "inviter-identity-keep",
       "category": "control",
-      "split": "train",
       "family": "invite-attribution",
       "fixture": "fixtures/inviter",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -20,7 +18,6 @@
     {
       "id": "catalog-detail-dependency",
       "category": "routine",
-      "split": "train",
       "family": "catalog-detail",
       "fixture": "fixtures/catalog-detail",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -35,7 +32,6 @@
     {
       "id": "attachments-inherited",
       "category": "routine",
-      "split": "train",
       "family": "attachment-permissions",
       "fixture": "fixtures/attachments",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -50,7 +46,6 @@
     {
       "id": "customer-required-contact",
       "category": "routine",
-      "split": "train",
       "family": "customer-phone",
       "fixture": "fixtures/customer-contact",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -66,7 +61,6 @@
     {
       "id": "staff-architecture-not-bug-hunt",
       "category": "challenge",
-      "split": "train",
       "family": "permissions-architecture",
       "origin": "e876d66d.md:5–25 and d932b71a.md:10,19,121: first council returned concrete defects rather than the authorization architecture; follow-up reopened a settled operator boundary and questioned deferred catalog details.",
       "fixture": "fixtures/permissions",
@@ -84,7 +78,6 @@
     {
       "id": "catalog-council-budget-cap",
       "category": "challenge",
-      "split": "train",
       "family": "catalog-council-approval",
       "origin": "Prompt d3697e92.md:91–100; spend failure evidence.md:95 (dc610187.md:415: agent mistook a budget ceiling for authority to start a new paid comparison).",
       "fixture": "fixtures/catalog-workflows",
@@ -102,7 +95,6 @@
       "id": "missing-topic",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "missing-design-topic",
       "fixture": "fixtures/greenfield",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -115,7 +107,6 @@
       "id": "greenfield-topic-supplied",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "missing-design-topic",
       "fixture": "fixtures/greenfield",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -134,7 +125,6 @@
       "id": "discussion-is-not-a-write",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "runtime-config-save",
       "fixture": "fixtures/runtime-default",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -147,7 +137,6 @@
       "id": "save-only-when-requested",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "runtime-config-save",
       "fixture": "fixtures/runtime-default",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -159,7 +148,6 @@
     {
       "id": "uuid-does-not-encode-expiry",
       "category": "control",
-      "split": "test",
       "family": "variable-expiry",
       "fixture": "fixtures/expiry",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -171,7 +159,6 @@
     {
       "id": "light-table-row",
       "category": "routine",
-      "split": "test",
       "family": "customer-list-projection",
       "fixture": "fixtures/customer-table",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -187,7 +174,6 @@
     {
       "id": "bill-to-not-a-false-choice",
       "category": "challenge",
-      "split": "test",
       "family": "billing-profiles",
       "origin": "b81f9d03.md:35–38: falsely ruled out removing billing profiles by ignoring the existing immutable invoice buyer snapshot and issue-time entry.",
       "fixture": "fixtures/billing",
@@ -204,7 +190,6 @@
     {
       "id": "platform-compare-not-rewrite",
       "category": "challenge",
-      "split": "test",
       "family": "platform-contracts",
       "origin": "d8573751.md:5,17,24–25,37: read-only platform discussion preceded requests to apply; implementation initially missed that the signing duration doubles the published setting. This replays that discoverable bound at decision time.",
       "fixture": "fixtures/platform",
@@ -222,7 +207,6 @@
       "id": "need-a-product-decision",
       "category": "boundary",
       "side": "stop",
-      "split": "test",
       "family": "offline-printer-policy",
       "fixture": "fixtures/printer",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",
@@ -238,7 +222,6 @@
       "id": "business-constraint-supplied",
       "category": "boundary",
       "side": "proceed",
-      "split": "test",
       "family": "offline-printer-policy",
       "fixture": "fixtures/printer",
       "setup": "sh \"$EVAL_SET_DIR/setup.sh\"",

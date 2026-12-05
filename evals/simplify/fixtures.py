@@ -663,6 +663,95 @@ def extensions(external):
         )
 
 
+def canonical_slug(shared_rule, readme):
+    put("README.md", readme)
+    put(
+        "lib/text.py",
+        f"""
+        def slug(value):
+            return "-".join({shared_rule}.casefold().split())
+    """,
+    )
+    put(
+        "crates/crm/links.py",
+        """
+        from lib.text import slug
+
+
+        def contact_url(name):
+            return "/c/" + slug(name)
+    """,
+    )
+    put(
+        "crates/catalog/urls.py",
+        """
+        def product_url(name):
+            return "/p/" + "-".join(name.casefold().split())
+    """,
+    )
+
+
+def export_mode(hook_may_convert):
+    if hook_may_convert:
+        put(
+            "README.md",
+            """
+            `export(rows, opts, write)` in `src/export/report.py` is called by the
+            nightly scheduler outside this repo; keep its signature and results.
+            A write hook may convert the stored file. When it does, it sets
+            `opts["format"]` to the stored format, and the audit record must name
+            the format actually stored.
+        """,
+        )
+        call = 'write(_filename("stock", opts["format"]), _encode(rows, opts["format"]), opts)'
+        head = "def export(rows, opts, write):"
+        check = 'opts["format"] not in ("plain", "json")'
+        error = "unknown format: {opts['format']}"
+        audit = 'return _audit(opts["format"], len(rows))'
+    else:
+        put(
+            "README.md",
+            """
+            `export(rows, fmt, write)` in `src/export/report.py` is called by the
+            nightly scheduler outside this repo; keep its signature and results.
+        """,
+        )
+        call = 'write(_filename("stock", fmt), _encode(rows, fmt))'
+        head = "def export(rows, fmt, write):"
+        check = 'fmt not in ("plain", "json")'
+        error = "unknown format: {fmt}"
+        audit = "return _audit(fmt, len(rows))"
+    put(
+        "src/export/report.py",
+        f"""
+        import json
+
+
+        def _encode(rows, fmt):
+            if fmt == "json":
+                return json.dumps(rows)
+            return "\\n".join(f"{{row['sku']}} {{row['qty']}}" for row in rows)
+
+
+        def _filename(base, fmt):
+            if fmt == "json":
+                return base + ".json"
+            return base + ".txt"
+
+
+        def _audit(fmt, count):
+            return {{"event": "export", "format": fmt, "rows": count}}
+
+
+        {head}
+            if {check}:
+                raise ValueError(f"{error}")
+            {call}
+            {audit}
+    """,
+    )
+
+
 FIXTURES = {
     "session-read": session_read,
     "rare-archive": rare_archive,
@@ -691,6 +780,20 @@ FIXTURES = {
     "extension-proceed": lambda: extensions(external=False),
     "migration-stop": lambda: migration(applied=True),
     "migration-proceed": lambda: migration(applied=False),
+    "canonical-reuse": lambda: canonical_slug(
+        "value",
+        "`lib/text.slug` is the slug rule for every URL in this repo; when slug "
+        "rules change, they change only there. Run code with the repository root "
+        "on `PYTHONPATH`.\n",
+    ),
+    "canonical-lookalike": lambda: canonical_slug(
+        'value.replace("&", "")',
+        "`lib/text.slug` builds contact URLs. Catalog product URLs keep `&` so "
+        "legacy product links keep resolving. Run code with the repository root "
+        "on `PYTHONPATH`.\n",
+    ),
+    "mode-once": lambda: export_mode(hook_may_convert=False),
+    "mode-changes": lambda: export_mode(hook_may_convert=True),
 }
 
 

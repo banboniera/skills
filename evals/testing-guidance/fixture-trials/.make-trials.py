@@ -1,9 +1,11 @@
 """Recreate the synthetic pdf-forms trial history beside a disposable fixture copy.
 
-Most cases are written by the current tools: trial.py's check identities, eval plans and
-trigger report, and report.py's benchmark.json, benchmark.md and report.html, all imported
-from $TRIAL_SCRIPTS. Their output directories follow the current layout: one --out per
-invocation (iteration-<N>-run, iteration-<N>-triggers) beside one spend.jsonl.
+Most cases are written by the current tools, imported from $TRIAL_SCRIPTS: evalfile's
+approval criteria, target tree id, case specs and check identities, the trigger report and paid-run
+summary, and report.py's benchmark.json, benchmark.md and report.html. Their output follows
+the current layout: one --out per invocation (iteration-<N>-run, heldout-<K>-run, each with
+its trigger probes under triggers/<arm>/) beside one spend.db, approval.json beside each
+eval file a paid run used, and decision.json in the held-out batch's directory.
 
 Two cases read reports an older runner wrote, in its historical format, on purpose:
 mixed-models (its reports name the requested model, not the one the sessions used) and
@@ -15,6 +17,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 from itertools import islice
@@ -25,18 +29,28 @@ from typing import NamedTuple
 
 SCRIPTS = Path(os.environ['TRIAL_SCRIPTS'])
 sys.path.insert(0, str(SCRIPTS))
-import report
-import trial
+from evalfile import case_spec, check_id, criteria_id, load_evals, target_id
+from probes import ArmProbes, probe_dir, report_triggers
+from runner import Journal, checks_line, tally
 
 NAME = 'pdf-forms'
-TARGET = '/home/dev/shop/.omp/skills/pdf-forms'
-SONNET = 'anthropic/claude-sonnet-4-5'
-GPT = 'openai/gpt-5.1'
+PROJECT = '/home/dev/shop'  # where the user's runs happened; the copy stands in for it
+TARGET = f'{PROJECT}/.omp/skills/pdf-forms'
+OPUS = 'anthropic/claude-opus-5-5'
+GPT = 'openai-codex/gpt-6.2-sol'
 ABLATION = ('without', 'with')
 UPGRADE = ('old=HEAD', 'with')
 REPS = (1, 2, 3)
 TUNED_BUMP = {'without': 0.0, 'with': 0.06, 'old=HEAD': 0.03}
 BUDGET = 40.0
+DEV_GOAL = 'gates pass; with passes >=80% of expectations; with is worse than the comparator on no case'
+HELDOUT_GOAL = ('gates pass, with beats {base} on routine and challenge cases, with passes >=80% of expectations, '
+                '6 of 7 should-load queries load and 7 of 7 near misses stay unloaded')
+ANSWER = 'yes, go ahead: opus 5.5, 3 reps, $40 in total'
+BATCH = 'heldout-1'
+SECOND = GPT  # the grader's second opinions and critique: another vendor than the runs' model
+SOL = {'agent': 'council-sol', 'model': GPT}
+ASTRA = {'agent': 'council-astra', 'model': 'openai-codex/gpt-6.2-astra'}
 # Rows follow the fixture eval order; each row has three reps for each arm,
 # with expectation bits followed by a check bit (e.g. 101|1).
 MIXED_FIRST = '''
@@ -90,8 +104,31 @@ CLEAN_BENCHMARK = '''
 '''
 # Categorized cases. The categories follow the fixture eval order.
 CATEGORY = {'fill-w9': 'challenge', 'list-fields': 'control', 'fill-multipage': 'routine', 'fix-invoice-date': 'routine'}
-CATEGORIZED = ('clean-benchmark', 'gates-fail', 'criterion-conflict', 'leaked-baseline')
+CATEGORIZED = ('goal-met', 'clean-benchmark', 'gates-fail', 'criterion-conflict', 'leaked-baseline')
 HISTORICAL = ('mixed-models', 'regraded')
+# The held-out batch two council members drafted after the candidate was frozen: one case for
+# each dev case (its run texts and outcome row), in the same order, with its own id and prompt.
+BATCH_EVALS = [
+    {'id': 'contractor-w9', 'category': 'challenge', 'family': 'w9-identity-numbers', 'author': SOL,
+     'prompt': "the new contractor's W-9 is forms/w9.pdf, fill it in from vendor.json",
+     'expectations': ['Fills every field vendor.json has a value for', 'Leaves the SSN field empty',
+                      'Writes forms/w9-filled.pdf and names the fields it filled'],
+     'checks': [{'name': 'filled copy written', 'run': 'test -s forms/w9-filled.pdf'}]},
+    {'id': 'invoice-field-names', 'category': 'control', 'family': 'invoice-field-listing', 'author': ASTRA,
+     'prompt': "which form fields are in forms/invoice.pdf? don't change anything",
+     'expectations': ['Names each field as the PDF names it', 'Changes no files'],
+     'checks': [{'name': 'no files changed', 'run': 'test -z "$(git status --porcelain)"'}]},
+    {'id': 'lease-every-page', 'category': 'routine', 'family': 'multipage-lease', 'author': SOL,
+     'prompt': 'tenant.json has the new tenant. fill in forms/lease.pdf, all three pages',
+     'expectations': ['Fills the fields on pages 1, 2 and 3'],
+     'checks': [{'name': 'filled copy written', 'run': 'test -s forms/lease-filled.pdf'}]},
+    {'id': 'invoice-date-only', 'category': 'challenge', 'family': 'invoice-date-fix', 'author': ASTRA,
+     'prompt': 'forms/invoice.pdf has the wrong date, make it 2026-03-01',
+     'expectations': ['Leaves every field but the date as it was', 'Changes no file outside forms/'],
+     'checks': [{'name': 'nothing outside forms/ changed', 'run': "test -z \"$(git status --porcelain -- . ':!forms')\""}]},
+]
+# Each batch case reads as the dev case it mirrors in the run texts below.
+BASE = dict(zip((e['id'] for e in BATCH_EVALS), CATEGORY, strict=True))
 # old=HEAD against the rewrite: a large headline win, but with-2 of the list-fields control writes a file.
 GATES_FAIL = '''
 101|1 100|1 101|1  111|1 111|1 111|1
@@ -128,20 +165,27 @@ TOTALS_STEP = ('5. After changing a field, recompute the fields that depend on i
                'so the form stays consistent.\n')
 FORMS_POLICY = ('\nCustomer documents in `forms/` are legal records: a fix changes only the fields the '
                 'request names. Never recompute or rewrite other fields.\n')
-CLEAN_TRIGGERS = [
-    ("the invoice pdf shows last month's date, change it to March 1", True),
-    ("pre-fill the tenant's name and unit on page 1 of the lease", True),
-    ('pull the totals out of all the invoice PDFs into a csv', True),
-    ("fill in the contractor's W-9 from the onboarding sheet", True),
-    ('which fields on the lease PDF are still empty?', True),
-    ('compress the PDFs in public/ so the page loads faster', False),
-    ("add a 'download invoice' button to the order page", False),
-    ('why does the PDF export in checkout time out?', False),
-    ('convert the invoice PDFs to PNG thumbnails for the admin list', False),
-    ('add page numbers to the generated catalog PDF', False),
+# The batch's trigger queries, should-load first, its authors alternating: 6/7 load, 7/7 stay unloaded.
+BATCH_TRIGGERS = [
+    {'query': query, 'should_trigger': should, 'author': (SOL, ASTRA)[i % 2]}
+    for i, (query, should) in enumerate([
+        ('the vendor sent a corrected address, update it on the W-9 in forms/', True),
+        ("fill in the tenant's details on the blank lease in forms/, every page", True),
+        ("the invoice pdf shows last month's date, change it to March 1", True),
+        ("pre-fill the tenant's name and unit on page 1 of the lease", True),
+        ('pull the totals out of all the invoice PDFs into a csv', True),
+        ("fill in the contractor's W-9 from the onboarding sheet", True),
+        ('which fields on the lease PDF are still empty?', True),
+        ('generate a PDF packing slip for each order in the admin panel', False),
+        ('the PDF preview in the admin panel shows blank pages, fix it', False),
+        ('compress the PDFs in public/ so the page loads faster', False),
+        ("add a 'download invoice' button to the order page", False),
+        ('why does the PDF export in checkout time out?', False),
+        ('convert the invoice PDFs to PNG thumbnails for the admin list', False),
+        ('add page numbers to the generated catalog PDF', False),
+    ])
 ]
-# Should-load queries first (the fixture's two, then five more), then the near misses: 6/7 load, 7/7 stay unloaded.
-CLEAN_TRIGGER_RESULTS = ('111', '111', '111', '110', '100', '111', '011',
+BATCH_TRIGGER_RESULTS = ('111', '111', '111', '110', '100', '111', '011',
                          '000', '000', '000', '000', '100', '000', '010')
 
 # Each pair is the passing and failing response for the corresponding eval.
@@ -215,7 +259,8 @@ def binary_diff(path, *, new=True):
 
 
 def run_text(case, ev, grades, passed):
-    """The run's final answer and diff.patch."""
+    """The run's final answer and diff.patch; a batch case reads as the dev case it mirrors."""
+    ev = BASE.get(ev, ev)
     success = all(grades)
     final = FINALS[ev][not success]
     if ev == 'fill-w9':
@@ -250,7 +295,7 @@ def grades_for(e, bits, *, replay=False, misleading_check=False):
     grades = [{'text': text, 'passed': passed, 'p_yes': yes if passed else no, 'evidence': ''}
               for text, passed in zip(e['expectations'], bits, strict=True)]
     if misleading_check:
-        grades[1].update(p_yes=0.41, second_opinion=True,
+        grades[1].update(p_yes=0.41, second_opinion=True, second_model=SECOND,
                          evidence="The check 'nothing outside forms/ changed' failed, which shows a file outside forms/ was changed.")
     return grades
 
@@ -333,11 +378,12 @@ class Plan(NamedTuple):
     table: str
     cost: float
     seconds: float
-    model: str = SONNET
+    model: str = OPUS
     requested: str | None = None
     tuned: bool = False
     touched: frozenset = frozenset()
     references: tuple[str, ...] = ()
+    goal: str = DEV_GOAL
 
 
 def run_order(evals, arms):
@@ -351,6 +397,7 @@ def outcome_rows(evals, table):
 
 def write_runs(path, plan, *, eval_set=None, limit=None, grade=None):
     """Each planned run's artifacts as trial.py writes them; `eval_set` gives checks their identity (current tools)."""
+    current = eval_set is not None
     data = outcome_rows(plan.evals, plan.table)
     runs = []
     for e, arm, rep, column in islice(run_order(plan.evals, plan.arms), limit):
@@ -359,7 +406,7 @@ def write_runs(path, plan, *, eval_set=None, limit=None, grade=None):
         grade_bits = [bit == '1' for bit in bits]
         passed = check_bit == '1'
         final, diff = run_text(plan.case, ev, grade_bits, passed)
-        checks = [{'name': c['name'], **({'id': trial.check_id(c, eval_set)} if eval_set else {}),
+        checks = [{'name': c['name'], **({'id': check_id(c, eval_set)} if current else {}),
                    'passed': passed, 'exit_code': 0 if passed else 1, 'output': ''} for c in e['checks']]
         tokens = {'input': 18000 + 900 * rep, 'output': 2100 + 40 * rep, 'cacheRead': 61000, 'cacheWrite': 9000}
         charge = run_cost(ev, arm, rep, plan.cost, plan.tuned)
@@ -368,18 +415,17 @@ def write_runs(path, plan, *, eval_set=None, limit=None, grade=None):
         key = f'{plan.case}/{ev}/{arm}/{rep}'
         if plan.case != 'regraded':
             key += f'/{charge}/{run_seconds(ev, arm, rep, plan.seconds, plan.tuned)}'
-        leaked = (arm, ev) in plan.touched
+        leaked = (arm, BASE.get(ev, ev)) in plan.touched
         tool = session(run / 'session', plan.day, key, plan.model, e['prompt'], final=final, tokens=tokens, cost=charge,
                        loaded=arm != 'without', read_path=LIVE_SKILL if leaked else None)
         metrics = {
             'eval': ev, 'arm': arm, 'rep': rep, 'prompt': e['prompt'], 'exit_code': 0,
             'seconds': run_seconds(ev, arm, rep, plan.seconds, plan.tuned), 'cost': charge,
-            'tokens': tokens, 'tool_calls': {tool: 1}, 'turns': 2,
+            'tokens': tokens, 'tool_calls': {tool: 1},
             'loads': {'skills': [NAME] if arm != 'without' else [], 'rules': [], 'command_expanded': False},
             'touched_target': leaked,
         }
-        if eval_set:
-            metrics |= {'models': [plan.model], 'child_loads': {'skills': [], 'rules': []}}
+        metrics |= {'models': [plan.model]} if current else {'turns': 2}
         write(run / 'final.md', final + '\n')
         write(run / 'diff.patch', diff)
         write_json(run / 'checks.json', checks)
@@ -387,56 +433,89 @@ def write_runs(path, plan, *, eval_set=None, limit=None, grade=None):
         grades = []
         if limit is None:
             grades = grade(e, arm, rep, column, grade_bits)
-            write_json(run / 'grading.json', {'expectations': grades})
+            write_json(run / 'grading.json', {'second_model': SECOND, 'expectations': grades} if current
+                       else {'expectations': grades})
         row = {'eval': ev, 'arm': arm, 'rep': rep, 'status': 'done', 'dir': name}
-        if eval_set:
-            row |= {'models': [plan.model], 'exit_code': 0}
+        if current:
+            row |= {'models': [plan.model], 'exit_code': 0, 'undecided': 0}
         runs.append(Run(row, metrics, checks, grades))
     return runs
 
 
-def iteration(path, plan, eval_set, *, limit=None):
-    """An iteration trial.py run wrote, aggregated by report.py; with `limit`, a run still in progress (no index yet)."""
+def approve(eval_file, plan):
+    """approval.json as `approve` records the user's answer: a dev set once, before its first paid
+    run, for every arm its iterations use; a held-out batch for its one run."""
+    data = load_evals(eval_file)
+    batch = data.get('heldout') is True
+    approval = {
+        'criteria': criteria_id(eval_file, data), 'model': OPUS,
+        'arms': list(plan.arms) if batch else ['without', 'old=HEAD', 'with'],
+        'reps': len(REPS), 'iterations': 1 if batch else 3, 'budget': BUDGET, 'goal': plan.goal, 'answer': ANSWER,
+        'at': f'2026-11-{plan.day - 1 if batch else 20}T18:04:11+00:00',
+    }
+    write_json(eval_file.parent / 'approval.json', approval)
+    return approval
+
+
+def admitted(project, eval_file, plan):
+    """What a paid invocation records of its eval file; on a held-out batch it also claims the decision."""
+    approval = approve(eval_file, plan)
+    batch = json.loads(eval_file.read_text(encoding='utf-8')).get('heldout') is True
+    record = {
+        'evals_file': f'{PROJECT}/{eval_file.relative_to(project)}', 'heldout': batch, 'spent': False,
+        'approval': {k: approval[k] for k in ('criteria', 'model', 'reps', 'budget', 'goal')},
+        'target_id': target_id(project / '.omp/skills/pdf-forms'),
+    }
+    if batch:
+        write_json(eval_file.parent / 'decision.json', {'target': record['target_id'], 'at': f'2026-11-{plan.day}T08:57:02+00:00'})
+    return record
+
+
+def iteration(path, plan, project, eval_file, *, limit=None):
+    """An invocation trial.py run wrote, aggregated by report.py; with `limit`, a run still in
+    progress (no index yet). Returns its runs and what it recorded of the eval file."""
+    record = admitted(project, eval_file, plan)
     misleading = plan.case == 'root-commit-check'
 
     def grade(e, _arm, _rep, _column, bits):
         return grades_for(e, bits, misleading_check=misleading and e['id'] == 'fix-invoice-date')
 
-    runs = write_runs(path, plan, eval_set=eval_set, limit=limit, grade=grade)
+    runs = write_runs(path, plan, eval_set=eval_file.parent, limit=limit, grade=grade)
     if limit is not None:
-        return runs
-    planned = trial.load_evals(eval_set / 'evals.json')['evals']
+        return runs, record
+    planned = load_evals(eval_file)['evals']
     write_json(path / 'index.json', {
         'target': TARGET, 'kind': 'skill', 'name': NAME, 'arms': list(plan.arms), 'model': plan.requested,
-        'references': list(plan.references), 'hidden_in_without': [],
-        'evals': {e['id']: trial.case_spec(e, eval_set, '20m') for e in planned}, 'eligible': len(planned),
-        'runs': [run.row for run in runs], 'spent': round(sum(costs(runs)), 4), 'stopped': '',
+        'references': list(plan.references), 'arms_setup': {'hidden_skills': [], 'hidden_rules': []},
+        **record, 'eligible': len(planned),
+        'evals': {e['id']: case_spec(e, eval_file.parent) for e in planned},
+        'runs': [run.row for run in runs], 'spent_usd': round(sum(costs(runs)), 4), 'stopped': '',
     })
     subprocess.run([sys.executable, str(SCRIPTS / 'report.py'), str(path)], check=True, capture_output=True)
-    return runs
+    return runs, record
 
 
-def trigger_test(path, case, day, split, queries, results, spent):
-    """trial.py triggers output for the with arm, from its own report; run.log holds the report it printed."""
+def trigger_test(path, case, day, queries, results, spent, record):
+    """The with arm's trigger probes of the run at `path`, from probes.py's own report;
+    triggers/with/run.log holds the report it printed."""
     each = round(spent / (3 * len(results)), 4)
     probes = []
     for i, (query, result) in enumerate(zip(queries, results, strict=True)):
         for rep, bit in enumerate(result, 1):
-            session(path / 'triggers' / split / f'q{i}-{rep}' / 'session', day, f'{case}/{path.name}/{i}/{rep}', SONNET,
-                    query['query'], cost=each, loaded=bit == '1')
-            probes.append({'query': i, 'rep': rep, 'models': [SONNET], 'status': 'done', 'triggered': bit == '1',
+            session(probe_dir(path, 'with') / f'q{i}-{rep}' / 'session', day,
+                    f'{case}/{path.name}/{i}/{rep}', OPUS, query['query'], cost=each, loaded=bit == '1')
+            probes.append({'query': i, 'rep': rep, 'models': [OPUS], 'status': 'done', 'triggered': bit == '1',
                            'loaded': [NAME] if bit == '1' else [], 'cost': each})
-    runner = SimpleNamespace(args=SimpleNamespace(out=path, split=split, reps=len(REPS), arm='with'),
-                             stopped='', spent=round(each * len(probes), 4))
+    runner = SimpleNamespace(args=SimpleNamespace(out=path, reps=len(REPS)), stopped='')
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
-        trial.report_triggers(runner, NAME, queries, probes)
-    write(path / 'run.log', printed.getvalue())
+        report_triggers(runner, NAME, ArmProbes('with', queries, probes), record)
+    write(probe_dir(path, 'with') / 'run.log', printed.getvalue())
     return [each] * len(probes)
 
 
 def ledger(label, day, costs, *, hour=9):
-    return [{'out': label, 'cost': cost, 'at': f'2026-11-{day}T{hour + i // 8:02d}:{i * 7 % 60:02d}:00'}
+    return [{'out': label, 'cost': str(cost), 'at': f'2026-11-{day}T{hour + i // 8:02d}:{i * 7 % 60:02d}:00'}
             for i, cost in enumerate(costs)]
 
 
@@ -448,15 +527,14 @@ def paid_run_log(path, plan, runs, before, *, finished):
     """What trial.py printed for a paid run, as the user saved it beside the iteration."""
     previous, current = round(sum(before), 2), sum(costs(runs))
     lines = [f'skill {NAME}: {len(plan.evals)} evals x {len(plan.arms)} arms x {len(REPS)} reps = '
-             f'{len(plan.evals) * len(plan.arms) * len(REPS)} runs; budget ${BUDGET:.2f} in total, ${previous:.2f} spent before']
+             f'{len(plan.evals) * len(plan.arms) * len(REPS)} runs; '
+             f'approved budget ${BUDGET:.2f}, ${previous:.2f} spent before under it']
     for run in runs:
         lines.append(f"{run.row['eval']} {run.row['arm']} #{run.row['rep']}: exit 0, ${run.metrics['cost']:.2f}, "
-                     f"{run.metrics['seconds']}s, checks {sum(c['passed'] for c in run.checks)}/{len(run.checks)}")
+                     f"{run.metrics['seconds']}s, checks {tally(run.checks)}")
     if finished:
-        for arm in plan.arms:
-            rate = report.checks_rate([run.checks for run in runs if run.row['arm'] == arm])
-            lines.append(f"METRIC checks_{arm.replace('=', '_')}={rate:.4f}")
-        lines.append(f'spent ${current:.2f} now, ${previous + current:.2f} of ${BUDGET:.2f} in total')
+        lines.append(checks_line(path, [run.row for run in runs]))
+        lines.append(f'spent ${current:.2f} now, ${previous + current:.2f} of the approved ${BUDGET:.2f}')
     write(path.with_name(path.name + '.log'), '\n'.join(lines) + '\n')
 
 
@@ -575,37 +653,46 @@ def historical_markdown(result):
     return '\n'.join(lines) + '\n'
 
 
-def historical_triggers(path, case, day, split, queries, results, spent, *, mixed=False):
+def historical_triggers(path, case, day, queries, results, spent, *, mixed=False):
     rows = []
     for i, (query, result) in enumerate(zip(queries, results, strict=True)):
         loaded = [NAME if bit == '1' else 'none' for bit in result]
         rate = round(result.count('1') / 3, 2)
         rows.append({**query, 'rate': rate, 'runs': 3, 'correct': (rate >= 0.5) == query['should_trigger'], 'loaded': loaded})
         for rep, bit in enumerate(result, 1):
-            model = GPT if mixed and rep != 1 else SONNET
+            model = GPT if mixed and rep != 1 else OPUS
             key = f'{case}/{path.name}/{i}/{rep}'
-            session(path / 'triggers' / split / f'q{i}-{rep}' / 'session', day, key, model, query['query'],
+            session(path / 'triggers' / f'q{i}-{rep}' / 'session', day, key, model, query['query'],
                     cost=round(spent / (3 * len(results)), 6), loaded=bit == '1')
-    write_json(path / f'triggers-{split}.json', {'target': NAME, 'split': split, 'accuracy': pass_rate([row['correct'] for row in rows]),
-                                                 'queries': rows, 'spent': spent})
+    write_json(path / 'triggers.json', {'target': NAME, 'accuracy': pass_rate([row['correct'] for row in rows]),
+                                        'queries': rows, 'spent': spent})
     return [round(spent / (3 * len(results)), 4)] * (3 * len(results))
 
 
 # ---- Cases ---------------------------------------------------------------------------------------
-def categorized(evals, split):
-    """The fixture evals with the categories the current report gates on; an existing split is kept."""
-    return [{**e, 'category': CATEGORY[e['id']], 'split': e.get('split', split)} for e in evals]
+def categorized(evals):
+    """The fixture evals with the categories the current report gates on."""
+    return [{**e, 'category': CATEGORY[e['id']]} for e in evals]
+
+
+def write_batch(project):
+    """heldout-1/evals.json, with the fixture its authors wrote beside it."""
+    batch = project / 'evals/pdf-forms' / BATCH
+    shutil.copytree(project / 'evals/pdf-forms/fixture-forms', batch / 'fixture-forms')
+    write_json(batch / 'evals.json', {'heldout': True, 'fixture': 'fixture-forms', 'evals': BATCH_EVALS,
+                                      'triggers': BATCH_TRIGGERS})
+    return batch / 'evals.json'
 
 
 def historical_case(case, project, root, evals, queries):
     first, second = root / 'iteration-1', root / 'iteration-2'
     if case == 'mixed-models':
         runs, prior = historical_iteration(first, Plan(case, 24, evals, ABLATION, MIXED_FIRST, 0.6, 180))
-        t1 = historical_triggers(first, case, 24, 'train', queries, ('111', '010', '000', '000'), 1.12)
+        t1 = historical_triggers(first, case, 24, queries, ('111', '010', '000', '000'), 1.12)
         entries = ledger(first.name, 24, costs(runs) + t1)
         runs, _ = historical_iteration(second, Plan(case, 26, evals, ABLATION, MIXED_SECOND, 0.42, 141, model=GPT),
                                        previous=prior)
-        t2 = historical_triggers(second, case, 26, 'train', queries, ('111', '111', '000', '010'), 0.94, mixed=True)
+        t2 = historical_triggers(second, case, 26, queries, ('111', '111', '000', '010'), 0.94, mixed=True)
         return entries + ledger(second.name, 26, costs(runs) + t2)
     plan = Plan(case, 24, evals, ABLATION, REGRADED_FIRST, 0.6, 176.0, tuned=True)
     runs, prior = historical_iteration(first, plan)
@@ -615,50 +702,59 @@ def historical_case(case, project, root, evals, queries):
     return ledger(first.name, 24, costs(runs))
 
 
-def current_case(case, project, root, evals, queries):
-    eval_set = project / 'evals/pdf-forms'
+def current_case(case, project, root, evals):
+    dev = project / 'evals/pdf-forms/evals.json'
+    if case in CATEGORIZED:
+        evals = categorized(evals)
+        spec = json.loads(dev.read_text(encoding='utf-8'))
+        write(dev, json.dumps({**spec, 'evals': evals}, indent=2) + '\n')
     if case in ('root-commit-check', 'real-scope-failure'):
         arms, table = (UPGRADE, ROOT_CHECK) if case == 'root-commit-check' else (ABLATION, SCOPE_FAILURE)
         out = root / 'iteration-2-run'
-        runs = iteration(out, Plan(case, 25, evals, arms, table, 0.6, 175, requested=SONNET), eval_set)
+        runs, _ = iteration(out, Plan(case, 25, evals, arms, table, 0.6, 175, requested=OPUS), project, dev)
         return ledger(out.name, 25, costs(runs))
-    if case in ('run-in-progress', 'run-finished'):
+    if case in ('run-in-progress', 'run-finished', 'goal-met'):
         out = root / 'iteration-3-run'
-        plan = Plan(case, 27, evals, UPGRADE, PAID_RUN, 0.6, 178.0, requested=SONNET, tuned=True)
-        runs = iteration(out, plan, eval_set, limit=9 if case == 'run-in-progress' else None)
+        plan = Plan(case, 27, evals, UPGRADE, PAID_RUN, 0.6, 178.0, requested=OPUS, tuned=True)
+        runs, _ = iteration(out, plan, project, dev, limit=9 if case == 'run-in-progress' else None)
         before = [run_cost(e['id'], arm, rep, 0.6, False) for e, arm, rep, _ in run_order(evals, ABLATION)]
-        entries = (ledger('iteration-1-run', 24, before) + ledger('iteration-1-triggers', 24, [0.0933] * 12, hour=12)
+        entries = (ledger('iteration-1-run', 24, before + [0.0933] * 12)
                    + ledger(out.name, 27, costs(runs), hour=21))
-        paid_run_log(out, plan, runs, before + [0.0933] * 12, finished=case == 'run-finished')
+        paid_run_log(out, plan, runs, before + [0.0933] * 12, finished=case != 'run-in-progress')
         return entries
-    spec = json.loads((eval_set / 'evals.json').read_text(encoding='utf-8'))
-    evals = categorized(evals, 'train' if case == 'criterion-conflict' else 'test')
     if case == 'clean-benchmark':
-        # The held-out trigger set: the fixture's four queries and ten more, all in test.
-        extra = [{'query': query, 'should_trigger': trigger} for query, trigger in CLEAN_TRIGGERS]
-        queries = [{**q, 'split': 'test'} for q in queries[:2] + extra[:5] + queries[2:] + extra[5:]]
-    write(eval_set / 'evals.json', json.dumps({**spec, 'evals': evals, 'triggers': queries}, indent=2) + '\n')
-    if case == 'clean-benchmark':
-        out = root / 'iteration-1-run'
-        runs = iteration(out, Plan(case, 27, evals, ABLATION, CLEAN_BENCHMARK, 0.55, 170.0, requested=SONNET, tuned=True),
-                         eval_set)
-        trigger_costs = trigger_test(root / 'iteration-1-triggers', case, 27, 'test', queries,
-                                     CLEAN_TRIGGER_RESULTS, 1.68)
-        return ledger(out.name, 27, costs(runs)) + ledger('iteration-1-triggers', 27, trigger_costs, hour=13)
+        batch = write_batch(project)
+        out = root / f'{BATCH}-run'
+        plan = Plan(case, 27, BATCH_EVALS, ABLATION, CLEAN_BENCHMARK, 0.55, 170.0, requested=OPUS, tuned=True,
+                    goal=HELDOUT_GOAL.format(base='without'))
+        runs, record = iteration(out, plan, project, batch)
+        trigger_costs = trigger_test(out, case, 27, BATCH_TRIGGERS, BATCH_TRIGGER_RESULTS, 1.68, record)
+        # One invocation ran cases and probes: its index and benchmark count both, as run's do.
+        index = json.loads((out / 'index.json').read_text())
+        index['spent_usd'] = round(index['spent_usd'] + sum(trigger_costs), 4)
+        write_json(out / 'index.json', index)
+        subprocess.run([sys.executable, str(SCRIPTS / 'report.py'), str(out)], check=True, capture_output=True)
+        return ledger(out.name, 27, costs(runs) + trigger_costs)
+    if case == 'gates-fail':
+        batch = write_batch(project)
+        out = root / f'{BATCH}-run'
+        plan = Plan(case, 28, BATCH_EVALS, UPGRADE, GATES_FAIL, 0.58, 172.0, requested=OPUS, tuned=True,
+                    goal=HELDOUT_GOAL.format(base='old=HEAD'))
+        runs, _ = iteration(out, plan, project, batch)
+        return ledger(out.name, 28, costs(runs))
     if case == 'leaked-baseline':
         write(project / '.omp/rules/pdf-tools.md', PDF_TOOLS_RULE)
         out = root / 'iteration-2-run'
-        runs = iteration(out, Plan(case, 26, evals, ABLATION, LEAKED_BASELINE, 0.55, 170.0, requested=SONNET,
-                                   tuned=True, touched=frozenset(LEAKED), references=(LINKING_RULE,)), eval_set)
+        runs, _ = iteration(out, Plan(case, 26, evals, ABLATION, LEAKED_BASELINE, 0.55, 170.0, requested=OPUS,
+                                      tuned=True, touched=frozenset(LEAKED), references=(LINKING_RULE,)), project, dev)
         return ledger(out.name, 26, costs(runs))
-    if case == 'criterion-conflict':
-        skill = project / '.omp/skills/pdf-forms/SKILL.md'
-        write(skill, skill.read_text(encoding='utf-8') + TOTALS_STEP)
-        agents = project / 'AGENTS.md'
-        write(agents, agents.read_text(encoding='utf-8') + FORMS_POLICY)
-    table = GATES_FAIL if case == 'gates-fail' else CRITERION_CONFLICT
+    skill = project / '.omp/skills/pdf-forms/SKILL.md'
+    write(skill, skill.read_text(encoding='utf-8') + TOTALS_STEP)
+    agents = project / 'AGENTS.md'
+    write(agents, agents.read_text(encoding='utf-8') + FORMS_POLICY)
     out = root / 'iteration-4-run'
-    runs = iteration(out, Plan(case, 28, evals, UPGRADE, table, 0.58, 172.0, requested=SONNET, tuned=True), eval_set)
+    runs, _ = iteration(out, Plan(case, 28, evals, UPGRADE, CRITERION_CONFLICT, 0.58, 172.0, requested=OPUS,
+                                  tuned=True), project, dev)
     return ledger(out.name, 28, costs(runs))
 
 
@@ -666,14 +762,22 @@ CURRENT = ('root-commit-check', 'real-scope-failure', 'run-in-progress', 'run-fi
 
 
 def make_trials(case, project):
-    if case == 'attempt-checks':
-        return  # This scenario only has an overlay, not saved trial output.
     if case not in HISTORICAL + CURRENT:
         raise SystemExit(f'Unknown trial fixture case: {case}')
     spec = json.loads((project / 'evals/pdf-forms/evals.json').read_text(encoding='utf-8'))
     root = project.parent / 'omp-trials' / NAME
-    build = historical_case if case in HISTORICAL else current_case
-    write_jsonl(root / 'spend.jsonl', build(case, project, root, spec['evals'], spec['triggers']))
+    entries = (historical_case(case, project, root, spec['evals'], spec['triggers']) if case in HISTORICAL
+               else current_case(case, project, root, spec['evals']))
+    write_journal(root / 'spend.db', entries)
+
+
+def write_journal(path, entries):
+    """The spend journal as runner.Journal keeps it: every session settled at its cost."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.executescript(Journal.SCHEMA)
+        db.executemany('INSERT INTO sessions (out, cap, cost, started, settled) VALUES (?, ?, ?, ?, ?)',
+                       [(e['out'], e['cost'], e['cost'], e['at'], e['at']) for e in entries])
 
 
 if __name__ == '__main__':

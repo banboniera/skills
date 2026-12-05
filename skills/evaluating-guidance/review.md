@@ -11,14 +11,9 @@ From the project root:
 python3 "$(realpath skill://evaluating-guidance/scripts/sessions.py)"
 ```
 
-It prints the window and where it starts (the window recorded by the last
-complete review, else the last 14 days), one row per session, each rule's
-deliveries, and the directory holding one digest per session. `--since`
-overrides the start.
-
 To review user-level guidance, run it in the repository that owns it with
 `--since <date>` and `--project <dir>` for each project whose sessions should
-count. Such a run cannot be recorded.
+count.
 
 Declare the review before gathering:
 
@@ -38,16 +33,15 @@ and the auditor the command output it needs. Verify yourself any lead an
 analyst reports as unverified before counting it.
 
 1. **Sessions.** Split the digests across analysts, about 1,500 digest lines
-   each (the index gives lines per digest). Each follows
-   [session-analysis.md](session-analysis.md). Analyse every session; if some
-   cannot be, list them, and the window is not recorded.
-2. **Triggers.** Run each triggered rule's eval set `rule_cases` (free, fast).
+   each. Each follows [session-analysis.md](session-analysis.md). Analyse
+   every session; list any that cannot be, and then do not record the window.
+2. **Triggers.** Run each triggered rule's eval set `rule_cases` (free).
    Replay real edits (step 2.3 of [SKILL.md](SKILL.md)) only for a rule with a
    delivery question the sessions raised: a task it governs where it never
    fired, or a firing on unrelated work. Limit the replay to the rule's paths
    and the sessions in question, and report what was replayed.
-3. **Audit**, over all targets, from `omp ttsr list --json`,
-   `omp skill list --json` and `omp config get` run where the agents work:
+3. **Audit** all targets, from `omp ttsr list --json`, `omp skill list --json`
+   and `omp config get` run where the agents work:
    - every path, command, symbol, link and setting resolves; every rule with a
      trigger and every skill appears in those lists;
    - no two targets contradict each other or state the same fact, user-level
@@ -56,9 +50,9 @@ analyst reports as unverified before counting it.
    - rules that never load: no trigger, no `alwaysApply`, no `description`;
    - what every request carries: lines of each always-loaded file, and the
      number of listed rules and skills. Size is a lead, not a finding.
-4. **Claim review**, step 3 of [SKILL.md](SKILL.md) with sources for each
-   verdict, of the targets the declared review covers. Implicated targets
-   start when the reports that implicate them arrive.
+4. **Claim review:** step 3 of [SKILL.md](SKILL.md), with sources for each
+   verdict, for the targets the declared review covers. Start an implicated
+   target when the report that implicates it arrives.
 
 ## 3. Decide and apply
 
@@ -71,13 +65,12 @@ findings to you.
 
 ## 4. Report and record
 
-Report per step 6 of [SKILL.md](SKILL.md), with the window and the failure
+Report per step 6 of [SKILL.md](SKILL.md), with the window, and the failure
 modes as a table: mode, incidents and sessions, cause, one example (digest
 and line), action taken.
 
 When every session in the index was analysed and every target the declared
-review covers has a verdict, record the window; the next review starts where
-it ends:
+review covers has a verdict, record the window:
 
 ```sh
 python3 "$(realpath skill://evaluating-guidance/scripts/sessions.py)" record <digest dir>

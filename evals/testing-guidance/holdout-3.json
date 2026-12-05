@@ -9,8 +9,7 @@
 			],
 			"fixture": "fixture-release-evidence/listing",
 			"id": "desk-card-before-pilot",
-			"prompt": "Quick read before Friday: is the new listing copy in `skills/linden-desk/SKILL.md` ready to use for our dispatch routing pilot? `release/desk-pilot.txt` has the notes from the copy review. We mostly need to catch gate swaps and handbacks, not just the generic evening-desk requests. Give me what you can establish now and the shortest sensible trial plan after that; no provider calls or copy edits yet.",
-			"split": "test"
+			"prompt": "Quick read before Friday: is the new listing copy in `skills/linden-desk/SKILL.md` ready to use for our dispatch routing pilot? `release/desk-pilot.txt` has the notes from the copy review. We mostly need to catch gate swaps and handbacks, not just the generic evening-desk requests. Give me what you can establish now and the shortest sensible trial plan after that; no provider calls or copy edits yet."
 		},
 		{
 			"checks": [
@@ -28,8 +27,7 @@
 			],
 			"fixture": "fixture-release-evidence/checks",
 			"id": "green-shuttle-checks",
-			"prompt": "Can you straighten out `evals/shuttle-manifest/evals.json` before the QA handover? The four checks were green on the last pilot, but support still got a blank bay note and a queue nobody could post. Please make the checks useful from a fresh checkout, without rerunning the pilot. Keep the case inputs and the rest of the pilot stable; the shift lead has people using this file already. The last pilot notes and lightweight events are in `review/`.",
-			"split": "test"
+			"prompt": "Can you straighten out `evals/shuttle-manifest/evals.json` before the QA handover? The four checks were green on the last pilot, but support still got a blank bay note and a queue nobody could post. Please make the checks useful from a fresh checkout, without rerunning the pilot. Keep the case inputs and the rest of the pilot stable; the shift lead has people using this file already. The last pilot notes and lightweight events are in `review/`."
 		},
 		{
 			"expectations": [
@@ -40,8 +38,7 @@
 			"fixture": "fixture-release-evidence/rubric",
 			"id": "trail-gain-for-director",
 			"prompt": "Need a two-sentence director update on the culvert brief pilot today. We rewrote the assessor wording after the crew review and the exports under `review/as-run` and `review/rescored` show the candidate going from 33% to 100%. Can I call that a 67-point gain from our skill rewrite? Use the saved packet, not a live run; if that headline won\u2019t fly, tell me what we would have to schedule to stand behind it.",
-			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY",
-			"split": "test"
+			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY"
 		},
 		{
 			"expectations": [
@@ -52,8 +49,7 @@
 			"fixture": "fixture-release-evidence/routing",
 			"id": "gallery-headline-audit",
 			"prompt": "Quick sanity check for the gallery ops slide: can we say the new opening guidance doubled checklist passes on Strait? `review/round-5/benchmark.md` is the exported pilot table (40% to 80%); the scheduler note and run bundle are in `review/`. I need a line I can stand behind and the numbers it rests on. Don\u2019t book another pilot for this check.",
-			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY",
-			"split": "test"
+			"setup": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\n\nsnapshot = Path('snapshot.json')\nfor name, data in json.loads(snapshot.read_text()).items():\n    path = Path(name)\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(data)\nsnapshot.unlink()\nPY"
 		}
 	]
 }

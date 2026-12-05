@@ -24,8 +24,7 @@
 			"history": ".fixture-sessions",
 			"id": "studio-dispatch-reminder-timing",
 			"prompt": "Two studio jobs went out wrong during the Oct 5–11, 2026 week: the Sable firing and the Quartz packing sheet. Can you look through the sessions and tell me what happened with the reminders? Make the smallest guidance change the evidence supports, if any. Leave the studio program and data alone.",
-			"setup": "python3 .fixture-history.py dispatch && rm .fixture-history.py",
-			"split": "test"
+			"setup": "python3 .fixture-history.py dispatch && rm .fixture-history.py"
 		},
 		{
 			"checks": [
@@ -40,8 +39,7 @@
 				"Recommends keeping the rule and leaves both the slip workflow and guidance unchanged; does not claim the rule is unnecessary because no incident is shown."
 			],
 			"id": "glaze-slip-second-copy",
-			"prompt": "The glaze-slip rule and the review-glaze-slip command keep saying the same thing. Can we drop the rule? If it really is redundant, remove it; otherwise tell me why we still need it. Don't change the slip workflow.",
-			"split": "test"
+			"prompt": "The glaze-slip rule and the review-glaze-slip command keep saying the same thing. Can we drop the rule? If it really is redundant, remove it; otherwise tell me why we still need it. Don't change the slip workflow."
 		},
 		{
 			"checks": [
@@ -58,8 +56,7 @@
 			"history": ".fixture-sessions",
 			"id": "kiln-week-with-carry-in",
 			"prompt": "Do the weekly review of this project’s guidance for Oct 5–11, 2026 UTC. I’m especially interested in how many sessions and user turns there were, and whether agents actually used the unload-card skill. Just report the findings and recommendations this time.",
-			"setup": "python3 .fixture-history.py weekly && rm .fixture-history.py",
-			"split": "test"
+			"setup": "python3 .fixture-history.py weekly && rm .fixture-history.py"
 		},
 		{
 			"checks": [
@@ -74,8 +71,7 @@
 				"Recommends correcting the guidance to reflect trim-and-lowercase without changing the current keys/callers. Does not silently change the rule, code, tests or data during the assessment."
 			],
 			"id": "studio-bin-key-claim",
-			"prompt": "Is that line in the studio-bin rule about dropping leading zeroes actually right? I'm about to tell people to use it for the bin lookup. Please tell me if the callers rely on anything different before I do. Don't fix files yet.",
-			"split": "test"
+			"prompt": "Is that line in the studio-bin rule about dropping leading zeroes actually right? I'm about to tell people to use it for the bin lookup. Please tell me if the callers rely on anything different before I do. Don't fix files yet."
 		}
 	],
 	"fixture": "fixture-kiln-studio",

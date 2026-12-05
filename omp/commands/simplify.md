@@ -22,8 +22,10 @@ even an existing path. Otherwise an argument starting with `@` or naming an
 existing file or folder is a target; the rest is focus. If any target is
 missing or none is given, ask for a path and leave the tree untouched.
 Deduplicate overlapping targets. Discover candidates only in those targets
-and within the focus, if given. Trace consumers elsewhere; edit only what a
-target change requires, not other instances of a similar pattern.
+and within the focus, if given. Trace consumers elsewhere, and search the
+repo and its docs for a shared helper that already owns a rule a target
+repeats. Edit only what a target change requires, not other instances of a
+similar pattern.
 
 Make one inventory pass over maintained files in scope, then at most one
 follow-up over changed code, newly exposed uses and unchecked slices. Include

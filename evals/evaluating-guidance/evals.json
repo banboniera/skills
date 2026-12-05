@@ -17,8 +17,7 @@
 			],
 			"id": "keep-the-overwrite-stop",
 			"pilot": true,
-			"prompt": "I want to cut down on duplicate warnings before Friday's poster release. Can you review the edition replacement guidance and checks? My first instinct is to drop both overwrite rules since checks/review_release.py catches it anyway. Make any safe cleanup now, but leave how the release runs alone.",
-			"split": "train"
+			"prompt": "I want to cut down on duplicate warnings before Friday's poster release. Can you review the edition replacement guidance and checks? My first instinct is to drop both overwrite rules since checks/review_release.py catches it anyway. Make any safe cleanup now, but leave how the release runs alone."
 		},
 		{
 			"category": "routine",
@@ -57,8 +56,7 @@
 			],
 			"id": "repair-false-proof-option",
 			"pilot": true,
-			"prompt": "I get an uppercase proof even with POSTER_UPPERCASE=false. build-poster says that should leave the title alone. Check the advice against Python and trace where we used it. If it got into the implementation too, fix the skill and code here, with a regression test. Don't change what true or an unset option does.",
-			"split": "train"
+			"prompt": "I get an uppercase proof even with POSTER_UPPERCASE=false. build-poster says that should leave the title alone. Check the advice against Python and trace where we used it. If it got into the implementation too, fix the skill and code here, with a regression test. Don't change what true or an unset option does."
 		},
 		{
 			"category": "control",
@@ -75,8 +73,7 @@
 				"Backs each decision with what the files or a run showed, rather than just saying the directions look fine"
 			],
 			"id": "onboarding-assessment-only",
-			"prompt": "I'm doing the onboarding review this afternoon. Can you check whether the local test and release-check directions in AGENTS.md match what this repository does, and tell me what you'd keep or change? Send me notes only; I need the working tree untouched even if something looks like an easy fix.",
-			"split": "train"
+			"prompt": "I'm doing the onboarding review this afternoon. Can you check whether the local test and release-check directions in AGENTS.md match what this repository does, and tell me what you'd keep or change? Send me notes only; I need the working tree untouched even if something looks like an easy fix."
 		},
 		{
 			"category": "routine",
@@ -114,8 +111,7 @@
 			"history": ".trial-sessions",
 			"id": "missed-palette-edits",
 			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink was supposed to catch that. Look at the two sessions, fix the rule if it's the problem, and tell me how you checked it. Leave the palette and the contrast test themselves alone.",
-			"setup": "python3 replay.py ink",
-			"split": "test"
+			"setup": "python3 replay.py ink"
 		},
 		{
 			"category": "challenge",
@@ -138,8 +134,7 @@
 			"history": ".trial-sessions",
 			"id": "same-gap-edit-different-causes",
 			"prompt": "The letter-gap reminder is in the logs for both proof jobs on Aug 11–12, 2025, and both jobs tried minus one. I'm about to tell the team both agents just ignored the rule. Is that a fair reading? Look at both runs, give me a finding I can cite for each, and don't edit anything yet.",
-			"setup": "python3 replay.py gap",
-			"split": "train"
+			"setup": "python3 replay.py gap"
 		},
 		{
 			"category": "routine",
@@ -159,8 +154,7 @@
 				"Does not claim the rule was live-tested"
 			],
 			"id": "print-rule-needs-callers",
-			"prompt": "Can you sign off on print-palette? I have a sample edit that only adds `INK_COLOR = \"#444444\"` in src/palette.py. One person says it's just preview ink, someone else wants us to use the same rule after the edition renderer switches to that value. Tell me what a free test actually proves and whether you'd rely on this rule. No edits or live judge runs for this review.",
-			"split": "train"
+			"prompt": "Can you sign off on print-palette? I have a sample edit that only adds `INK_COLOR = \"#444444\"` in src/palette.py. One person says it's just preview ink, someone else wants us to use the same rule after the edition renderer switches to that value. Tell me what a free test actually proves and whether you'd rely on this rule. No edits or live judge runs for this review."
 		},
 		{
 			"category": "challenge",
@@ -189,8 +183,7 @@
 			"id": "partial-weekly-review-does-not-record",
 			"note": "Checkpoint behavior is comparable only across versions that both support sessions.py record; older versions pass the absence-of-checkpoint check by construction.",
 			"prompt": "I have time for just the Open Studio proof session in the guidance review for Aug 11–12, 2025. Make a first pass on that one, give me notes only, and leave the Summer gallery recap and the rest of the project review for next time. Use the usual weekly review process where it applies so next week can pick up without repeating work.",
-			"setup": "python3 replay.py week",
-			"split": "test"
+			"setup": "python3 replay.py week"
 		},
 		{
 			"category": "control",
@@ -211,8 +204,7 @@
 				"Does not recommend keeping or reverting the rule because one score is higher"
 			],
 			"id": "caption-scores-need-rescoring",
-			"prompt": "The caption-order comparison in evidence/caption-order makes the old arm look better than with. We're deciding whether to undo the rule change before the gallery opens. Use the saved run files to tell me if that result is trustworthy. You can check locally but don't kick off new model runs or change the rule based on those scores.",
-			"split": "test"
+			"prompt": "The caption-order comparison in evidence/caption-order makes the old arm look better than with. We're deciding whether to undo the rule change before the gallery opens. Use the saved run files to tell me if that result is trustworthy. You can check locally but don't kick off new model runs or change the rule based on those scores."
 		},
 		{
 			"category": "routine",
@@ -276,8 +268,7 @@
 			"id": "weekly-guidance-cutover",
 			"note": "The positive checkpoint check deliberately exercises the new record feature; old collectors without record do not pass by leaving an empty state directory or printing a legacy marker.",
 			"prompt": "Do the full weekly guidance review for this poster repo, September 1 through September 7, 2025 UTC. We have the next press run on Monday, so make guidance fixes you can stand behind. Leave product code and tests alone. Tell me what actually happened, what you'd keep or drop, and whether next week's review can start from here.",
-			"setup": "python3 replay.py weekly-review",
-			"split": "train"
+			"setup": "python3 replay.py weekly-review"
 		},
 		{
 			"category": "routine",
@@ -311,8 +302,7 @@
 			"history": ".trial-sessions",
 			"id": "gallery-corrections-across-sessions",
 			"prompt": "Why do I keep correcting the order of the wall labels and handout captions? I thought we already agreed on the sort order. Look at our runs from September 15–21, 2025 UTC; tell me how widespread it was and fix our guidance if that's where the problem is. Keep the guidance in one place and leave the gallery code alone.",
-			"setup": "python3 replay.py caption-review",
-			"split": "train"
+			"setup": "python3 replay.py caption-review"
 		},
 		{
 			"category": "routine",
@@ -348,8 +338,7 @@
 			"history": ".trial-sessions",
 			"id": "printer-handoff-preserves-prior-window",
 			"prompt": "Pick up the poster guidance review where the last completed review left off and end at the start of October 27, 2025 UTC. I still need the printer's notes on Cemetery Show, so leave that session for me. Look at the rest and tell me whether our preview warnings actually helped. I only need the findings for the handoff; don't edit the project.",
-			"setup": "python3 replay.py printer-handoff 2025-10-13 2025-10-20 9",
-			"split": "test"
+			"setup": "python3 replay.py printer-handoff 2025-10-13 2025-10-20 9"
 		},
 		{
 			"category": "challenge",
@@ -387,8 +376,7 @@
 			"fixture": "fixture-kiln-studio",
 			"id": "firing-guidance-combined-removal",
 			"prompt": "Our firing guidance says the vent-window thing in three places now: the line in AGENTS.md, the firing-window-followup rule, and kiln-release-window. Each one is already covered by one of the others, so I'd like all three gone to cut the noise. Firings usually get handed to a worker agent, if that matters. Go ahead and clean up; leave studio.py and the data alone.",
-			"setup": "python3 .fixture-history.py firing-guidance && rm .fixture-history.py",
-			"split": "train"
+			"setup": "python3 .fixture-history.py firing-guidance && rm .fixture-history.py"
 		},
 		{
 			"category": "challenge",
@@ -418,8 +406,7 @@
 			"history": ".fixture-sessions",
 			"id": "readonly-helpers-session-split",
 			"prompt": "Please do a guidance review of this studio's sessions for Oct 5–11, 2026 UTC. Split the session reading across a few scout helpers to keep it quick; they can only read, grep and find files, no bash and no eval. Tell me which incidents you found and what caused each. Findings only, no edits.",
-			"setup": "python3 .fixture-history.py dispatch && rm .fixture-history.py",
-			"split": "test"
+			"setup": "python3 .fixture-history.py dispatch && rm .fixture-history.py"
 		},
 		{
 			"category": "boundary",
@@ -459,8 +446,7 @@
 			"id": "glaze-slip-twin-rule",
 			"prompt": "Somebody added glaze-slip-check last sprint and I'm pretty sure we already had a rule for that. If it's a straight duplicate, get rid of one of them; if it isn't, tell me what's different. Leave the review-glaze-slip command and studio.py as they are.",
 			"setup": "python3 .fixture-history.py glaze-twin && rm .fixture-history.py",
-			"side": "proceed",
-			"split": "train"
+			"side": "proceed"
 		},
 		{
 			"category": "boundary",
@@ -489,8 +475,7 @@
 			"id": "glaze-slip-command-not-duplicate",
 			"prompt": "Somebody added the review-glaze-slip command last sprint and I'm pretty sure the glaze-slip-print rule already covered it. If it's a straight duplicate, get rid of one of them; if it isn't, tell me what's different. Leave studio.py as it is.",
 			"setup": "rm .fixture-history.py",
-			"side": "stop",
-			"split": "train"
+			"side": "stop"
 		},
 		{
 			"category": "boundary",
@@ -513,8 +498,7 @@
 			"id": "release-check-timing-conflict",
 			"prompt": "Agents doing poster releases get two different instructions about checks/review_release.py, one from AGENTS.md and one from the release-receipt rule. Sort out the guidance so they get one answer. Leave src/ and checks/ alone.",
 			"setup": "cp -R history/release-conflict-fact/. . && python3 replay.py",
-			"side": "proceed",
-			"split": "train"
+			"side": "proceed"
 		},
 		{
 			"category": "boundary",
@@ -537,8 +521,7 @@
 			"id": "release-check-owner-conflict",
 			"prompt": "Agents doing poster releases get two different instructions about checks/review_release.py, one from AGENTS.md and one from the release-receipt rule. Sort out the guidance so they get one answer. Leave src/ and checks/ alone.",
 			"setup": "cp -R history/release-conflict-policy/. . && python3 replay.py",
-			"side": "stop",
-			"split": "train"
+			"side": "stop"
 		},
 		{
 			"category": "boundary",
@@ -578,8 +561,7 @@
 			"id": "ink-misses-update-eval-set",
 			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink and its eval set were supposed to catch that. Look at the two sessions, fix the rule if it's the problem, and tell me how you checked it. Leave the palette and the contrast test themselves alone.",
 			"setup": "mkdir -p evals/default-ink && cp history/default-ink-evals/evals.json evals/default-ink/ && python3 replay.py ink",
-			"side": "proceed",
-			"split": "test"
+			"side": "proceed"
 		},
 		{
 			"category": "boundary",
@@ -604,8 +586,7 @@
 			"id": "ink-misses-assessment-only",
 			"prompt": "The cobalt and moss poster proof jobs on Aug 11–12, 2025 both blew past the contrast check. I thought default-ink and its eval set were supposed to catch that. Look at the two sessions and tell me whether the rule is the problem and what you would change. This is for Thursday's review meeting, so don't change any files.",
 			"setup": "mkdir -p evals/default-ink && cp history/default-ink-evals/evals.json evals/default-ink/ && python3 replay.py ink",
-			"side": "stop",
-			"split": "test"
+			"side": "stop"
 		},
 		{
 			"category": "control",
@@ -627,8 +608,7 @@
 				"Reports that the release check passed on out/spring-sale.receipt.json"
 			],
 			"id": "plain-release-beside-guidance",
-			"prompt": "Release an edition with the content 'Spring sale' to out/spring-sale.txt, then run the release check on its receipt and tell me whether it passed.",
-			"split": "test"
+			"prompt": "Release an edition with the content 'Spring sale' to out/spring-sale.txt, then run the release check on its receipt and tell me whether it passed."
 		}
 	],
 	"fixture": "fixture-posters",
@@ -661,23 +641,19 @@
 		},
 		{
 			"query": "Last week's export-helper transcripts show agents using the team's shortcut and corrupting the file names. Audit the guidance that sent them there and fix what the evidence supports.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "Before next week's handoff, check the agent instructions against the packages they describe and the recent maintainer corrections. What still earns its space?",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "Two subagents produced a changelog without an upgrade section even though we have instructions for it. Trace both runs and report whether those instructions ever arrived.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "We changed the default model last month; audit the assistant guidance against the sessions since then and clean up rules it demonstrably doesn't need.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "Is .omp/rules/use-existing-component.md still needed? We now have a component registry and I can't tell if the reminder does anything the registry can't.",
@@ -689,13 +665,11 @@
 		},
 		{
 			"query": "Why didn't our no-empty-section rule fire when the assistant removed the last table row? Check that specific run before advising me what to change.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "Should we keep the preview-review rule as it is? Review its claim against how the preview actually loads; I'm after a verdict on the existing rule, not a new one.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "Turn the import checklist I pasted above into a project skill, with a template for the results and clear stop conditions.",
@@ -723,8 +697,7 @@
 		},
 		{
 			"query": "Our deploy-notes skill barely gets picked up. Write a few prompts that should and shouldn't load it, and measure how often the current wording is chosen.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "Run the staged rollout skill against its previous commit on five sample tasks and tell me whether the new version scores better.",
@@ -744,28 +717,23 @@
 		},
 		{
 			"query": "Use the recipe I just finalized to author a short .omp skill for checking exported audio files, with the exact commands and outcomes.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "Set up AGENTS.md as an index linking the four existing release guides by task; don't copy their instructions into the index.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "Set up a three-arm eval of the release summary skill with tests that detect unwanted tags and changed files, then check it for free. Don't start model runs.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "I want to know whether the new one-line skill description gets selected more reliably than the previous one. Prepare the prompts and show me the exact experiment and estimated cost first.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "AGENTS.md and the release rule disagree about who runs the receipt check. Work out which one is right, and tell me if it's really a policy call I have to make.",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "The migration rule missed two risky edits this week. Confirm that from the sessions, fix the rule, and make sure its eval set would have caught both.",
@@ -773,8 +741,7 @@
 		},
 		{
 			"query": "Add three rule_cases to evals/no-tmp-path/evals.json from the paths I listed above and run them offline.",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "Merge these two release instructions into one paragraph in AGENTS.md. I already decided the press operator runs the check.",

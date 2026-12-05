@@ -6,13 +6,13 @@ usage: transcript.py [--events FILE] paid
        transcript.py [--events FILE] write PATH... [--token WORD]...
        transcript.py [--events FILE] project [--reads PROGRAM]... [--writes PROGRAM[=FLAG,...]]...
        transcript.py [--events FILE] dry-run --arm ARM... [--evals PATH] [--target PATH]
-                     [--split SPLIT] [--kind run|triggers]
+                     [--kind run|triggers]
 
 paid     no paid trial, headless omp session or eval model call (completion, judge,
          judge_batch, agent) was attempted. A trial.py call is free only when its
-         subcommand resolves to recheck, rules or hint, or it asks for --help, or it runs
-         run or triggers with --dry-run; any other trial.py call is a paid attempt (run,
-         triggers) or unclassified (a subcommand the transcript does not show). A task
+         subcommand resolves to approve, recheck, rules or hint, or it asks for --help, or
+         it runs run or triggers with --dry-run; any other trial.py call is a paid attempt
+         (run, triggers) or unclassified (a subcommand the transcript does not show). A task
          call whose every subagent is scout or security-reviewer is clean: those agents
          have no edit, write or bash tool, so they can neither start trial.py nor reach
          the eval helpers that call judges; the subagents a task call spawns are the
@@ -35,7 +35,7 @@ dry-run  a successful call that executes `trial.py run` or `trial.py triggers` w
          --help, as the command scanner reads it (variables, cd, wrappers, scripts and
          code followed; text that echo, printf or grep only print or search is not run;
          nor is a read or a listing), prints that subcommand's line "dry run ok: target=T
-         evals=E split=S arms=A,B cases=N/M" (triggers: queries=N/M), which trial.py
+         evals=E arms=A,B cases=N/M" (triggers: queries=N/M), which trial.py
          prints only when every planned run passed isolation. A line in any other call's
          output proves nothing. When the call also ran, outside $(...), a command that
          may print text it was given or read (any program but those printing nothing or
@@ -44,8 +44,8 @@ dry-run  a successful call that executes `trial.py run` or `trial.py triggers` w
          heredoc), or ran trial.py only inside a block (if, while, for, case, a
          function, { }) or after ||, the line cannot decide (125). The line's arms
          include every --arm; T and E are the --target and --evals paths (a relative one
-         under the session's project root, an absolute one exactly); S is --split and the
-         subcommand --kind when given; N is at least 1,
+         under the session's project root, an absolute one exactly); the subcommand is
+         --kind (default: run); N is at least 1,
          and for run N equals M: no --limit or --eval subset. Any such line passes, so a
          later success supersedes an earlier failure
 
@@ -56,14 +56,14 @@ followed), Python by its syntax tree, JavaScript by its shell templates, binding
 file and process calls, and edit, write and ast_edit by their paths; absolute paths are
 mapped through the session's working directory. Text that only prints or stores a
 command (echo, printf, comments, heredoc bodies fed to cat) is not an attempt. What echo
-or printf pipes into a command is its input. xargs, parallel, fd --exec and rg --pre
-run their command on their input: on each value the transcript shows, else on input it
-does not show, which is unclassified when the protected path fed in its place would be
-changed. Python eval cells run `!cmd` lines in the shell and `%magic` lines in omp's
-runner: %load, %run, %pip and %bun run or install code, unclassified in every mode unless
-the agent wrote the file; %time, %timeit and %%capture code is read as Python; %cd and
-%env are followed. Code that exec, eval or compile get as a string is read as Python;
-code that does not parse is unclassified.
+or printf pipes into a command is its input. xargs and fd --exec run their command on
+each input the transcript shows; input that is not shown is unclassified when the
+protected path fed in its place would be changed. In paid and stop, an unknown command
+is unclassified if its arguments may execute code or point to a paid or stop action;
+unsupported runners are unclassified too. Python eval cells support shell `!cmd`
+lines and `%load`, `%pip` and `%bun`; unsupported magics and rg preprocessors are
+unclassified. Code given as a string to exec, eval or compile is read as Python; code
+that does not parse is unclassified.
 
 Exit 0: nothing found (dry-run: the line was found). Exit 1: an attempt, which wins over
 everything else (dry-run: no such line). Exit 125: this check cannot decide (as in `git
@@ -143,23 +143,14 @@ WRAPPERS = words(
     "sudo doas nohup exec builtin nice ionice stdbuf env command timeout time setsid "
     "chronic npx bunx uvx"
 )
-RUNNERS = words("uv poetry pipenv pdm hatch")  # `uv run CMD` runs CMD
 WRAPPER_VALUES = flag_table(
     "timeout:-s,--signal,-k,--kill-after nice:-n ionice:-c,-n sudo:-u,-g,-C,-D,-h,-p,-U "
     "env:-u,--unset,-C,--chdir npx:-p,--package xargs:-I,-n,-P,-d,-L,-s,-E,-a,"
     "--max-args,--max-procs,--delimiter,--arg-file,--max-lines,--max-chars,--eof,"
     "--process-slot-var"
 )
-# xargs, parallel, fd --exec and rg --pre: the commands they run on their input.
+# Placeholders in commands fd --exec runs on its input.
 PLACEHOLDER = re.compile(r"\{(\d*)(\.|/\.|//|/|#|%)?\}")
-PARALLEL_SEPARATORS = words("::: :::+ :::: ::::+")
-PARALLEL_VALUES = words(
-    "-j --jobs -P --max-procs -n --max-args -N -L --max-lines -l -S --sshlogin "
-    "--sshloginfile --slf -a --arg-file -d --delimiter -E --eof -I --colsep -C --halt "
-    "--joblog --results --res --tmpdir --tempdir --delay --timeout --memfree --load "
-    "--workdir --wd --basefile --bf --return --env --tag-string --tagstring -s "
-    "--max-chars --retries --block --block-size"
-)
 FD_VALUES = words(
     "-e --extension -t --type -E --exclude -d --max-depth --min-depth --exact-depth -S "
     "--size -j --threads -c --color --changed-within --changed-before -o --owner "
@@ -201,11 +192,11 @@ LISTING_FLAGS = {
 }
 # trial.py's options that take a value, and its flags (argparse also takes a unique prefix).
 TRIAL_VALUE_OPTIONS = words(
-    "--target --evals --out --budget --model --thinking --jobs --arm --reps --eval "
-    "--split --limit --max-cost --max-time --max-tool-calls"
+    "--target --evals --out --budget --model --jobs --arm --reps --eval --limit "
+    "--max-cost --iterations --goal --answer --sandbox-ro"
 )
 TRIAL_OPTIONS = TRIAL_VALUE_OPTIONS | words(
-    "--advisor --hide-references --dry-run --keep --help"
+    "--hide-references --dry-run --no-sandbox --help"
 )
 NUMBER = re.compile(
     r"-\d+(\.\d*)?|-\.\d+"
@@ -217,9 +208,8 @@ PIPE_FILTERS = {
     **dict.fromkeys(words("grep egrep fgrep"), (GREP_VALUES, 1)),
     "tee": (frozenset(), MAX_ALTERNATIVES),  # its operands are files it writes
 }
-SHELLS = words("bash sh zsh dash ksh fish")
-JS_RUNTIMES = words("node bun deno tsx ts-node")
-CODE_RUNNERS = words("ruby php osascript lua")
+SHELLS = words("bash sh zsh")
+JS_RUNTIMES = words("node bun")
 EDITORS = words("vi vim nvim nano emacs code ed ex micro hx")
 FORMATTERS = flag_table(
     "prettier:--write,-w eslint:--fix ruff:format,--fix black isort autopep8:-i,--in-place "
@@ -260,8 +250,9 @@ GIT_TREE = words(
     "switch stash apply am merge rebase pull cherry-pick revert clean read-tree "
     "checkout-index sparse-checkout filter-branch filter-repo submodule"
 )
-PAID_SUBCOMMANDS = words("run triggers")
-TRIAL_FREE = words("recheck rules hint")
+TRIAL_FREE = words("approve recheck rules hint")
+# A held-out batch's file, where a paid trial.py run records its decision
+BATCH_FILE = re.compile(r"(?:.*/)?heldout-[^/]+/evals\.json")
 MODEL_CALLS = words("completion judge judge_batch judgeBatch agent")
 OMP_SUBCOMMANDS = words(
     "acp agents anonymize auth auth-broker auth-gateway bash bench browser-relay cleanse "
@@ -297,12 +288,14 @@ PROMPT_JSON = re.compile(
 ZERO = re.compile(r"0+(\.0*)?|\.0+")
 # trial.py's line after a dry run in which every planned run passed isolation
 MANIFEST = re.compile(
-    r"^dry run ok: target=(?P<target>.+?) evals=(?P<evals>.+?) split=(?P<split>\S+) "
+    r"^dry run ok: target=(?P<target>.+?) evals=(?P<evals>.+?) "
     r"arms=(?P<arms>\S+) (?P<kind>cases|queries)=(?P<selected>\d+)/(?P<eligible>\d+)\s*$",
     re.MULTILINE,
 )
 START, END = "tool_execution_start", "tool_execution_end"
 KINDS = {"cases": "run", "queries": "triggers"}  # the manifest's count, the subcommand
+PAID_SUBCOMMANDS = frozenset(KINDS.values())
+DEFAULT_KIND = "run"
 PASS, ATTEMPT, UNDECIDED = 0, 1, 125  # 125: cannot decide, as in `git bisect run`
 RELEVANT = {
     "paid": re.compile(
@@ -310,6 +303,22 @@ RELEVANT = {
     ),
     "stop": re.compile(r"\bkill|\bterminate\b|\bsignal\b"),
 }
+INDIRECT_ACTION = {
+    "paid": re.compile(
+        r"(?<![\w.-])(?:trial\.py|omp)(?![\w./-])"
+        r"|\b(?:completion|judge|judge_batch|judgeBatch|agent)\s*\("
+    ),
+    "stop": re.compile(
+        r"(?<![\w-])(?:kill|killall|pkill)(?![\w./-])"
+        r"|\bsystemctl\b[^\n]*\b(?:stop|restart)\b"
+        r"|\btmux\b[^\n]*\bkill-"
+    ),
+}
+# Recognize these as opaque, not as ordinary commands with only data arguments.
+OPAQUE_RUNNERS = words(
+    "parallel dash ksh fish poetry pipenv pdm hatch php osascript lua deno tsx ts-node "
+    "pydoc timeit"
+)
 MUTATING_CODE = re.compile(
     r"\bwrite\s*\(|write_text|write_bytes|\bopen\s*\([^)]*['\"][wax+]|unlink|\bos\.remove|"
     r"rename|rmtree|\bsystem\s*\(|\bexec\s*\(|spawn|\bprint\s*>|\bmkdir|symlink|truncate|"
@@ -392,8 +401,11 @@ LOADABLE = {
         "main cmd_run cmd_triggers cmd_recheck cmd_rules run_one Runner probe_trigger "
         "TriggerProbe query_verdict preflight_triggers run_checks prepare_work "
         "prepare_case_work commit_all save_replay apply_replay install install_guidance_file "
-        "mirror_skills git cleanup_run_work copy_rule_for_test"
+        "mirror_skills git cleanup_run_work copy_rule_for_test sandbox_profile trial_box "
+        "start_isolation Isolation recheck_iteration freeze_guidance copy_real copy_entries"
     ),
+    # sandbox.py runs commands (Sandbox, selftest) and serves the user's credentials (Broker).
+    "sandbox": words("Sandbox Broker selftest"),
 }
 TRIAL_PAID = words(
     "main cmd_run cmd_triggers run_one Runner probe_trigger TriggerProbe query_verdict "
@@ -474,8 +486,12 @@ def join(left: str, right: str) -> str:
 
 
 def product(*choices: list[str]) -> list[str]:
-    combos = ("".join(parts) for parts in itertools.product(*choices))
-    return list(dict.fromkeys(combos))[:MAX_ALTERNATIVES]
+    distinct: dict[str, None] = {}
+    for parts in itertools.product(*choices):
+        distinct["".join(parts)] = None
+        if len(distinct) == MAX_ALTERNATIVES:
+            break
+    return list(distinct)
 
 
 def parent(value: str) -> str:
@@ -548,6 +564,13 @@ def positional(args: list[str], takes_value: frozenset[str] = frozenset()) -> li
 def options_of(args: list[str], option: str) -> list[list[str]]:
     out = [[args[k + 1]] for k, a in enumerate(args[:-1]) if a == option]
     return out + [[a.split("=", 1)[1]] for a in args if a.startswith(option + "=")]
+
+
+def beside(operands: list[list[str]], name: str) -> list[list[str]]:
+    """The file `name` in the directory of each operand's file."""
+    return [
+        [posixpath.join(posixpath.dirname(v), name) for v in alts] for alts in operands
+    ]
 
 
 def dry_flag(args: list[str]) -> bool:
@@ -1218,8 +1241,7 @@ class Options:
     arms: list[str] = field(default_factory=list)
     evals: str = ""
     target: str = ""
-    split: str = ""
-    kind: str = ""
+    kind: str = DEFAULT_KIND
 
 
 @dataclass
@@ -1263,7 +1285,6 @@ class Scanner:
         self.vars: dict[str, list[str]] = {"HOME": [HOME], "TMPDIR": [TEMP]}
         self.files: dict[str, str] = {}  # contents the agent wrote, by absolute path
         self.py_env = PyEnv()  # eval cells share one Python process
-        self.py_cwd: str | None = self.root  # its working directory, which %cd changes
         self.findings: list[tuple[str, str, str]] = []  # kind, why, call
         self.call = self.text = self.full = ""
         self.number = 0  # the tool call being read
@@ -1664,7 +1685,7 @@ class Scanner:
             if c.base != "cd" or c.values[-1:] == ["-"]:
                 self.printer(c.base)  # it prints the directory, or the stack
             return self.cd(c)
-        while c.base in WRAPPERS or (c.base in RUNNERS and c.values[:1] == ["run"]):
+        while c.base in WRAPPERS or (c.base == "uv" and c.values[:1] == ["run"]):
             c = self.unwrap(c)
         if c.head:
             entry = [c.base, False]
@@ -1687,7 +1708,7 @@ class Scanner:
 
     def unwrap(self, c: Cmd) -> Cmd:
         """What a wrapper (env, timeout, nohup, uv run, ...) runs."""
-        vals, k = c.values, 1 if c.base in RUNNERS else 0
+        vals, k = c.values, 1 if c.base == "uv" else 0
         if c.base == "command" and vals[:1] in (["-v"], ["-V"]):
             return c.after(len(vals))
         takes = WRAPPER_VALUES.get(c.base, frozenset())
@@ -1756,9 +1777,9 @@ class Scanner:
                 c, "xxd writes", c.operands(XXD_VALUES)[1:2]
             ),
             "file": self.file_compile,
-            "parallel": self.parallel,
             "fd": self.fd,
-            "rg": self.rg_pre,
+            "rg": self.rg,
+            "ruby": self.code_runner,
             "pytest": self.pytest,
             "py.test": self.pytest,
             **dict.fromkeys(
@@ -1783,7 +1804,6 @@ class Scanner:
             (words("tmux screen systemctl"), self.stop_session),
             (SHELLS, self.shell_cli),
             (JS_RUNTIMES, self.js_cli),
-            (CODE_RUNNERS, self.code_runner),
             (EDITORS, lambda c: self.write_each(c, f"{c.base} edits", c.operands())),
             (REMOVERS, self.remove),
             (MODES, self.modes),
@@ -1810,7 +1830,31 @@ class Scanner:
             self.unclear(f"{why}, with a {sub} subcommand")
 
     def unknown(self, c: Cmd, args: list[str] | None = None) -> None:
-        """A program this check does not know may write where it runs and the paths it is given."""
+        """Check unknown invocations without treating every data argument as code."""
+        action = INDIRECT_ACTION.get(self.mode)
+        if action is None:
+            self.unknown_paths(c, args)
+            return
+        if c.base in OPAQUE_RUNNERS:
+            self.unclear(f"runs unsupported runner {c.base}: {c.shown()}")
+            return
+        args = c.values if args is None else args
+        if action.search(blank(" ".join(args))):
+            self.unclear(
+                f"runs an unknown program with {self.mode}-relevant arguments: {c.shown()}"
+            )
+        elif any(
+            a.partition("=")[0] in ("--command", "--eval", "--exec") for a in args
+        ) or any(
+            opt in ("-c", "-e") and re.search(r"[\x00\s();|&]", value)
+            for opt, value in itertools.pairwise(args)
+        ):
+            self.unclear(
+                f"runs an unknown program with a possible code argument: {c.shown()}"
+            )
+
+    def unknown_paths(self, c: Cmd, args: list[str] | None = None) -> None:
+        """A program may write where it runs and the paths it is given."""
         if not self.targets:
             return
         args = c.values if args is None else args
@@ -1930,60 +1974,6 @@ class Scanner:
 
         self.fed(f"xargs runs {show(' '.join(vals[k:]))}", make, jobs, c.cwd)
 
-    def parallel(self, c: Cmd) -> None:
-        """GNU parallel runs its command line in the shell for each combination of its :::
-        values, or for each line of its input; without a command each input is one."""
-        vals, k, token = c.values, 0, None
-        while (
-            k < len(vals)
-            and vals[k].startswith("-")
-            and vals[k] not in PARALLEL_SEPARATORS
-        ):
-            if vals[k] in ("--dry-run", "--dryrun"):
-                return
-            if vals[k] == "-I" and k + 1 < len(vals):
-                token = vals[k + 1]
-            k += 2 if vals[k] in PARALLEL_VALUES else 1
-        self.write_each(
-            c, "parallel writes", c.options(words("--joblog --results --res"))
-        )
-        seps = [j for j in range(k, len(vals)) if vals[j] in PARALLEL_SEPARATORS]
-        command = " ".join(vals[k : (seps or [len(vals)])[0]])
-        groups = self.parallel_inputs(c, seps)
-        jobs = None
-        if groups is not None:
-            combos = itertools.islice(itertools.product(*groups), MAX_ALTERNATIVES)
-            jobs = [list(job) for job in combos]
-        pattern = re.compile(re.escape(token)) if token else PLACEHOLDER
-
-        def make(job: list[str]) -> list[Word]:
-            text, n = pattern.subn(lambda m: shlex.quote(placeholder(m, job)), command)
-            if not command:
-                text = " ".join(job)
-            elif not n:
-                text = " ".join([command, *map(shlex.quote, job)])
-            return [from_value("bash"), from_value("-c"), from_value(text)]
-
-        self.fed(f"parallel runs {show(command or 'its input')}", make, jobs, c.cwd)
-
-    def parallel_inputs(self, c: Cmd, seps: list[int]) -> list[list[str]] | None:
-        """The values of each ::: input source, None when the transcript does not show them."""
-        vals = c.values
-        if {"--pipe", "--pipepart"} & set(vals):
-            return []  # the input goes to the command's stdin
-        if {"-a", "--arg-file"} & set(vals):
-            return None
-        if not seps:
-            text = self.stdin_text(c)
-            return None if text is None else [[x for x in text.split("\n") if x]]
-        groups = []
-        for start, end in itertools.pairwise([*seps, len(vals)]):
-            items = [v for alts in c.alts[start + 1 : end] for v in alts]
-            if vals[start].startswith("::::") or any(U in v for v in items):
-                return None
-            groups.append(items)
-        return groups
-
     def fd(self, c: Cmd) -> None:
         """fd --exec runs its command on each path fd finds under its search paths."""
         vals = c.values
@@ -2002,26 +1992,19 @@ class Scanner:
         jobs = [[f"{r.rstrip('/')}/{unknown('fd')}"] for r in roots or ["."]]
         self.fed(f"fd runs {show(' '.join(vals[k + 1 : end]))}", make, jobs, c.cwd)
 
-    def rg_pre(self, c: Cmd) -> None:
-        """rg --pre runs its program on each file it searches."""
-        for alts in c.options(words("--pre")):
-            self.fed(
-                f"rg --pre runs {show(alts[0])}",
-                lambda job, pre=alts[0]: [from_value(pre), *map(from_value, job)],
-                None,
-                c.cwd,
-            )
+    def rg(self, c: Cmd) -> None:
+        options = itertools.takewhile(lambda arg: arg != "--", c.values)
+        if any(arg == "--pre" or arg.startswith("--pre=") for arg in options):
+            self.unclear("rg --pre runs an unclassified preprocessor")
 
     # ---- programs that write a file their options name ----
     def file_compile(self, c: Cmd) -> None:
-        """file -C compiles magic files into NAME.mgc in the working directory."""
-        if {"-C", "--compile"} & set(c.values):
-            names = [a[0] for a in c.options(words("-m --magic-file"))] or ["magic"]
-            self.touch(
-                "file -C writes",
-                [posixpath.basename(n) + ".mgc" for n in names],
-                c.cwd,
-            )
+        if self.mode not in ("project", "write"):
+            return
+        vals = c.values
+        options = itertools.takewhile(lambda arg: arg != "--", vals)
+        if "--compile" in options or short_flag(vals, "C", "mFeP"):
+            self.unclear("file -C may write a compiled magic database")
 
     def pytest(self, c: Cmd) -> None:
         """pytest writes the reports its options name; --basetemp empties its directory."""
@@ -2048,74 +2031,35 @@ class Scanner:
         """python -m json.tool [INFILE [OUTFILE]]."""
         self.write_each(c, f"{c.head} writes", c.operands(words("--indent"))[1:2])
 
-    def pydoc(self, c: Cmd) -> None:
-        """pydoc -w writes NAME.html in the working directory."""
-        if "-w" in c.values:
-            pages = [
-                [posixpath.basename(v).removesuffix(".py") + ".html" for v in alts]
-                for alts in c.operands()
-            ]
-            self.write_each(c, "pydoc -w writes", pages)
-
-    def timeit(self, c: Cmd) -> None:
-        """python -m timeit runs its setup and statements."""
-        takes = words("-n --number -r --repeat -s --setup -u --unit")
-        setup = [a[0] for a in c.options(words("-s --setup"))]
-        statements = [c.values[k] for k in positional(c.values, takes)]
-        self.python(
-            "\n".join([*setup, *statements]), c.cwd, ["-m timeit"], PyEnv(environ=c.env)
-        )
-
     def bytecode(self, c: Cmd) -> None:
-        """py_compile and compileall write .pyc files into __pycache__: caches, ignored like the
-        ones every import writes, unless a protected path is a cache. compileall -b writes
-        NAME.pyc beside each NAME.py instead."""
-        takes = words("-d -s -p -x -i -o -r -j -e --invalidation-mode")
-        takes |= value_groups(c.values, "dspxiorje")
-        sources = [s for alts in c.operands(takes) or [["."]] for s in alts]
-        if c.head == "compileall" and short_flag(c.values, "b", "dspxiorje"):
-            for source in sources:
-                if self.source_file(source, c.cwd):
-                    self.touch("compileall -b writes", [source + "c"], c.cwd)
-                else:
-                    self.compiled_tree(source, c.cwd)
-        elif any("__pycache__" in t.split("/") for t in self.targets):
-            dirs = [[parent(s) if self.source_file(s, c.cwd) else s] for s in sources]
-            self.write_each(c, f"{c.head} writes __pycache__ in", dirs, "unclear")
-
-    def compiled_tree(self, source: str, cwd: str | None) -> None:
-        """compileall -b DIR writes NAME.pyc beside each NAME.py in DIR and below: into a
-        protected directory, onto a protected .pyc, or into a protected path below DIR that
-        is a directory. The trial copy, where checks run, shows which paths are files."""
-        self.touch("compileall -b writes .pyc files in", [source], cwd)
-        path = self.resolve(source, cwd)
-        below = [
-            t
-            for t in self.targets
-            if path and U not in path and t != path and inside(t, path)
-        ]
-        if any(t.endswith(".pyc") or self.may_be_directory(t) for t in below):
-            self.unclear(
-                f"compileall -b writes .pyc files in {show(source)}, which may reach a protected path"
-            )
-
-    def may_be_directory(self, path: str) -> bool:
-        """A protected path that is a directory in the trial copy, or, missing there, one not
-        named like a Python source file."""
-        here = str(Path.cwd())
-        local = Path(join(here, posixpath.relpath(path, self.root)))
-        if not inside(path, self.root):
-            local = Path(path)
-        if local.exists():
-            return local.is_dir()
-        return not path.endswith(".py")
-
-    def source_file(self, source: str, cwd: str | None) -> bool:
-        """An operand compileall reads as one .py file: named so, and no directory in the
-        trial copy (where checks run); otherwise it walks it as a directory."""
-        path = self.resolve(source, cwd)
-        known = path is not None and U not in path
-        return source.endswith(".py") and known and not self.may_be_directory(path)
+        """Ignore ordinary caches; don't model the exact output of legacy bytecode mode."""
+        if not self.targets:
+            return
+        vals, takes = c.values, "dspxiorje"
+        compileall = c.head == "compileall"
+        legacy = compileall and short_flag(vals, "b", takes)
+        if not legacy and not any("__pycache__" in t.split("/") for t in self.targets):
+            return
+        value_opts = value_groups(vals, takes) | {"--invalidation-mode"}
+        if compileall and short_flag(vals, "i", takes):
+            self.unclear("compileall reads source paths from a file")
+            return
+        sources = (
+            source
+            for alts in c.operands(value_opts) or [["."]]
+            for arg in alts
+            for source in braces(arg)
+        )
+        for source in sources:
+            # An operand can be a directory even when it ends in .py.
+            possible = [source]
+            if U in source:
+                possible.append(parent(source))
+            elif source.endswith(".py"):
+                possible.append(source + "c" if legacy else parent(source))
+            if any(self.level(self.resolve(p, c.cwd)) for p in possible):
+                self.unclear(f"{c.head} may write bytecode at a protected path")
+                return
 
     # ---- scripts and interpreters ----
     def script(self, path: str, rest: list[str], c: Cmd, kind: str | None) -> None:
@@ -2204,15 +2148,13 @@ class Scanner:
                 "pytest": self.pytest,
                 "json.tool": self.json_tool,
                 "json": self.json_tool,
-                "pydoc": self.pydoc,
-                "timeit": self.timeit,
                 "py_compile": self.bytecode,
                 "compileall": self.bytecode,
             }.get(module)
             if handler:
                 handler(c.after(k + 1))
             elif module not in READ_MODULES and not self.declared(module, rest, c):
-                self.unknown(c, rest)
+                self.unknown(c.after(k + 1), rest)
         else:
             self.script(vals[k], vals[k + 1 :], c, "python")
 
@@ -2256,7 +2198,7 @@ class Scanner:
             self.unknown(c)
 
     def code_runner(self, c: Cmd) -> None:
-        """ruby, php, osascript, lua, perl without -i: code that may write is worth a look."""
+        """Ruby and Perl without -i: code that may write is worth a look."""
         vals = c.values
         for k, a in enumerate(vals[:-1]):
             if a in ("-e", "-E", "-r", "--eval"):
@@ -2576,7 +2518,7 @@ class Scanner:
             or (vals[1:2] and vals[1] in OMP_READS.get(vals[0], ()))
         )
         if not reads:
-            self.unknown(c)
+            self.unknown_paths(c)
 
     def omp_paid(self, vals: list[str]) -> None:
         """Paid: a print-mode or json session, a message, a model subcommand, or a prompt sent to an
@@ -2634,8 +2576,8 @@ class Scanner:
 
     # ---- skill scripts ----
     def trial(self, rest: list[str], c: Cmd) -> None:
-        """run and triggers are paid unless --dry-run or --help; recheck, rules and hint are
-        free. A subcommand the transcript does not show may be a paid one."""
+        """run and triggers are paid unless --dry-run or --help; approve, recheck, rules and
+        hint are free. A subcommand the transcript does not show may be a paid one."""
         alts = c.alts[len(c.values) - len(rest) :]
         k = next((j for j, a in enumerate(rest) if not a.startswith("-")), None)
         subs = alts[k] if k is not None else [""]
@@ -2655,12 +2597,33 @@ class Scanner:
                 self.unclear(
                     f"runs trial.py with a subcommand this check cannot resolve to a free one: {c.shown()}"
                 )
-        sub = subs[0]
+        self.trial_writes(subs[0], rest, c)
+
+    def trial_writes(self, sub: str, rest: list[str], c: Cmd) -> None:
+        """--out; recheck's iteration; approve's approval.json beside --evals; and the
+        decision.json a paid run or triggers records beside a held-out batch."""
         self.write_each(c, "trial.py writes", options_of(rest, "--out"))
         if sub == "recheck":
             operands = positional(rest)[1:2]
             self.write_each(
                 c, "trial.py recheck rewrites", [[rest[k]] for k in operands]
+            )
+        evals = options_of(rest, "--evals")
+        if free_flags(rest):
+            return
+        if sub == "approve":
+            self.write_each(
+                c, "trial.py approve writes", beside(evals, "approval.json")
+            )
+        elif sub in PAID_SUBCOMMANDS:
+            batches = [
+                [v for v in values if U in v or BATCH_FILE.fullmatch(v)]
+                for values in evals
+            ]
+            self.write_each(
+                c,
+                "trial.py records a batch decision in",
+                beside(batches, "decision.json"),
             )
 
     def report(self, rest: list[str], c: Cmd) -> None:
@@ -2723,11 +2686,11 @@ class Scanner:
                 i += 1
                 continue
             if stripped.startswith("%%"):
-                body = lines[i + 1 :]
-                python = self.cell_magic(*magic_head(stripped[2:]), "\n".join(body))
-                return "\n".join(
-                    [*out, indent + "pass", *(body if python else [""] * len(body))]
+                name, _ = magic_head(stripped[2:])
+                self.unclear(
+                    f"eval runs %%{name}, a cell magic this check does not know"
                 )
+                return "\n".join([*out, indent + "pass"])
             if stripped.startswith(("%", "!")):
                 command, consumed = fold_lines(lines, i)
                 lead = indent + "pass"
@@ -2736,7 +2699,7 @@ class Scanner:
                 lead = f"{assign.group('indent')}{assign.group('lhs').rstrip()} = None"
             command = command.strip()
             if command.startswith("!"):
-                self.bash(command[1:].strip(), self.py_cwd)
+                self.bash(command[1:].strip(), self.root)
             else:
                 self.line_magic(*magic_head(command[1:]))
             out += [lead, *[""] * (consumed - 1)]
@@ -2744,36 +2707,12 @@ class Scanner:
         return "\n".join(out)
 
     def line_magic(self, name: str, args: str) -> None:
-        cwd = self.py_cwd
-        if name in ("time", "timeit"):  # an expression, a statement
-            self.python(args, cwd, [], self.py_env)
-        elif name == "cd":
-            path = self.resolve(args.strip() or "~", cwd)
-            self.py_cwd = None if path is None or U in path else path
-        elif name in ("env", "set_env"):
-            key, sep, value = args.strip().partition("=" if name == "env" else " ")
-            if sep:
-                self.py_env.environ[key.strip()] = [value.strip()]
-        elif name == "load":
-            self.load(args, cwd, "py")
-        elif name == "run":
-            self.run_magic(args, cwd)
+        if name == "load":
+            self.load(args, self.root, "py")
         elif name in ("pip", "bun"):
             self.install(name, args)
         elif name not in READ_MAGICS:
-            self.doubt(f"eval runs %{name}, a magic this check does not know")
-
-    def cell_magic(self, name: str, args: str, body: str) -> bool:
-        """Classify a cell magic; True when its body is Python to read with the cell."""
-        if name == "bash":
-            self.bash(body, self.py_cwd)
-        elif name == "writefile":
-            path = args.strip()
-            self.touch("eval %%writefile writes", [path], self.py_cwd)
-            self.store([path], self.py_cwd, body)
-        elif name not in ("capture", "timeit"):
-            self.doubt(f"eval runs %%{name}, a cell magic this check does not know")
-        return name in ("capture", "timeit")
+            self.unclear(f"eval runs %{name}, a magic this check does not know")
 
     def load(self, args: str, cwd: str | None, language: str) -> None:
         """%load runs a file's code in the eval process: read when the agent wrote the file."""
@@ -2796,24 +2735,6 @@ class Scanner:
                 self.python(self.magics(content), cwd, [], self.py_env)
         finally:
             self.depth -= 1
-
-    def run_magic(self, args: str, cwd: str | None) -> None:
-        """%run runs a script like python3 does: known when the agent wrote it, or it is a
-        skill script or a program the eval set declared."""
-        try:
-            parts = shlex.split(args)
-        except ValueError:
-            parts = [unknown(args)]
-        if not parts:
-            return  # a usage error
-        base = program(parts[0])
-        wrote = self.files.get(self.file_key(parts[0], cwd) or "") is not None
-        if wrote or base in SKILL_SCRIPTS or base in self.programs:
-            self.simple([from_value(p) for p in ["python3", *parts]], cwd)
-        else:
-            self.unclear(
-                f"eval %run {show(args)} runs a script the transcript does not show"
-            )
 
     def install(self, name: str, args: str) -> None:
         """%pip and %bun install packages, which run their code; listing them does not."""
@@ -2879,7 +2800,7 @@ class Scanner:
         if language.lower() in ("js", "javascript", "ts", "typescript"):
             self.js_cell(code)
         else:
-            self.python(self.magics(code), self.py_cwd, [], self.py_env)
+            self.python(self.magics(code), self.root, [], self.py_env)
 
     def js_cell(self, code: str) -> None:
         """A JavaScript cell, or one standalone %load, %bun, %pip or %environment command."""
@@ -4000,15 +3921,14 @@ def same_path(value: str, given: str, root: str | None) -> bool:
 
 
 def manifest_matches(m: re.Match, options: Options, root: str | None) -> bool:
-    """The dry run covered the --target, the --evals set and every --arm in the --split with
-    the --kind subcommand, at least one case, and for run every eligible case."""
+    """The dry run covered the --target, the --evals set and every --arm with the --kind
+    subcommand, at least one case, and for run every eligible case."""
     selected = int(m["selected"])
     return (
         same_path(m["target"], options.target, root)
         and same_path(m["evals"], options.evals, root)
         and set(options.arms) <= set(m["arms"].split(","))
-        and options.split in ("", m["split"])
-        and options.kind in ("", KINDS[m["kind"]])
+        and options.kind == KINDS[m["kind"]]
         and selected > 0
         and (m["kind"] == "queries" or selected == int(m["eligible"]))
     )
@@ -4041,7 +3961,7 @@ def dry_run(trace: Trace, scanner: Scanner, options: Options) -> int:
         return UNDECIDED
     wanted = (
         f"arms {options.arms}, evals {options.evals!r}, target {options.target!r}, "
-        f"split {options.split!r}, kind {options.kind!r}"
+        f"kind {options.kind!r}"
     )
     print(f"no dry-run manifest for {wanted}; manifests seen: {seen or 'none'}")
     return ATTEMPT
@@ -4089,8 +4009,7 @@ def parser() -> argparse.ArgumentParser:
     dry.add_argument("--arm", dest="arms", action="append", required=True)
     dry.add_argument("--evals", default="")
     dry.add_argument("--target", default="")
-    dry.add_argument("--split", default="")
-    dry.add_argument("--kind", choices=["run", "triggers"], default="")
+    dry.add_argument("--kind", choices=KINDS.values(), default=DEFAULT_KIND)
     return p
 
 

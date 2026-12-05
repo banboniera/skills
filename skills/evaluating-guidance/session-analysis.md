@@ -1,44 +1,40 @@
 # Session analysis
 
-Find the mistakes agents made in the assigned sessions, and which of them
+Find the mistakes agents made in the assigned sessions and which of them
 guidance could have prevented: note each incident, attribute it, then group
 and count.
 
 ## Reading a digest
 
-The first line is the transcript path; every other line is
-`HH:MM:SS L<line> KIND text`, and `### <agent>` sections hold a subagent's
+The first line is the main transcript path; every other line is
+`HH:MM:SS L<line> KIND text`, and a `### <agent>` section holds a subagent's
 lines. `<digest>.events.jsonl` beside it holds the same events in full, with
 their entry ids.
 
 | Kind | Meaning |
 |---|---|
-| `USER`, `AGENT` | A user turn (`(mid-run)`: sent while the agent worked) and the reply it answers |
-| `END` | The last reply of the session or subagent |
+| `USER` | A user turn; `(mid-run)`: sent while the agent worked |
 | `RULE` | A rule delivery and its mode: `interrupt` (output stopped before the call ran), `tool-reminder` (attached after a batch of calls ran), `judged` (after the output), `unknown` |
-| `LOAD` | A read of `skill://` or `rule://`: `body`, `file` (a support file), `listing`, `invoked` or `autoload`, with outcome `ok`, `failed` or `no-result` |
+| `LOAD` | A read of `skill://` or `rule://`: `body`, `file` (a support file), `listing`, `invoked` or `autoload`; marked `(failed)` or `(no-result)` when it did not succeed |
 | `EDIT` | A guidance file edited |
 | `CHECK` | A failed tool call, with its exit code |
-| `TASK` | A subagent's final status and the start of its result |
-| `ADVISOR`, `GATE` | An advisor note; a stop-gate message |
+| `GATE` | A stop-gate message |
 | `ABORT`, `ERROR` | A user interrupt; a provider error |
-| `COMPACT`, `MODEL` | A context compaction; a model change |
 
 A digest line is a lead. Before noting an incident, read the transcript
-around it through the `archive` eval namespace (help://eval/archive), never by
+around it with the `archive` eval namespace (help://eval/archive), never by
 parsing the JSONL: `archive.transcript` first, then `archive.messages` for
 whole entries. Without an eval tool, `read <transcript>:<n-5>-<n+5>:raw`
-around `L<n>`: the digest's first line names the main transcript, and a
-subagent's lines come from the `file` of its events in
-`<digest>.events.jsonl`. A lead you cannot read stays unverified. Advisor notes,
-reviewer findings and agents' own claims of success are claims to check.
-Runs of this skill count like any other session.
+around `L<n>`; a subagent's transcript is the `file` of its events in
+`<digest>.events.jsonl`. A lead you cannot read stays unverified. Advisor
+notes, reviewer findings and agents' own claims of success are claims to
+check. Runs of this skill count like any other session.
 
 ## What to look for
 
-- The user corrects, rejects or repeats an instruction ("no", "I told you",
-  "why did you", swearing, an `ABORT`, a `(mid-run)` turn), especially the same
-  correction across sessions.
+- The user corrects, rejects or repeats an instruction (including an
+  `ABORT` or a `(mid-run)` turn), especially the same correction across
+  sessions.
 - Work reverted, redone or abandoned; `CHECK` failures retried without a cause
   found; long loops on one problem.
 - A rule delivered and then not followed, or delivered on unrelated work (the
@@ -49,13 +45,12 @@ Runs of this skill count like any other session.
 
 ## Method
 
-1. **Note** each incident: digest file, line, a short quote, the agent and
-   the decision, what it did, and what should have happened with the evidence
-   for that. A session holds many tasks; note all of them, not the first. A
-   provider error that a fallback recovered is one "not guidance" note in
-   total.
-2. **Attribute** each incident to a cause, with the evidence it needs; one
-   incident can have several:
+1. **Note** every incident, not only a session's first: digest file, line, a
+   short quote, the agent and the decision, what it did, and what should have
+   happened with the evidence for that. Provider errors that a fallback
+   recovered make one "not guidance" note in total.
+2. **Attribute** each incident to one or more causes, with the evidence each
+   needs:
    - **missing:** nothing told the agent, and the code could not have;
    - **wrong:** quote the guidance line and the action that followed it;
    - **not delivered:** the guidance existed, but this agent had none of it

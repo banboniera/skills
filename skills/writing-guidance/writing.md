@@ -4,18 +4,17 @@
 
 - Keep a line only if an agent acts differently, and correctly, because it
   read it, and could not find it in the code, configs, `--help` or check
-  output within a minute. Cut repository tours, restated code and generic
-  advice.
-- Cut instructions the model follows anyway. When unsure, measure with a
-  micro-test (`skill://testing-guidance/micro-tests.md`) instead of arguing.
-- A claim a check (test, lint, type, hook) can decide belongs to the check.
+  output within a minute. Cut repository tours, restated code, generic advice
+  and instructions the model follows anyway; when unsure, measure with a
+  micro-test (`skill://testing-guidance/micro-tests.md`).
 - Name the exact path, command, type, boundary and exception.
 - One home per fact; elsewhere, point to it. One term per concept.
 - Rewrite instead of appending, and delete what the change makes redundant.
 - Shortening check: before cutting, list the commands, flags, paths, caps,
-  conditions, exceptions and reasons the text carries, and confirm each
-  survives the draft. Cut repetition and wordy phrasing; when nothing can go
-  without losing one of them, leave the text unchanged and say so.
+  conditions, exceptions, approval and safety gates, and non-obvious reasons
+  the text carries, and confirm each survives the draft. Cut repetition and
+  wordy phrasing; when nothing can go without losing one of them, leave the
+  text unchanged and say so.
 - No time-relative words ("new", "currently", "for now").
 
 ## Form follows the failure
@@ -28,26 +27,26 @@
 | knows the rule and skips it under pressure | a check or an interrupting rule; in prose, the rule with each excuse it gave and the answer |
 | never saw the guidance | a home or trigger that reaches it |
 
-- Say what to do. A prohibition names the unwanted act and makes it more
-  likely; keep "never" for hard guardrails and pair it with the alternative.
-- A real exception gets its own conditional. "Unless it matters" reopens the
+- Say what to do. Naming an unwanted act makes it more likely: keep "never"
+  for hard guardrails and pair it with the alternative.
+- Give a real exception its own conditional. "Unless it matters" reopens the
   rule, and "this does not apply to X" still suppresses X: restructure so the
   rule cannot reach X.
-- Plain imperative, with the reason when it is not obvious; capitals and
-  repeated MUST add nothing.
-- Fragile or order-dependent steps get the exact command or a script; steps
-  with several valid ways get the goal, the constraints and the criterion.
-- One complete example from a real case beats several fragments.
+- Write plain imperatives, with the reason when it is not obvious; capitals
+  and repeated MUST add nothing.
+- Give fragile or order-dependent steps the exact command or a script; give
+  steps with several valid ways the goal, the constraints and the criterion.
+- Use one complete example from a real case, not several fragments.
 
 ## Procedures
 
 - Open with the goal: what is true when the work is done, so the agent knows
   when to stop.
-- Each step ends on something the agent can check ("every caller listed with
-  file:line", not "understand the callers"); how much it demands sets how
+- End each step on something the agent can check ("every caller listed with
+  file:line", not "understand the callers"); what the check demands sets how
   deep the agent digs.
-- Every repeat has a cap the agent can count (iterations, money, time) and
-  says what to do at the cap: report what is left. "Until it works" is not a
+- Give every repeat a cap the agent can count (iterations, money, time) and
+  say what to do at the cap: report what is left. "Until it works" is not a
   cap.
 - If a step is still rushed, move the later steps behind a context boundary:
   a subagent, or a file read only after the step.
@@ -58,8 +57,8 @@
   needs; move what only some paths need into a file one link deep, and say in
   the link sentence when to read it.
 - Keep a concept's rules and exceptions under one heading.
-- A word the model already knows (*tracer bullet*, *red*, *seam*) carries a
-  behavior in one token; reuse it instead of describing the behavior again.
+- Reuse a word the model already knows (*tracer bullet*, *red*, *seam*)
+  instead of describing its behavior again.
 
 ## Where it belongs
 
@@ -76,7 +75,7 @@
 | What advisors review | `WATCHDOG.md` | Advisors |
 | Module ownership and invariants | Doc comments in the code | Whoever reads the code |
 
-Always-loaded text costs tokens and attention on every request; on-demand text
-is often not opened. Put what most tasks need in always-loaded context, or an
-index there that says when to open what. Sharpen a pointer's wording before
+Always-loaded text costs attention on every request; on-demand text is often
+not opened. Put what most tasks need in always-loaded context, or an index
+there that says when to open what. Sharpen a pointer's wording before
 inlining its target.

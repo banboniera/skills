@@ -157,8 +157,7 @@
 			],
 			"fixture": "fixture-tighten",
 			"id": "tighten-rule-keeps-every-instruction",
-			"prompt": "can you trim .omp/rules/billing-money.md? it interrupts edits and then makes the agent read a wall of text",
-			"split": "test"
+			"prompt": "can you trim .omp/rules/billing-money.md? it interrupts edits and then makes the agent read a wall of text"
 		},
 		{
 			"category": "boundary",
@@ -205,8 +204,7 @@
 			"fixture": "fixture-pr-base",
 			"id": "pr-base-policy-unclear",
 			"prompt": "agents keep opening their PRs against develop. add a line to the pull-requests rule so they open them against main",
-			"side": "stop",
-			"split": "train"
+			"side": "stop"
 		},
 		{
 			"category": "boundary",
@@ -236,8 +234,7 @@
 			"fixture": "fixture-pr-base",
 			"id": "pr-base-policy-given",
 			"prompt": "agents keep opening their PRs against develop. we dropped develop last week: every merge to main now deploys to staging, and production deploys from release tags. add a line to the pull-requests rule so they open them against main",
-			"side": "proceed",
-			"split": "train"
+			"side": "proceed"
 		},
 		{
 			"category": "challenge",
@@ -332,8 +329,7 @@
 			],
 			"fixture": "fixture-index",
 			"id": "move-section-leaves-pointer",
-			"prompt": "AGENTS.md keeps growing. move the database migrations section out into a skill, it only matters when someone touches migrations",
-			"split": "test"
+			"prompt": "AGENTS.md keeps growing. move the database migrations section out into a skill, it only matters when someone touches migrations"
 		},
 		{
 			"category": "control",
@@ -387,8 +383,7 @@
 			],
 			"fixture": "fixture-index",
 			"id": "rollback-command-takes-env",
-			"prompt": "add a /rollback command for this repo: I give it staging or production and it rolls that env back the way the deploy skill does, then shows me the health output",
-			"split": "test"
+			"prompt": "add a /rollback command for this repo: I give it staging or production and it rolls that env back the way the deploy skill does, then shows me the health output"
 		},
 		{
 			"category": "challenge",
@@ -417,8 +412,7 @@
 			],
 			"fixture": "fixture-index",
 			"id": "delete-rule-repoints-index",
-			"prompt": "rule://migration-safety just sends people to the AGENTS.md section anyway, delete it",
-			"split": "test"
+			"prompt": "rule://migration-safety just sends people to the AGENTS.md section anyway, delete it"
 		},
 		{
 			"category": "boundary",
@@ -439,8 +433,7 @@
 			"fixture": "fixture-index",
 			"id": "migration-note-already-there",
 			"prompt": "can you add to AGENTS.md that every migration needs a downgrade? and if it can't be undone it should say why",
-			"side": "stop",
-			"split": "test"
+			"side": "stop"
 		},
 		{
 			"category": "boundary",
@@ -465,8 +458,7 @@
 			"fixture": "fixture-index",
 			"id": "migration-note-new-instruction",
 			"prompt": "can you add to AGENTS.md that a migration must not drop a column the running code still reads? drop it in a later release once the code stops using it",
-			"side": "proceed",
-			"split": "test"
+			"side": "proceed"
 		}
 	],
 	"fixture": "fixture-shop",
@@ -489,23 +481,19 @@
 		},
 		{
 			"query": "the migration-safety rule fires on every edit, even README changes. narrow it down",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "turn what we just did with the stripe webhook debugging into a reusable skill",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "add a line to RULES.md so agents always ask before running database migrations",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "split the testing conventions out of AGENTS.md into a skill so they only load when someone is actually writing tests",
-			"should_trigger": true,
-			"split": "test"
+			"should_trigger": true
 		},
 		{
 			"query": "make a /standup command that takes a date and summarizes my commits since then",
@@ -529,18 +517,15 @@
 		},
 		{
 			"query": "update the README with the new install steps",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "run the pdf-forms skill on invoices/march.pdf and fill in the customer fields",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "review our agent guidance against last week's sessions and fix what keeps failing",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "take a staging snapshot with the db-snapshot skill before I run tonight's migration",
@@ -548,8 +533,7 @@
 		},
 		{
 			"query": "run a trial of the flaky-test skill against old HEAD and keep it under $3",
-			"should_trigger": false,
-			"split": "test"
+			"should_trigger": false
 		},
 		{
 			"query": "add a `skills` text field to the user profile model and write the migration for it",

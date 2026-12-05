@@ -33,7 +33,6 @@ commands:
   enableOpencodeProject: false
 composer:
   predictions: false
-  shape: box
 computer:
   enabled: true
 defaultThinkingLevel: auto
@@ -109,7 +108,7 @@ modelRoles:
   judge: openrouter/perplexity/pplx-decider-v1.3:free
   memory: openrouter/nvidia/nemotron-3.5-super-vl:free
   widget: openrouter/nvidia/nemotron-3.5-lightning:free
-  web: web/brave
+  web: web/exa
   council-opus: anthropic/claude-opus-5-5
   council-sol: openai-codex/gpt-6.2-sol
   council-astra: openai-codex/gpt-6.2-astra
@@ -141,10 +140,11 @@ retry:
       - openai-codex/gpt-6.2-sol:low
     judge:
       - openrouter/liquid/d1.2-ultra
+      - openrouter/typesafe/jev-1.14
     advisor:
       - anthropic/claude-opus-5-5:medium
     web:
-      - web/exa
+      - web/brave
       - web/firecrawl
       - web/parallel
       - web/tinyfish
@@ -160,8 +160,9 @@ retry:
     council-astra: []
     council-neon: []
   usageAwareFallback: true
+  usageReservePct: 5
 secrets:
-  enabled: true
+  enabled: on
 security:
   enabled: true
 setupVersion: 3
@@ -284,7 +285,10 @@ ttsr:
   repeatMode: after-gap
 tui:
   textSizing: true
+  reactions: false
 update:
   auto: true
+spelling:
+  autocomplete: smollm
 
 # hideThinkingBlock: true

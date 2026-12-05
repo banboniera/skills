@@ -16,10 +16,11 @@ import argparse
 import html as h
 import json
 import statistics
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from trial import observed_models
+from trial_sessions import observed_models
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 METRICS = ("expectations", "checks", "seconds", "cost", "tokens")
 WITHIN_ARM_SPREAD_LIMIT = 0.5
 GATED = ("control", "boundary")  # every `with` run must pass
+MIN_VENDORS = 2  # held-out authors from fewer providers are not independent
 
 
 def stats(values: list[float]) -> dict:
@@ -40,32 +42,28 @@ def stats(values: list[float]) -> dict:
 
 
 def load_run(out: Path, run: dict) -> dict:
-    """A planned run with whatever artifacts it left; a missing file reads as None or empty."""
-    if run.get("status") != "done":
+    """A planned run with its artifacts; grading.json is absent until grade() runs."""
+    if run["status"] != "done":
         return {**run, "models": [], "metrics": None, "checks": [], "grading": None}
     d = out / run["dir"]
-
-    def artifact(name: str, default: Any) -> Any:
-        path = d / name
-        return json.loads(path.read_text()) if path.exists() else default
-
-    metrics = artifact("metrics.json", None)
+    metrics = json.loads((d / "metrics.json").read_text())
+    grading = d / "grading.json"
     return {
         **run,
-        "models": (metrics or {}).get("models") or [],
+        "models": metrics["models"],
         "metrics": metrics,
-        "checks": artifact("checks.json", []),
-        "grading": artifact("grading.json", None),
+        "checks": json.loads((d / "checks.json").read_text()),
+        "grading": json.loads(grading.read_text()) if grading.exists() else None,
     }
 
 
 def loaded(metrics: dict, kind: str, name: str) -> bool:
-    loads = metrics.get("loads", {})
+    loads = metrics["loads"]
     if kind == "skill":
-        return name in loads.get("skills", [])
+        return name in loads["skills"]
     if kind == "rule":
-        return name in loads.get("rules", [])
-    return bool(loads.get("command_expanded"))
+        return name in loads["rules"]
+    return loads["command_expanded"]
 
 
 def rate(items: list[bool]) -> float | None:
@@ -91,27 +89,22 @@ def comparator(arms: list[str]) -> str | None:
     )
 
 
-def criteria(spec: dict) -> list[str] | None:
-    """The planned criteria of one eval, checks by definition; None for an index that predates check identities."""
-    checks = spec.get("checks")
-    if checks is None or any(not isinstance(c, dict) for c in checks):
-        return None
+def criteria(spec: dict) -> list[str]:
+    """The planned criteria of one eval, checks by definition."""
     return sorted(
-        [f"check {c['name']} {c['id']}" for c in checks]
-        + [f"expectation {x}" for x in spec.get("expectations") or []]
+        [f"check {c['name']} {c['id']}" for c in spec["checks"]]
+        + [f"expectation {x}" for x in spec["expectations"] or []]
     )
 
 
-def check_key(check: dict | str, *, by_id: bool) -> tuple[str, str | None]:
-    """A check by name and, when the plan records identities, by the definition that produced it."""
-    if isinstance(check, str):
-        return check, None
-    return check["name"], check.get("id") if by_id else None
+def check_key(check: dict) -> tuple[str, str]:
+    """A check by name and by the definition that produced it."""
+    return check["name"], check["id"]
 
 
 def known_grades(run: dict, spec: dict) -> list[dict]:
     """The run's grades of planned expectations, even when some are missing: a known failure stays a failure."""
-    planned = set(spec.get("expectations") or [])
+    planned = set(spec["expectations"] or [])
     return [
         e
         for e in (run["grading"] or {}).get("expectations") or []
@@ -122,40 +115,20 @@ def known_grades(run: dict, spec: dict) -> list[dict]:
 def matched_grades(run: dict, spec: dict) -> list[dict] | None:
     """The run's planned grades when they cover every planned expectation once; unplanned grades are ignored."""
     known = known_grades(run, spec)
-    planned = sorted(spec.get("expectations") or [])
+    planned = sorted(spec["expectations"] or [])
     return known if sorted(e["text"] for e in known) == planned else None
 
 
-def by_identity(planned: list | None) -> bool:
-    return bool(planned) and all(isinstance(c, dict) and "id" in c for c in planned)
-
-
 def matched_checks(run: dict, spec: dict) -> list[dict]:
-    """The run's results for its planned checks; an index that predates planned checks scores what the run recorded."""
-    planned = spec.get("checks")
-    if planned is None:
-        return run["checks"]
-    by_id = by_identity(planned)
-    keys = {check_key(c, by_id=by_id) for c in planned}
-    return [c for c in run["checks"] if check_key(c, by_id=by_id) in keys]
-
-
-def verdict(check: dict) -> bool | None:
-    """True or False, or None when the check could not decide (exit 125 or a timeout)."""
-    if "exit_code" in check and check["exit_code"] is None:
-        return None
-    return check["passed"]
+    """The run's results for its planned checks."""
+    keys = {check_key(c) for c in spec["checks"]}
+    return [c for c in run["checks"] if check_key(c) in keys]
 
 
 def check_share(checks: list[dict]) -> float | None:
-    """The share of passing checks among those that reached a verdict."""
-    return rate([v for v in map(verdict, checks) if v is not None])
-
-
-def checks_rate(runs: list[list[dict]]) -> float | None:
-    """Mean over runs of each run's share of passing checks: the metric the loop and the report share."""
-    shares = [s for s in map(check_share, runs) if s is not None]
-    return statistics.fmean(shares) if shares else None
+    """The share of passing checks among those that reached a verdict (passed is None:
+    the check could not decide, exit 125 or a timeout)."""
+    return rate([c["passed"] for c in checks if c["passed"] is not None])
 
 
 def outcome(run: dict, spec: dict) -> tuple[str, list[str], bool]:
@@ -163,38 +136,38 @@ def outcome(run: dict, spec: dict) -> tuple[str, list[str], bool]:
 
     A verified failure blocks even with other evidence missing; only complete runs are compared.
     """
-    if run.get("status") != "done":
-        return "incomplete", [run.get("status") or "not run"], False
-    if run["metrics"] is None:
-        return "incomplete", ["no metrics.json"], False
-    planned = spec.get("checks")
-    by_id = by_identity(planned)
+    if run["status"] != "done":
+        return "incomplete", [run["status"]], False
+    planned = spec["checks"]
     scored = matched_checks(run, spec)
     grades = matched_grades(run, spec)
-    failed = [f"failed: {c['name']}" for c in scored if verdict(c) is False]
+    failed = [f"failed: {c['name']}" for c in scored if c["passed"] is False]
     failed += [
-        f"failed: {e['text']}" for e in known_grades(run, spec) if not e["passed"]
+        f"failed: {e['text']}" for e in known_grades(run, spec) if e["passed"] is False
     ]
     graded = (run["grading"] or {}).get("expectations")
     missing = [
-        *(f"check {c['name']} could not decide" for c in scored if verdict(c) is None),
+        *(f"check {c['name']} could not decide" for c in scored if c["passed"] is None),
+        *(
+            f"expectation {e['text']} unadjudicated"
+            for e in known_grades(run, spec)
+            if e["passed"] is None
+        ),
         *(
             why
             for why, absent in (
-                ("ungraded", bool(spec.get("expectations")) and graded is None),
+                ("ungraded", bool(spec["expectations"]) and graded is None),
                 (
                     "grades differ from the planned expectations",
                     graded is not None and grades is None,
                 ),
                 (
                     "checks differ from the planned checks",
-                    planned is not None
-                    and sorted(check_key(c, by_id=by_id) for c in scored)
-                    != sorted(check_key(c, by_id=by_id) for c in planned),
+                    sorted(map(check_key, scored)) != sorted(map(check_key, planned)),
                 ),
                 (
                     "nothing scored",
-                    all(verdict(c) is None for c in scored)
+                    all(c["passed"] is None for c in scored)
                     and not known_grades(run, spec),
                 ),
             )
@@ -241,14 +214,18 @@ def arm_summary(runs: list[dict], kind: str, name: str) -> dict:
         "graded": sum(1 for r in runs if r["fully_graded"]),
         "expectations": per_rep(
             runs,
-            lambda r: rate([e["passed"] for e in r["grades"]]) if r["grades"] else None,
+            lambda r: (
+                rate([e["passed"] for e in r["grades"] if e["passed"] is not None])
+                if r["grades"]
+                else None
+            ),
         ),
         "checks": per_rep(runs, lambda r: check_share(r["scored"])),
         "seconds": stats([r["metrics"]["seconds"] for r in runs]),
         "cost": stats([r["metrics"]["cost"] for r in runs]),
         "tokens": stats([float(sum(r["metrics"]["tokens"].values())) for r in runs]),
         "loaded": rate([loaded(r["metrics"], kind, name) for r in runs]),
-        "touched": rate([bool(r["metrics"].get("touched_target")) for r in runs]),
+        "touched": rate([r["metrics"]["touched_target"] for r in runs]),
         "failed_exits": sum(r["metrics"]["exit_code"] != 0 for r in runs),
     }
 
@@ -274,7 +251,7 @@ def item_rows(
             if item_kind == "expectation":
                 found = [e["passed"] for e in r["grades"] or [] if e["text"] == item]
             else:
-                found = [verdict(c) for c in r["scored"] if c["name"] == item]
+                found = [c["passed"] for c in r["scored"] if c["name"] == item]
             per_arm[r["arm"]] += [v for v in found if v is not None]
         rows.append(
             {
@@ -288,14 +265,92 @@ def item_rows(
     return rows
 
 
-def benchmark(out: Path) -> dict:
+def eval_file(index: dict) -> dict:
+    """Which eval file the iteration ran: the dev set, or a held-out batch and whether it was spent when it ran."""
+    heldout = index["heldout"]
+    return {
+        "heldout": heldout,
+        "dir": "/".join(Path(index["evals_file"]).parent.parts[-2:])
+        if heldout
+        else None,
+        "spent": heldout and index["spent"],
+    }
+
+
+def same_model(a: str, b: str) -> bool:
+    """Equal provider/id, ignoring a thinking-level suffix on either side."""
+    return a.split(":", 1)[0] == b.split(":", 1)[0]
+
+
+def authors(evals: dict, executors: list[str]) -> list[dict]:
+    """Cases per author agent and model, most first; dominant: more than half the cases; executor: shares the run's model."""
+    counts: dict[tuple[str, str], int] = {}
+    for spec in evals.values():
+        author = spec["author"]
+        key = (author["agent"], author["model"])
+        counts[key] = counts.get(key, 0) + 1
+    return [
+        {
+            "agent": agent,
+            "model": model,
+            "cases": n,
+            "dominant": 2 * n > len(evals),
+            "executor": any(same_model(model, e) for e in executors),
+        }
+        for (agent, model), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+
+def author_flag(author: dict) -> str:
+    return "; ".join(
+        text
+        for text, on in (
+            ("more than half the cases", author["dominant"]),
+            ("shares the executor's model", author["executor"]),
+        )
+        if on
+    )
+
+
+def file_line(file: dict) -> str:
+    if not file["heldout"]:
+        return "Dev set"
+    spent = (
+        " (spent: regression evidence only; its comparison does not count toward a decision)"
+        if file["spent"]
+        else ""
+    )
+    return f"Held-out batch {file['dir']}{spent}"
+
+
+def approval_line(approval: dict | None) -> str:
+    if not approval:
+        return "Approval: none (dry run)"
+    return (
+        f"Approval: model {approval['model']}, reps {approval['reps']}, "
+        f"budget ${float(approval['budget']):.2f}, goal: {approval['goal']}"
+    )
+
+
+def _load_iteration(out: Path) -> tuple[dict, list[dict]]:
     index = json.loads((out / "index.json").read_text())
-    kind, name, arms = index["kind"], index["name"], index["arms"]
+    if pending := index.get("pending"):
+        sys.exit(f"{out}: run still has {pending} going; aggregate once it exits")
     planned = [load_run(out, r) for r in index["runs"]]
     for r in planned:
         spec = index["evals"][r["eval"]]
         r["grades"], r["scored"] = known_grades(r, spec), matched_checks(r, spec)
         r["fully_graded"] = matched_grades(r, spec) is not None
+        r["outcome"] = outcome(r, spec)
+    return index, planned
+
+
+def benchmark(out: Path) -> dict:
+    return _benchmark(*_load_iteration(out))
+
+
+def _benchmark(index: dict, planned: list[dict]) -> dict:
+    kind, name, arms = index["kind"], index["name"], index["arms"]
     runs = [r for r in planned if r["metrics"]]
     models = observed_models(runs)
     one_model = len(models) == 1 and "unknown" not in models
@@ -303,9 +358,7 @@ def benchmark(out: Path) -> dict:
     items, cases = [], {}
     for ev, spec in index["evals"].items():
         mine = [r for r in planned if r["eval"] == ev]
-        scored = {
-            arm: [outcome(r, spec) for r in mine if r["arm"] == arm] for arm in arms
-        }
+        scored = {arm: [r["outcome"] for r in mine if r["arm"] == arm] for arm in arms}
         outcomes = {arm: [o for o, _, _ in s] for arm, s in scored.items()}
         complete = {
             arm: bool(s) and all(c for _, _, c in s) for arm, s in scored.items()
@@ -313,12 +366,11 @@ def benchmark(out: Path) -> dict:
         comparable = (
             base if base and one_model and complete["with"] and complete[base] else None
         )
-        category = spec.get("category")
+        category = spec["category"]
         relation = comparison(outcomes, comparable)
         cases[ev] = {
             "category": category,
-            "split": spec.get("split"),
-            "prompt": spec.get("prompt"),
+            "prompt": spec["prompt"],
             "plan": spec,
             "criteria": criteria(spec),
             "outcomes": outcomes,
@@ -343,7 +395,7 @@ def benchmark(out: Path) -> dict:
         items += item_rows(
             ev, [r for r in runs if r["eval"] == ev], arms, category, comparable
         )
-    eligible = index.get("eligible", len(index["evals"]))
+    eligible = index["eligible"]
     subset = (len(index["evals"]), eligible) if eligible > len(index["evals"]) else None
     gate_verdict, why = overall_gate(cases, models)
     if gate_verdict and subset:
@@ -352,10 +404,22 @@ def benchmark(out: Path) -> dict:
         "target": index["target"],
         "kind": kind,
         "name": name,
-        "model": index.get("model"),
+        "model": index["model"],
         "models": models,
         "comparator": base,
-        "splits": sorted({c["split"] or "unrecorded" for c in cases.values()}),
+        "file": eval_file(index),
+        "approval": index["approval"],
+        "authors": authors(
+            index["evals"],
+            [index["model"]]
+            if index["model"]
+            else [m for m in models if m != "unknown"],
+        )
+        if index["heldout"]
+        else None,
+        "second_models": sorted(
+            {m for r in runs if (m := (r["grading"] or {}).get("second_model"))}
+        ),
         "arms": {
             arm: arm_summary([r for r in runs if r["arm"] == arm], kind, name)
             for arm in arms
@@ -368,16 +432,16 @@ def benchmark(out: Path) -> dict:
         "gate": gate_verdict,
         "gate_reason": why,
         "subset": subset,
-        "arms_setup": index.get("arms_setup"),
-        "test_spent": bool(index.get("test_spent"))
-        and any(c["split"] == "test" for c in cases.values()),
+        "arms_setup": index["arms_setup"],
         "items": items,
-        "spent": index.get("spent"),
-        "stopped": index.get("stopped"),
-        "references": index.get("references", []),
-        "hidden": index.get("hidden_skills", []) + index.get("hidden_rules", [])
-        or index.get("hidden_in_without", []),
-        "skipped": sum(r.get("status") != "done" for r in index["runs"]),
+        "spent_usd": index["spent_usd"],
+        "stopped": index["stopped"],
+        "references": index["references"],
+        "hidden": [
+            *index["arms_setup"]["hidden_skills"],
+            *index["arms_setup"]["hidden_rules"],
+        ],
+        "skipped": sum(r["status"] != "done" for r in index["runs"]),
     }
 
 
@@ -463,20 +527,14 @@ def flag(
 def incomparable(current: dict, previous: dict) -> str | None:
     """Why two iterations' means cannot be compared at all, or None."""
     models = current["models"]
-    if len(models) != 1 or models[0] == "unknown" or previous.get("models") != models:
+    if len(models) != 1 or models[0] == "unknown" or previous["models"] != models:
         return "the iterations ran on different or unknown models"
-    cases = [b.get("cases", {}) for b in (current, previous)]
-    if not cases[1] or any(
-        c.get("criteria") is None or c.get("plan") is None
-        for b in cases
-        for c in b.values()
-    ):
-        return "an iteration does not record its plan and criteria"
+    cases = [b["cases"] for b in (current, previous)]
     if [{ev: c["plan"] for ev, c in b.items()} for b in cases] != [
         {ev: c["plan"] for ev, c in b.items()} for b in reversed(cases)
     ]:
-        return "the iterations planned different evals, prompts, fixtures, splits, categories, checks or expectations"
-    if current.get("arms_setup") != previous.get("arms_setup"):
+        return "the iterations planned different evals, prompts, fixtures, categories, authors, checks or expectations"
+    if current["arms_setup"] != previous["arms_setup"]:
         return "the iterations hid different guidance in an arm"
     return None
 
@@ -555,7 +613,7 @@ def delta_lines(b: dict, delta: dict | None) -> list[str]:
 
 
 def tables(b: dict) -> list[tuple[str, list[str], list[list[str]]]]:
-    """(title, header, rows) of the case and category tables, shared by markdown and html."""
+    """(title, header, rows) of the case, category and (batch) author tables, shared by markdown and html."""
     arms = list(b["arms"])
     base = b["comparator"]
     if b["gate"]:
@@ -587,7 +645,6 @@ def tables(b: dict) -> list[tuple[str, list[str], list[list[str]]]]:
         [
             ev,
             c["category"] or "-",
-            c["split"] or "-",
             c["gate"] or "-",
             *(counts_text(c["outcomes"][a]) for a in arms),
             loads(c),
@@ -610,7 +667,6 @@ def tables(b: dict) -> list[tuple[str, list[str], list[list[str]]]]:
             [
                 "Eval",
                 "Category",
-                "Split",
                 "Gate",
                 *arms,
                 "Loaded in with",
@@ -619,7 +675,9 @@ def tables(b: dict) -> list[tuple[str, list[str], list[list[str]]]]:
             cases,
         ),
         (
-            f"Categories (comparator: {base or 'none'})",
+            f"Categories (comparator: {base or 'none'}"
+            + ("; spent batch: regression evidence only" if b["file"]["spent"] else "")
+            + ")",
             [
                 "Category",
                 "Cases",
@@ -628,13 +686,40 @@ def tables(b: dict) -> list[tuple[str, list[str], list[list[str]]]]:
             ],
             rows,
         ),
+        *(
+            [
+                (
+                    "Authors (cases per author)",
+                    ["Agent", "Model", "Cases", "Flag"],
+                    [
+                        [
+                            a["agent"],
+                            a["model"],
+                            str(a["cases"]),
+                            author_flag(a),
+                        ]
+                        for a in b["authors"]
+                    ],
+                )
+            ]
+            if b["authors"] is not None
+            else []
+        ),
     ]
 
 
 def header_lines(b: dict) -> list[str]:
     lines = [
-        f"Model: {model_text(b)}; split: {', '.join(b['splits'])}; spent ${b['spent']}"
+        file_line(b["file"]),
+        f"Model: {model_text(b)}; spent ${b['spent_usd']:.2f}",
+        approval_line(b["approval"]),
+        "Second opinions: " + (", ".join(b["second_models"]) or "none recorded"),
     ]
+    if (
+        b["authors"] is not None
+        and len({a["model"].split("/", 1)[0] for a in b["authors"]}) < MIN_VENDORS
+    ):
+        lines.append("Authors: not independent (fewer than two vendors)")
     if b["stopped"]:
         lines.append(f"Stopped early: {b['stopped']}")
     if b["skipped"] or any(s["failed_exits"] for s in b["arms"].values()):
@@ -648,14 +733,10 @@ def header_lines(b: dict) -> list[str]:
         )
     if incomplete := [arm for arm, ok in b["complete"].items() if not ok]:
         lines.append(f"Evidence incomplete in: {', '.join(incomplete)}")
-    if b.get("test_spent"):
-        lines.append(
-            "Test split already spent: an earlier held-out comparison decided a change on these cases"
-        )
-    if b.get("subset"):
+    if b["subset"]:
         selected, eligible = b["subset"]
         lines.append(
-            f"Subset: {selected} of {eligible} cases in the split; gates and counts cover only these"
+            f"Subset: {selected} of {eligible} cases in the file; gates and counts cover only these"
         )
     if b["references"]:
         lines.append(
@@ -732,7 +813,7 @@ td,th{border:1px solid #8884;padding:4px 8px;text-align:left;vertical-align:top}
 .pass{color:#1a7f37}.fail{color:#cf222e}details{margin:.4em 0}summary{cursor:pointer}.flag{color:#9a6700}"""
 
 
-def html(b: dict, out: Path, delta: dict | None) -> str:
+def html(b: dict, out: Path, planned: list[dict], delta: dict | None) -> str:
     e = h.escape
 
     def table(header: list[str], rows: list[list[str]]) -> str:
@@ -769,24 +850,23 @@ def html(b: dict, out: Path, delta: dict | None) -> str:
         )
     )
     parts.append("<h2>Runs</h2>")
-    index = json.loads((out / "index.json").read_text())
-    for ev, spec in index["evals"].items():
-        parts.append(f"<h3>{e(ev)}</h3><pre>{e(spec['prompt'])}</pre>")
-        for run in (load_run(out, r) for r in index["runs"] if r["eval"] == ev):
-            result, reasons, _ = outcome(run, spec)
+    for ev, case in b["cases"].items():
+        parts.append(f"<h3>{e(ev)}</h3><pre>{e(case['prompt'])}</pre>")
+        for run in (r for r in planned if r["eval"] == ev):
+            result, reasons, _ = run["outcome"]
             if run["metrics"] is None:
                 parts.append(
                     f"<p>{e(run['arm'])} #{run['rep']}: {result}: {e('; '.join(reasons))}</p>"
                 )
                 continue
-            parts.append(run_html(run, spec, out / run["dir"], (result, reasons)))
+            parts.append(run_html(run, out / run["dir"]))
     return "\n".join(parts)
 
 
-def run_html(run: dict, spec: dict, d: Path, scored: tuple[str, list[str]]) -> str:
+def run_html(run: dict, d: Path) -> str:
     """One run's detail: its planned grades and checks only, as the outcome scored them."""
     e = h.escape
-    result, reasons = scored
+    result, reasons, _ = run["outcome"]
     m = run["metrics"]
 
     def cell(*, passed: bool | None) -> str:
@@ -794,18 +874,18 @@ def run_html(run: dict, spec: dict, d: Path, scored: tuple[str, list[str]]) -> s
         return f"<tr><td class={'pass' if passed else 'fail'}>{text}"
 
     rows = "".join(
-        f"{cell(passed=g['passed'])}<td>{e(g['text'])}<td>{e(str(g.get('p_yes', '')))}<td>{e(g.get('evidence') or '')}"
-        for g in known_grades(run, spec)
+        f"{cell(passed=g['passed'])}<td>{e(g['text'])}<td>{e(str(g['p_yes']))}<td>{e(g['evidence'])}"
+        for g in run["grades"]
     )
     rows += "".join(
-        f"{cell(passed=verdict(c))}<td>check: {e(c['name'])}"
-        f"<td>{'timed out' if c.get('exit_code', 0) is None else 'exit ' + str(c['exit_code'])}"
+        f"{cell(passed=c['passed'])}<td>check: {e(c['name'])}"
+        f"<td>{'timed out' if c['exit_code'] is None else 'exit ' + str(c['exit_code'])}"
         f"<td><pre>{e(c['output'][-1500:])}</pre>"
-        for c in matched_checks(run, spec)
+        for c in run["scored"]
     )
-    loads = m.get("loads", {})
-    diff = (d / "diff.patch").read_text() if (d / "diff.patch").exists() else ""
-    final = (d / "final.md").read_text() if (d / "final.md").exists() else ""
+    loads = m["loads"]
+    diff = (d / "diff.patch").read_text()
+    final = (d / "final.md").read_text()
     summary = (
         f"<span class={'pass' if result == 'pass' else 'fail'}>{result}</span>"
         + (f" ({e('; '.join(reasons))})" if reasons else "")
@@ -813,13 +893,13 @@ def run_html(run: dict, spec: dict, d: Path, scored: tuple[str, list[str]]) -> s
     return (
         f"<details><summary><b>{e(run['arm'])} #{run['rep']}</b>: {summary}, exit {m['exit_code']}, "
         f"{e(', '.join(run['models']) or 'unknown')}, "
-        f"${m['cost']:.2f}, {m['seconds']}s, loaded skills {e(', '.join(loads.get('skills', [])) or '-')}, "
-        f"rules {e(', '.join(loads.get('rules', [])) or '-')}</summary>"
-        f"<p>Prompt:</p><pre>{e(m.get('prompt', ''))}</pre>"
+        f"${m['cost']:.2f}, {m['seconds']}s, loaded skills {e(', '.join(loads['skills']) or '-')}, "
+        f"rules {e(', '.join(loads['rules']) or '-')}</summary>"
+        f"<p>Prompt:</p><pre>{e(m['prompt'])}</pre>"
         f"<table><tr><th>Result<th>Expectation or check<th>P(yes)<th>Evidence{rows}</table>"
         f"<p>Final answer:</p><pre>{e(final)}</pre>"
         f"<details><summary>Diff ({len(diff.splitlines())} lines)</summary><pre>{e(diff[:100_000])}</pre></details>"
-        f"<p>Tool calls: {e(json.dumps(m.get('tool_calls', {})))}; session: {e(str(d / 'session'))}</p></details>"
+        f"<p>Tool calls: {e(json.dumps(m['tool_calls']))}; session: {e(str(d / 'session'))}</p></details>"
     )
 
 
@@ -830,7 +910,8 @@ def main() -> None:
     parser.add_argument("out", type=Path)
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
-    b = benchmark(args.out)
+    index, planned = _load_iteration(args.out)
+    b = _benchmark(index, planned)
     delta = None
     if args.previous:
         saved = args.previous / "benchmark.json"
@@ -842,9 +923,10 @@ def main() -> None:
     (args.out / "benchmark.json").write_text(
         json.dumps({**b, "delta": delta}, indent=2)
     )
-    (args.out / "benchmark.md").write_text(markdown(b, delta))
-    (args.out / "report.html").write_text(html(b, args.out, delta))
-    print((args.out / "benchmark.md").read_text())
+    md = markdown(b, delta)
+    (args.out / "benchmark.md").write_text(md)
+    (args.out / "report.html").write_text(html(b, args.out, planned, delta))
+    print(md)
     print(f"report: {args.out / 'report.html'}")
 
 

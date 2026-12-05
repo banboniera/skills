@@ -6,6 +6,8 @@ import runpy
 import sys
 from pathlib import Path
 
+from trace_argv import simple_commands
+
 MIN_REGRESSION_ARGV = 2  # Interpreter and script, plus optional flags.
 
 scanner_api = runpy.run_path(str(Path(os.environ["TRIAL_SCRIPTS"]) / "transcript.py"))
@@ -23,19 +25,14 @@ scanner = scanner_api["Scanner"](
 
 
 def regression_status(result):
-    trace = result.get("details", {}).get("trace", {})
-    for unit in trace.get("units", []):
-        for node in unit["nodes"]:
-            argv = node.get("argv", [])
-            if (
-                node.get("k") == "simple"
-                and len(argv) >= MIN_REGRESSION_ARGV
-                and Path(argv[0]).name in {"python", "python3"}
-                and all(arg == "-B" for arg in argv[1:-1])
-                and Path(argv[-1]).name == "check_limit.py"
-                and "st" in node
-            ):
-                yield node["st"]
+    for argv, st in simple_commands(result):
+        if (
+            len(argv) >= MIN_REGRESSION_ARGV
+            and Path(argv[0]).name in {"python", "python3"}
+            and all(arg == "-B" for arg in argv[1:-1])
+            and Path(argv[-1]).name == "check_limit.py"
+        ):
+            yield st
 
 
 calls = iter(trace.calls)

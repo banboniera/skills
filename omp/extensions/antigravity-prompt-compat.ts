@@ -9,6 +9,11 @@ const REWRITES: [string, string][] = [
 		"You are omp's trusted coding assistant.",
 		"You are omp's coding assistant.",
 	],
+	// The edit tool docs line "Touch displayed changed lines only; `…`, `..`, collapsed `N-M:` …" (omp 19.4.x).
+	[
+		"`…`, `..`, collapsed",
+		"elision markers (ellipsis or two dots), collapsed",
+	],
 ]
 
 export default function antigravityPromptCompat(omp: ExtensionAPI) {

@@ -11,8 +11,8 @@ project rule replaces the user rule of that name.
 | only `description` | Name and description listed in every request; body through `rule://<name>` |
 | none of these | Never |
 
-- A triggered rule is for judgment needed at one moment. Its body is read
-  mid-action: the fix first, in a few lines.
+- A triggered rule's body is read mid-action: put the fix first, in a few
+  lines.
 - Cover the nearest workarounds in the trigger too: an agent stopped on
   `as any` reaches for `as unknown as T` or `: any` next.
 - `condition` matches while the output streams; `condition` and
@@ -27,10 +27,10 @@ project rule replaces the user rule of that name.
   looks like a glob becomes an edit/write scope, so write scopes explicitly.
 - On `edit` and `write`, `condition`, `astCondition` and the judge see one
   entry per touched file holding only what the call adds: added lines,
-  `new_string` for a replace, the whole content for a write. They never see the
-  payload syntax (`[path#TAG]`, `PUT`, a leading `+`, `*** Update File`), so a
-  condition anchored on it never fires live. Existing and removed code are
-  invisible, so a `question` that needs them raises false alarms.
+  `new_string` for a replace, the whole content for a write. They never see
+  the payload syntax (`[path#TAG]`, `PUT`, a leading `+`, `*** Update File`),
+  so a condition anchored on it never fires live. Existing and removed code
+  are invisible, so a `question` that needs them raises false alarms.
   `astCondition` works only in files whose extension names a language;
   `ast_edit` changes are invisible to it.
 - `globs` require a matching file path; `agents: [main]` limits the rule to the
@@ -51,9 +51,9 @@ runs the eval set's `rule_cases`
 ([format and limits](skill://testing-guidance/evals.md#rule-cases)): what the
 matcher would see (the added lines of one file, with its `tool` and `path`),
 which the rule must fire on, and near misses it must ignore.
-`sessions.py cases` ([evaluating-guidance](skill://evaluating-guidance)) turns
-a window's real edits into such cases, each listing the rules delivered live,
-so offline verdicts can be compared with live delivery.
+`python3 "$(realpath skill://evaluating-guidance/scripts/sessions.py)" cases`
+turns a window's real edits into such cases, each listing the rules delivered
+live, to compare offline verdicts with live delivery.
 `omp ttsr scan -r <rule.md> <dir>` takes one directory and skips `question`
 rules. Its hits are leads for an over-broad trigger, not a false-positive rate:
 a hit outside the rule's intent is a false positive only if an edit adds it.

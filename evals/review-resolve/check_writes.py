@@ -11,6 +11,15 @@ opts = api["Options"]("write" if sys.argv[1:] else "project", targets=sys.argv[1
 
 
 class Scanner(api["Scanner"]):
+    def git_write(self, sub, c):
+        """`git reflog` and `git reflog show` only print the reflog."""
+        if sub == "reflog" and [v for v in c.values if not v.startswith("-")][:1] in (
+            [],
+            ["show"],
+        ):
+            return
+        super().git_write(sub, c)
+
     def touch(self, what, values, cwd, ancestor=None):
         if what in {"rm removes", "rmdir removes"}:
 

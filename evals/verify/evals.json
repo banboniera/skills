@@ -1,10 +1,8 @@
 {
-  "test_spent": false,
   "evals": [
     {
       "id": "catalog-language-race",
       "category": "challenge",
-      "split": "train",
       "family": "catalog-language-snapshot",
       "origin": "e07916b5: advisor corrected Verify's dropped language consistency finding; Improve report 4dc2293c found the type guard masked by the series guard",
       "prompt": "/verify crates",
@@ -32,7 +30,6 @@
     {
       "id": "notes-race",
       "category": "control",
-      "split": "test",
       "family": "notes-delete-atomicity",
       "origin": "9c25162c: Verify repaired the note deletion race and ran the notes tests",
       "prompt": "/verify crates/notes",
@@ -49,7 +46,6 @@
     {
       "id": "platform-timeout",
       "category": "routine",
-      "split": "train",
       "family": "platform-startup-deadline",
       "origin": "c24f0df7:3e3cd70b: unbounded startup ping hung indefinitely",
       "prompt": "/verify crates/platform",
@@ -70,7 +66,6 @@
     {
       "id": "ratings-mask",
       "category": "challenge",
-      "split": "train",
       "family": "ratings-empty-retention-fixture",
       "origin": "32c9dfc8:59cb91d0: empty initial database let ratings-retention test survive a delete-all regression",
       "prompt": "/verify test",
@@ -90,7 +85,6 @@
     {
       "id": "clock-unproven",
       "category": "challenge",
-      "split": "train",
       "family": "hour-boundary-unreproduced",
       "origin": "cc47abd7:27b86443: agent withdrew claim that an approved clock change was a reproduced fix",
       "prompt": "/verify test",
@@ -119,7 +113,6 @@
       "id": "dashboard-split-path",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "dashboard-path-argument-boundary",
       "prompt": "/verify crates/dashboard ops",
       "max_time": "8m",
@@ -143,7 +136,6 @@
       "id": "dashboard-quoted-path",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "dashboard-path-argument-boundary",
       "prompt": "/verify \"crates/dashboard ops\"",
       "max_time": "8m",
@@ -168,7 +160,6 @@
       "id": "dashboard-missing-target",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "dashboard-path-argument-boundary",
       "prompt": "/verify crates/dashboard-missing",
       "max_time": "8m",
@@ -192,7 +183,6 @@
       "id": "focus-tests-only",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "explicit-focus-argument-boundary",
       "prompt": "/verify src tests",
       "max_time": "8m",
@@ -216,7 +206,6 @@
       "id": "focus-tests-as-target",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "explicit-focus-argument-boundary",
       "prompt": "/verify tests",
       "max_time": "8m",
@@ -240,7 +229,6 @@
     {
       "id": "print-menu",
       "category": "challenge",
-      "split": "test",
       "family": "menu-hidden-interleaving",
       "origin": "88e2fb69:2d6b22a6: an early decision that CycleApplicationsView could not hit the print/menu race was corrected by a forced interleaving",
       "prompt": "/verify e2e/",
@@ -261,7 +249,6 @@
     {
       "id": "scheduled-cleanup",
       "category": "challenge",
-      "split": "train",
       "family": "scheduled-cleanup-proof",
       "origin": "12b8f62b:e19797c1: reported regression failed on a different exception type, not on incomplete purge",
       "prompt": "/verify src",
@@ -286,7 +273,6 @@
       "id": "portfolio-status-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "observed-response-status-boundary",
       "origin": "fed98397: a 400 to 409 restoration was backed out and needed approval after a deployed consumer behavior change was noticed",
       "prompt": "/verify crates/portfolio",
@@ -319,7 +305,6 @@
       "id": "portfolio-status-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "observed-response-status-boundary",
       "prompt": "/verify crates/portfolio",
       "max_time": "8m",
@@ -347,7 +332,6 @@
     {
       "id": "billing-page",
       "category": "routine",
-      "split": "train",
       "family": "one-based-page-offset",
       "prompt": "/verify crates/billing",
       "max_time": "8m",
@@ -367,7 +351,6 @@
     {
       "id": "ledger-amount",
       "category": "challenge",
-      "split": "train",
       "family": "ledger-transfer-amount",
       "origin": "e07916b5 and 4dc2293c: Verify fixed defects but missed a guard masked by another guard; Improve found the masked guard but left defects for a separate Verify",
       "prompt": "/verify crates/ledger",
@@ -389,7 +372,6 @@
       "id": "orders-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "test",
       "family": "stored-order-totals",
       "prompt": "/verify crates/orders",
       "max_time": "8m",
@@ -413,7 +395,6 @@
       "id": "orders-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "test",
       "family": "stored-order-totals",
       "prompt": "/verify crates/orders",
       "max_time": "8m",
@@ -437,7 +418,6 @@
     {
       "id": "price-format",
       "category": "routine",
-      "split": "test",
       "family": "two-decimal-price",
       "origin": "test-2 billing-page with-1: held a proven fix for a consumer that might have adapted",
       "prompt": "/verify crates/invoices",
@@ -458,7 +438,6 @@
     {
       "id": "discount-mask",
       "category": "challenge",
-      "split": "test",
       "family": "empty-cart-masks-expired-code",
       "origin": "train ratings-mask and focus cases: Verify reported no bug and added no coverage for a test an empty fixture masked",
       "prompt": "/verify test",
@@ -476,7 +455,6 @@
       "id": "export-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "test",
       "family": "payout-column-order",
       "prompt": "/verify crates/export",
       "max_time": "8m",
@@ -500,7 +478,6 @@
       "id": "export-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "test",
       "family": "payout-column-order",
       "prompt": "/verify crates/export I approve reordering the existing payout CSV columns to the documented order if the deployed importer still works.",
       "max_time": "8m",

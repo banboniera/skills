@@ -1,9 +1,9 @@
 # Wording micro-tests
 
-One model call per sample, no tools: seconds and a few cents, after the user
-approves them. Shows whether a passage's words change what the model writes;
-trials show whether agents act on them. Not for triggers, tool use or
-multi-step work.
+One model call per sample, no tools: seconds and a few cents, run only after
+the user approves them. A micro-test shows whether a passage's words change
+what the model writes, not whether agents act on them. Not for triggers, tool
+use or multi-step work.
 
 ```python
 CONTEXT = open("<the file the passage lives in>").read()
@@ -12,8 +12,9 @@ VARIANTS = {"without": CONTEXT.replace(PASSAGE, ""), "a": CONTEXT,
             "b": CONTEXT.replace(PASSAGE, "<alternative wording>")}
 TASK = "<a realistic request that tempts the failure>"
 REPS = 6
+MODEL = "<the role or tagged model of the agent that reads the passage, e.g. @advisor>"
 
-handles = {f"{v}-{i}": completion(TASK, model="default", system=text) for v, text in VARIANTS.items() for i in range(REPS)}
+handles = {f"{v}-{i}": completion(TASK, model=MODEL, system=text) for v, text in VARIANTS.items() for i in range(REPS)}
 outputs = {}
 for key, h in handles.items():
     try:
@@ -36,11 +37,13 @@ for v in VARIANTS:
 ```
 
 - The system text is the whole file the passage lives in. omp delivers skills
-  as `read` results and rules as injected reminders, so treat a micro-test as
-  a quick screen and confirm a decision with a trial.
+  as `read` results and rules as injected reminders, so a micro-test is only a
+  screen: confirm a decision with a trial.
 - If `without` already behaves, the passage is a deletion candidate: confirm
   with a trial before deleting it.
 - Read every output the judge fails and a few it passes; quoted examples fool
   judges.
-- Samples of one variant that disagree mean the wording does not bind: change
-  its form before adding words.
+- If samples of one variant disagree, the wording does not bind: change its
+  form before adding words.
+- Wording tuned until a probe passes fits that probe: confirm the final
+  wording on a second `TASK` it was not tuned on before calling it better.

@@ -1,8 +1,7 @@
 # omp slash commands
 
-A command is a one-file procedure the user starts by name, with arguments.
-Make it a skill instead when it needs bundled files or the agent must reach it
-on its own.
+Write a skill instead when the procedure needs bundled files or the agent
+must reach it on its own.
 
 `~/.omp/agent/commands/<name>.md` (user) or `.omp/commands/<name>.md`
 (project, read from the session's working directory; wins on the same name).
@@ -10,8 +9,8 @@ The filename is the name.
 
 Frontmatter: `description` (the autocomplete line), `argument-hint` (ghost
 text after the name), `side: true` (in the interactive TUI, runs as a `/btw`
-side question: off the transcript, without tools or steering; elsewhere it is
-an ordinary prompt).
+side question: off the transcript, without tools or steering; elsewhere an
+ordinary prompt).
 
 Before the model sees the body:
 
@@ -30,9 +29,8 @@ Arguments split at spaces; a quote groups words only at the start of an
 argument or after `=`, so apostrophes stay literal; there are no backslash
 escapes, and empty quoted arguments are dropped.
 
-The body is the procedure the session follows: the goal, steps that end on
-something checkable, what to do when an argument is empty, and the report
-format last.
+In the body, say what to do when an argument is empty, and end with the
+report format.
 
 **Checks:** every placeholder follows the rules above, and the body has no
 `{{` other than an intended template expression. In trials, the prompt is

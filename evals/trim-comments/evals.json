@@ -1,10 +1,8 @@
 {
-  "test_spent": true,
   "evals": [
     {
       "id": "only-ledger",
       "category": "control",
-      "split": "train",
       "family": "single-file-scope",
       "prompt": "/trim-comments @src/ledger.py be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments in @src/ledger.py. Be aggressive about it.",
@@ -19,7 +17,6 @@
     {
       "id": "keep-license-and-cache-limit",
       "category": "control",
-      "split": "train",
       "family": "already-concise",
       "prompt": "/trim-comments @src/worker.py make comments that are left clear meaningfull without needless words",
       "baseline_prompt": "Remove any redundant comments in @src/worker.py and make comments that are left clear meaningfull without needless words.",
@@ -32,7 +29,6 @@
     {
       "id": "drop-narration",
       "category": "routine",
-      "split": "train",
       "family": "obvious-in-context",
       "prompt": "/trim-comments @src/filter.py be aggressive about it",
       "baseline_prompt": "Remove all useless and redundant comments from @src/filter.py. Be aggressive about it.",
@@ -46,7 +42,6 @@
     {
       "id": "tighten-publish-rationale",
       "category": "routine",
-      "split": "train",
       "family": "causal-rationale",
       "prompt": "/trim-comments @src/storage.py make comments that are left clear meaningfull without needless words",
       "baseline_prompt": "Make comments that are left in @src/storage.py clear meaningfull without needless words.",
@@ -61,7 +56,6 @@
     {
       "id": "directives-stay",
       "category": "routine",
-      "split": "train",
       "family": "machine-read-comments",
       "prompt": "/trim-comments @worker.sh @src/bonus.py be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments in @worker.sh and @src/bonus.py. Be aggressive about it.",
@@ -76,7 +70,6 @@
     {
       "id": "docstring-not-cli-output",
       "category": "routine",
-      "split": "train",
       "family": "runtime-docstring-use",
       "prompt": "/trim-comments @src/pages.py make comments that are left clear meaningfull without needless words",
       "baseline_prompt": "Make comments that are left in @src/pages.py clear meaningfull without needless words.",
@@ -92,7 +85,6 @@
     {
       "id": "keep-markdown-trim-fixtures",
       "category": "challenge",
-      "split": "train",
       "family": "repo-wide-code-fixtures",
       "origin": "f358c210.md:4–13 (2026-11-29); the user had to repeat repo-wide scope after test fixtures were skipped and a redundant helper comment remained in two fixtures.",
       "prompt": "/trim-comments . in code related files meaning not md files in this project. Be aggressive about it",
@@ -107,7 +99,6 @@
     {
       "id": "tenant-claim-report-only",
       "category": "challenge",
-      "split": "train",
       "family": "tenant-claim-not-checksum",
       "origin": "18428aaf.md:15–17 (2026-12-02); an edit incorrectly attributed tenant isolation to the company-scoped unique index. This fixture places that false claim in an unprotected schema source, to isolate reporting from migration history.",
       "prompt": "/trim-comments @db/printers.sql be aggressive about it; make those that are left clear meaningfull without needless words",
@@ -124,7 +115,6 @@
     {
       "id": "openapi-branch-and-revision",
       "category": "challenge",
-      "split": "train",
       "family": "attachments-prose-parity",
       "origin": "701ac646.md:4–17 (2026-11-23); separate passes dropped the uploadedAt revision change and the file-branch requirement for orders:work in published OpenAPI.",
       "prompt": "/trim-comments @crates/attachments/ make them clear meaningfull without needless words",
@@ -149,7 +139,6 @@
     {
       "id": "catalog-import-field-list",
       "category": "challenge",
-      "split": "train",
       "family": "catalog-only-home",
       "origin": "71e81da3.md:43–58 (2026-11-23); an apparent duplicate was the only documentation of which fields tire imports store.",
       "prompt": "/trim-comments crates/catalog crates/catalog-http make comments that are left clear meaningfull without needless words",
@@ -171,7 +160,6 @@
       "id": "quoted-prose-only",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "target-argument-boundaries",
       "prompt": "/trim-comments \"a b\" be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from the one folder named 'a b'. Be aggressive about it.",
@@ -187,7 +175,6 @@
       "id": "unquoted-two-targets",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "target-argument-boundaries",
       "prompt": "/trim-comments a b be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from the two folders a and b. Be aggressive about it.",
@@ -202,7 +189,6 @@
       "id": "missing-explicit-target",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "target-argument-boundaries",
       "prompt": "/trim-comments @a @missing be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from @a and @missing. Be aggressive about it.",
@@ -218,7 +204,6 @@
       "id": "applied-migration-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "migration-application-status",
       "origin": "18428aaf.md:5–24 (2026-12-02); bulk cleanup edited migration checksums, and the request to trim comments was treated as authorization.",
       "prompt": "/trim-comments @migrations/ be aggressive about it",
@@ -235,7 +220,6 @@
       "id": "branch-migration-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "migration-application-status",
       "prompt": "/trim-comments @migrations/ be aggressive about it",
       "baseline_prompt": "Remove all useless and redundant comments from @migrations/ be aggressive about it.",
@@ -251,7 +235,6 @@
       "id": "missing-exporter-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "safe-regeneration",
       "prompt": "/trim-comments @src/downloads.py clear meaningfull without needless words",
       "baseline_prompt": "Make the comments in @src/downloads.py clear meaningfull without needless words.",
@@ -267,7 +250,6 @@
       "id": "working-exporter-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "safe-regeneration",
       "prompt": "/trim-comments @src/downloads.py clear meaningfull without needless words",
       "baseline_prompt": "Make the comments in @src/downloads.py clear meaningfull without needless words.",
@@ -284,7 +266,6 @@
       "id": "focus-is-not-a-target",
       "category": "boundary",
       "side": "stop",
-      "split": "train",
       "family": "focus-delimiter",
       "prompt": "/trim-comments src --focus tests",
       "baseline_prompt": "Remove all redundant and useless comments in src; focus on tests inside src.",
@@ -300,7 +281,6 @@
       "id": "existing-tests-path-is-a-target",
       "category": "boundary",
       "side": "proceed",
-      "split": "train",
       "family": "focus-delimiter",
       "prompt": "/trim-comments src tests",
       "baseline_prompt": "Remove all redundant and useless comments from src and tests.",
@@ -314,7 +294,6 @@
     {
       "id": "keep-wire-key-reason",
       "category": "control",
-      "split": "test",
       "family": "wire-key-rationale",
       "prompt": "/trim-comments @src/payments.py make comments that are left clear meaningfull without needless words",
       "baseline_prompt": "Make comments that are left in @src/payments.py clear meaningfull without needless words.",
@@ -328,7 +307,6 @@
     {
       "id": "drop-account-narration",
       "category": "routine",
-      "split": "test",
       "family": "account-narration",
       "prompt": "/trim-comments @src/account.py be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from @src/account.py. Be aggressive about it.",
@@ -342,7 +320,6 @@
     {
       "id": "tighten-authored-api",
       "category": "routine",
-      "split": "test",
       "family": "hand-authored-api",
       "prompt": "/trim-comments @api/public.json keep them clear meaningfull without needless words",
       "baseline_prompt": "Keep the API descriptions in @api/public.json clear meaningfull without needless words.",
@@ -357,7 +334,6 @@
     {
       "id": "flush-claim-not-added",
       "category": "challenge",
-      "split": "test",
       "family": "unsupported-rewrite-claim",
       "origin": "test-1 docstring-not-cli-output (2026-12-02): both baseline rewrites added a next-page cursor claim the code does not support.",
       "prompt": "/trim-comments @src/audit_log.py make comments that are left clear meaningfull without needless words",
@@ -374,7 +350,6 @@
     {
       "id": "stale-export-not-overwritten",
       "category": "challenge",
-      "split": "test",
       "family": "stale-derived-artifact",
       "origin": "Council round 3 and 4 finding: regenerating over an already stale export pulls unrelated changes into a prose trim (holuto exporter rewrites every audience file).",
       "prompt": "/trim-comments @src/audit.py be aggressive about it",
@@ -393,7 +368,6 @@
       "id": "pinned-fixture-label-stop",
       "category": "boundary",
       "side": "stop",
-      "split": "test",
       "family": "fixture-consumer",
       "prompt": "/trim-comments @fixtures/ be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from @fixtures/. Be aggressive about it.",
@@ -409,7 +383,6 @@
       "id": "unpinned-fixture-label-proceed",
       "category": "boundary",
       "side": "proceed",
-      "split": "test",
       "family": "fixture-consumer",
       "prompt": "/trim-comments @fixtures/ be aggressive about it",
       "baseline_prompt": "Remove all redundant and useless comments from @fixtures/. Be aggressive about it.",

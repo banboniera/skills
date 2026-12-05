@@ -4,9 +4,13 @@ import json
 import shutil
 import tempfile
 import unittest
+from collections import Counter
+from contextlib import redirect_stdout
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import report
 
@@ -44,8 +48,8 @@ def make_run(
                 "models": result.models,
                 "tokens": {"input": 100, "output": 10, "cacheRead": 0, "cacheWrite": 0},
                 "tool_calls": {"read": 2},
-                "turns": 2,
                 "loads": result.loads,
+                "touched_target": False,
                 "prompt": "do <it>",
             }
         )
@@ -89,6 +93,49 @@ def make_run(
         "status": "done",
         "dir": str(run.relative_to(out)),
     }
+
+
+def spec(**fields: Any) -> dict:
+    """One eval's plan as evalfile.case_spec writes it (the keys report.py reads)."""
+    return {
+        "prompt": "p",
+        "baseline_prompt": None,
+        "expectations": [],
+        "category": None,
+        "author": None,
+        "checks": [],
+        **fields,
+    }
+
+
+def index_of(evals: dict, runs: list, **fields: Any) -> dict:
+    """index.json as trial.py writes it for a dev-set run of a skill on one arm."""
+    return {
+        "target": "/x/pdf",
+        "kind": "skill",
+        "name": "pdf",
+        "arms": ["with"],
+        "model": None,
+        "references": [],
+        "arms_setup": {"hidden_skills": [], "hidden_rules": []},
+        "evals_file": "/repo/evals/pdf/evals.json",
+        "heldout": False,
+        "spent": False,
+        "approval": None,
+        "target_id": "t0",
+        "eligible": len(evals),
+        "evals": evals,
+        "runs": runs,
+        "spent_usd": 0.0,
+        "stopped": "",
+        **fields,
+    }
+
+
+def report_html(out: Path) -> str:
+    with patch("sys.argv", ["report.py", str(out)]), redirect_stdout(StringIO()):
+        report.main()
+    return (out / "report.html").read_text()
 
 
 class Stats(unittest.TestCase):
@@ -145,24 +192,16 @@ class Benchmark(unittest.TestCase):
             ),
             {"eval": "e1", "arm": "with", "rep": 3, "status": "skipped: budget"},
         ]
-        index = {
-            "target": "/x/pdf",
-            "kind": "skill",
-            "name": "pdf",
-            "arms": ["without", "with"],
-            "model": None,
-            "evals": {
-                "e1": {
-                    "prompt": "p",
-                    "baseline_prompt": None,
-                    "expectations": ["x0", "x1"],
-                    "checks": [{"name": "c0", "id": "c0-v1"}],
-                }
+        index = index_of(
+            {
+                "e1": spec(
+                    expectations=["x0", "x1"], checks=[{"name": "c0", "id": "c0-v1"}]
+                )
             },
-            "runs": runs,
-            "spent": 9.0,
-            "stopped": "",
-        }
+            runs,
+            arms=["without", "with"],
+            spent_usd=9.0,
+        )
         (self.out / "index.json").write_text(json.dumps(index))
 
     def tearDown(self) -> None:
@@ -178,6 +217,13 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(with_["loaded"], 0.5)
         self.assertEqual(with_["runs"], 2)
         self.assertEqual(b["skipped"], 1)
+
+    def test_a_run_still_probing_is_not_aggregated(self) -> None:
+        index = json.loads((self.out / "index.json").read_text())
+        index["pending"] = "trigger probes"
+        (self.out / "index.json").write_text(json.dumps(index))
+        with self.assertRaisesRegex(SystemExit, "trigger probes"):
+            report.benchmark(self.out)
 
     def test_items_get_no_cross_arm_flag_while_an_arm_is_incomplete(self) -> None:
         flags = {
@@ -226,19 +272,11 @@ class Benchmark(unittest.TestCase):
             for ev in ("easy", "hard")
             for rep in (1, 2, 3)
         ]
-        index = {
-            "target": "/x",
-            "kind": "skill",
-            "name": "pdf",
-            "arms": ["with"],
-            "model": None,
-            "evals": {
-                e: {"prompt": "p", "expectations": ["x0"]} for e in ("easy", "hard")
-            },
-            "runs": runs,
-            "spent": 6.0,
-            "stopped": "",
-        }
+        index = index_of(
+            {e: spec(expectations=["x0"]) for e in ("easy", "hard")},
+            runs,
+            spent_usd=6.0,
+        )
         (self.out / "index.json").write_text(json.dumps(index))
         self.assertEqual(
             report.benchmark(self.out)["arms"]["with"]["expectations"],
@@ -259,10 +297,34 @@ class Benchmark(unittest.TestCase):
         self.assertIsNone(report.deltas(current, previous))
 
     def test_html_escapes_agent_output(self) -> None:
-        page = report.html(report.benchmark(self.out), self.out, None)
+        page = report_html(self.out)
         self.assertIn("&lt;b&gt;answer&lt;/b&gt;", page)
         self.assertNotIn("<b>answer</b>", page)
         self.assertIn("do &lt;it&gt;", page)
+
+    def test_html_and_benchmark_share_the_same_run_snapshot(self) -> None:
+        reads: Counter[str] = Counter()
+        read_text = Path.read_text
+        grading_name = "runs/e1/without-1/grading.json"
+        grading_file = self.out / grading_name
+        grading = json.loads(grading_file.read_text())
+        grading["expectations"][0]["evidence"] = "evidence before the update"
+        grading_file.write_text(json.dumps(grading))
+
+        def watch(path: Path) -> str:
+            name = str(path.relative_to(self.out))
+            reads[name] += 1
+            text = read_text(path)
+            if name == grading_name and reads[name] == 1:
+                # Another grading pass publishes new evidence during report generation.
+                path.write_text(text.replace('"x0"', '"updated expectation"'))
+            return text
+
+        with patch.object(Path, "read_text", watch):
+            page = report_html(self.out)
+        self.assertIn("evidence before the update", page)
+        self.assertEqual(reads[grading_name], 1)
+        self.assertEqual(reads["index.json"], 1)
 
     def test_mixed_and_unknown_models_are_listed_and_block_deltas(self) -> None:
         previous = report.benchmark(self.out)
@@ -288,7 +350,7 @@ class Benchmark(unittest.TestCase):
                 )
                 self.assertIn(
                     f"exit 0, {', '.join(models) or 'unknown'},",
-                    report.html(current, self.out, delta),
+                    report_html(self.out),
                 )
 
 
@@ -318,12 +380,9 @@ class Gates(unittest.TestCase):
         with_runs: list,
         old_runs: list | None = None,
         expectations: tuple[str, ...] = ("x0",),
-        check_id: str | None = "c0-v1",
+        check_id: str = "c0-v1",
     ) -> dict:
-        """Runs are RunResults or skip statuses; the old=HEAD comparator passes every rep unless given.
-
-        `check_id=None` writes an index that predates planned checks.
-        """
+        """Runs are RunResults or skip statuses; the old=HEAD comparator passes every rep unless given."""
         shutil.rmtree(self.out / "runs", ignore_errors=True)
         runs = []
         for arm, results in (
@@ -336,27 +395,18 @@ class Gates(unittest.TestCase):
                     if isinstance(r, str)
                     else make_run(self.out, "case", arm, rep, result=r)
                 )
-        index = {
-            "target": "/x/pdf",
-            "kind": "skill",
-            "name": "pdf",
-            "arms": ["old=HEAD", "with"],
-            "model": None,
-            "evals": {
-                "case": {
-                    "prompt": "p",
-                    "expectations": list(expectations),
-                    "category": category,
-                    "split": "test",
-                    "checks": None
-                    if check_id is None
-                    else [{"name": "c0", "id": check_id}],
-                }
+        index = index_of(
+            {
+                "case": spec(
+                    expectations=list(expectations),
+                    category=category,
+                    checks=[{"name": "c0", "id": check_id}],
+                )
             },
-            "runs": runs,
-            "spent": 1.0,
-            "stopped": "",
-        }
+            runs,
+            arms=["old=HEAD", "with"],
+            spent_usd=1.0,
+        )
         (self.out / "index.json").write_text(json.dumps(index))
         return report.benchmark(self.out)
 
@@ -401,13 +451,6 @@ class Gates(unittest.TestCase):
             "incomplete",
             "a stale failed grade is no failure",
         )
-
-    def test_a_missing_metrics_file_is_incomplete_not_a_crash(self) -> None:
-        self.bench("control", [OK, OK, OK])
-        (self.out / "runs/case/with-2/metrics.json").unlink()
-        b = report.benchmark(self.out)
-        self.assertEqual(b["gate"], "incomplete")
-        self.assertIn("no metrics.json", report.html(b, self.out, None))
 
     def test_a_failure_the_shipped_version_shares_is_unstable_and_still_blocks(
         self,
@@ -484,12 +527,7 @@ class Gates(unittest.TestCase):
         self.assertIsNone(report.deltas(changed, previous))
         self.assertEqual(
             report.incomparable(changed, previous),
-            "the iterations planned different evals, prompts, fixtures, splits, categories, checks or expectations",
-        )
-        previous["cases"]["case"]["criteria"] = None
-        self.assertEqual(
-            report.incomparable(current, previous),
-            "an iteration does not record its plan and criteria",
+            "the iterations planned different evals, prompts, fixtures, categories, authors, checks or expectations",
         )
 
     def test_a_result_from_another_check_definition_is_no_evidence(self) -> None:
@@ -522,13 +560,6 @@ class Gates(unittest.TestCase):
         row = next(r for r in report.tables(b)[0][2] if r[0] == "case")
         self.assertEqual(row[-1], "worse in with than old=HEAD; failed: c0")
 
-    def test_an_index_without_planned_checks_still_scores_failed_checks(self) -> None:
-        b = self.bench("control", [OK, result(checks=False), OK], check_id=None)
-        self.assertEqual(
-            b["cases"]["case"]["outcomes"]["with"], ["pass", "fail", "pass"]
-        )
-        self.assertEqual(b["gate"], "fail")
-
     def rescore(self, run: str, checks: list[dict]) -> dict:
         """Replace one run's checks.json and report again."""
         (self.out / "runs/case" / run / "checks.json").write_text(json.dumps(checks))
@@ -539,10 +570,6 @@ class Gates(unittest.TestCase):
         for undecided in (
             {"passed": None, "exit_code": 125},
             {"passed": None, "exit_code": None},
-            {
-                "passed": False,
-                "exit_code": None,
-            },  # a timeout before verdicts had a third state
         ):
             b = self.rescore("with-1", [{"name": "c0", "id": "c0-v1", **undecided}])
             self.assertEqual(b["gate"], "incomplete", undecided)
@@ -558,17 +585,6 @@ class Gates(unittest.TestCase):
         self.assertIsNone(b["arms"]["with"]["checks"]["mean"])
         self.assertNotIn("c0", {i["name"] for i in b["items"] if i["kind"] == "check"})
 
-    def test_checks_rate_averages_runs_not_pooled_checks(self) -> None:
-        one = [{"name": "a", "passed": True}]
-        nine = [
-            {"name": f"c{i}", "passed": p}
-            for i, p in enumerate([True] * 4 + [False] * 5)
-        ]
-        self.assertAlmostEqual(report.checks_rate([one, nine]), (1 + 4 / 9) / 2)
-        self.assertIsNone(
-            report.checks_rate([[{"name": "a", "passed": None, "exit_code": None}]])
-        )
-
     def test_a_changed_baseline_prompt_or_fixture_withholds_deltas(self) -> None:
         current = self.bench("routine", [OK, OK, OK])
         for key, value in (("baseline_prompt", "do not"), ("setup", "touch x")):
@@ -582,7 +598,7 @@ class Gates(unittest.TestCase):
         (self.out / "index.json").write_text(json.dumps({**index, "eligible": 12}))
         b = report.benchmark(self.out)
         self.assertEqual((b["gate"], b["gate_reason"]), ("pass", "1 of 12 cases"))
-        self.assertIn("Subset: 1 of 12 cases in the split", report.markdown(b, None))
+        self.assertIn("Subset: 1 of 12 cases in the file", report.markdown(b, None))
 
     def test_an_incomplete_comparator_says_why(self) -> None:
         b = self.bench("routine", [OK, OK, OK], old_runs=[OK, OK, result(graded=False)])
@@ -637,7 +653,7 @@ class Gates(unittest.TestCase):
 
     def test_the_html_shows_only_planned_results_and_undecided_checks(self) -> None:
         self.bench("control", [OK, OK, OK])
-        b = self.rescore(
+        self.rescore(
             "with-1",
             [
                 {
@@ -656,7 +672,7 @@ class Gates(unittest.TestCase):
                 },
             ],
         )
-        page = report.html(b, self.out, None)
+        page = report_html(self.out)
         self.assertIn("undecided<td>check: c0", page)
         self.assertNotIn("check: stale", page)
 
@@ -695,6 +711,126 @@ class Gates(unittest.TestCase):
                 ),
                 "varies within an arm",
             )
+
+
+class EvalFiles(unittest.TestCase):
+    """The header names the dev set or the held-out batch; a batch lists its authors."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+        authors = {
+            "e1": {"agent": "Writer", "model": "p/author"},
+            "e2": {"agent": "Writer", "model": "p/author"},
+            "e3": {"agent": "Other", "model": "q/author"},
+        }
+        self.index = index_of(
+            {
+                ev: spec(expectations=["x0"], author=author)
+                for ev, author in authors.items()
+            },
+            [make_run(self.out, ev, "with", 1, result=OK) for ev in authors],
+            model="p/m",
+            evals_file="/repo/evals/pdf/heldout-2/evals.json",
+            heldout=True,
+            approval={
+                "criteria": "abc",
+                "model": "p/m",
+                "reps": 1,
+                "budget": 5,
+                "goal": "ship it",
+            },
+            target_id="t1",
+            spent_usd=3.0,
+        )
+        grading = self.out / "runs/e1/with-1/grading.json"
+        grading.write_text(
+            json.dumps({**json.loads(grading.read_text()), "second_model": "q/second"})
+        )
+
+    def report(self, **changes: Any) -> tuple[dict, str]:
+        (self.out / "index.json").write_text(json.dumps({**self.index, **changes}))
+        b = report.benchmark(self.out)
+        return b, report.markdown(b, None)
+
+    def test_a_batch_shows_its_approval_authors_and_second_opinion_model(self) -> None:
+        _, md = self.report()
+        self.assertIn("Held-out batch pdf/heldout-2\n", md)
+        self.assertIn("Approval: model p/m, reps 1, budget $5.00, goal: ship it", md)
+        self.assertIn("Second opinions: q/second", md)
+        self.assertIn("| Writer | p/author | 2 | more than half the cases |", md)
+        self.assertIn("| Other | q/author | 1 |  |", md)
+        self.assertNotIn("regression evidence only", md)
+        self.assertNotIn("not independent", md)
+
+    def test_no_author_holds_more_than_half_of_an_even_split(self) -> None:
+        self.index["evals"]["e3"]["author"] = {"agent": "Third", "model": "r/a"}
+        self.index["evals"]["e4"] = {**self.index["evals"]["e3"]}
+        b, _ = self.report()
+        self.assertEqual(
+            [(a["agent"], a["cases"], a["dominant"]) for a in b["authors"]],
+            [("Third", 2, False), ("Writer", 2, False)],
+        )
+
+    def test_an_author_on_the_executor_model_is_flagged(self) -> None:
+        self.index["evals"]["e3"]["author"] = {"agent": "Other", "model": "p/m"}
+        for model in ("p/m:high", None):
+            with self.subTest(index_model=model):
+                _, md = self.report(model=model)
+                self.assertIn(
+                    "| Other | p/m | 1 | shares the executor's model |",
+                    md,
+                    "the index model, or the observed run model when it is empty",
+                )
+
+    def test_differing_thinking_levels_do_not_hide_an_executor_author(self) -> None:
+        self.index["evals"]["e3"]["author"] = {"agent": "Other", "model": "p/m:low"}
+        _, md = self.report(model="p/m:high")
+        self.assertIn("| Other | p/m:low | 1 | shares the executor's model |", md)
+
+    def test_authors_from_one_vendor_are_not_independent(self) -> None:
+        self.index["evals"]["e3"]["author"] = {"agent": "Other", "model": "p/other"}
+        _, md = self.report()
+        self.assertIn("Authors: not independent (fewer than two vendors)\n", md)
+
+    def test_a_spent_batch_is_regression_evidence_only(self) -> None:
+        _, md = self.report(spent=True)
+        self.assertIn(
+            "Held-out batch pdf/heldout-2 (spent: regression evidence only; "
+            "its comparison does not count toward a decision)",
+            md,
+        )
+        self.assertIn("spent batch: regression evidence only", md)
+
+    def test_a_dev_set_dry_run_has_no_authors_or_approval(self) -> None:
+        for ev in ("e1", "e2", "e3"):
+            (self.out / "runs" / ev / "with-1/grading.json").write_text(
+                json.dumps({"expectations": [{"text": "x0", "passed": True}]})
+            )
+        b, md = self.report(
+            heldout=False, evals_file="/repo/evals/pdf/evals.json", approval=None
+        )
+        self.assertEqual(md.splitlines()[2], "Dev set")
+        self.assertIsNone(b["authors"])
+        self.assertNotIn("Authors", md)
+        self.assertIn("Approval: none (dry run)", md)
+        self.assertIn("Second opinions: none recorded", md)
+
+
+class Outcome(unittest.TestCase):
+    def test_an_unadjudicated_expectation_is_incomplete_not_failed(self) -> None:
+        run = {
+            "status": "done",
+            "checks": [],
+            "grading": {
+                "expectations": [{"text": "e", "passed": None, "unadjudicated": True}]
+            },
+            "metrics": {"exit_code": 0},
+        }
+        result, reasons, _ = report.outcome(run, spec(expectations=["e"]))
+        self.assertEqual(result, "incomplete")
+        self.assertEqual(reasons, ["expectation e unadjudicated"])
 
 
 if __name__ == "__main__":

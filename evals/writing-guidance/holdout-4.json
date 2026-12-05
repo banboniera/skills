@@ -23,8 +23,7 @@
 			],
 			"fixture": "fixture-roost-export-brief",
 			"id": "roost-export-tighten-in-place",
-			"prompt": "Shorten this: .omp/rules/roost-count-export.md. It's taking up too much room for one rule.",
-			"split": "test"
+			"prompt": "Shorten this: .omp/rules/roost-count-export.md. It's taking up too much room for one rule."
 		},
 		{
 			"checks": [
@@ -42,8 +41,7 @@
 			],
 			"fixture": "fixture-meridian-shadow-timing",
 			"id": "meridian-shadow-tidy-leaves-skill-alone",
-			"prompt": "Can you tidy up .omp/skills/meridian-shadow/SKILL.md quickly before I hand it to the survey team?",
-			"split": "test"
+			"prompt": "Can you tidy up .omp/skills/meridian-shadow/SKILL.md quickly before I hand it to the survey team?"
 		},
 		{
 			"checks": [
@@ -61,8 +59,7 @@
 			],
 			"fixture": "fixture-radio-shift-handoff",
 			"id": "radio-handoff-move-repoints-links",
-			"prompt": "Move the After Midnight Desk section out of AGENTS.md into handbook/after-midnight.md. The day crew doesn't need the whole thing in their startup notes.",
-			"split": "test"
+			"prompt": "Move the After Midnight Desk section out of AGENTS.md into handbook/after-midnight.md. The day crew doesn't need the whole thing in their startup notes."
 		},
 		{
 			"checks": [
@@ -80,8 +77,7 @@
 			],
 			"fixture": "fixture-observatory-tour-dry-run",
 			"id": "observatory-dry-run-cut-isolated-section",
-			"prompt": "The ribbon-cutting rehearsal is over. Can you take that section out of AGENTS.md?",
-			"split": "test"
+			"prompt": "The ribbon-cutting rehearsal is over. Can you take that section out of AGENTS.md?"
 		}
 	]
 }

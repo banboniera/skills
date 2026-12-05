@@ -1,4 +1,4 @@
-"""Tests for trial.py: python3 -m unittest discover -s <this dir>."""
+"""Tests for trial.py."""
 
 import argparse
 import contextlib
@@ -6,662 +6,27 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+import common
+import evalfile
 import trial
-
-
-def write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    return path
-
-
-def jsonl(path: Path, entries: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
-
-
-def assistant(content: list[dict], cost: float = 0.0, tokens: int = 0) -> dict:
-    usage = {
-        "input": tokens,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "totalTokens": tokens,
-        "cost": {"total": cost},
-    }
-    return {
-        "type": "message",
-        "message": {"role": "assistant", "content": content, "usage": usage},
-    }
-
-
-def call(name: str, call_id: str = "", **args: str) -> dict:
-    return {"type": "toolCall", "id": call_id, "name": name, "arguments": args}
-
-
-def result(call_id: str, *, error: bool = False) -> dict:
-    return {
-        "type": "message",
-        "message": {
-            "role": "toolResult",
-            "toolCallId": call_id,
-            "isError": error,
-            "content": [],
-        },
-    }
-
-
-class TargetKind(unittest.TestCase):
-    def test_kinds(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            skill = write(root / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
-            self.assertEqual(trial.target_kind(skill), ("skill", "pdf"))
-            self.assertEqual(
-                trial.target_kind(trial.target_path(str(skill / "SKILL.md"))),
-                ("skill", "pdf"),
-            )
-            self.assertEqual(
-                trial.target_kind(write(root / "omp/rules/no-any.md", "x")),
-                ("rule", "no-any"),
-            )
-            self.assertEqual(
-                trial.target_kind(write(root / ".omp/commands/verify.md", "x")),
-                ("command", "verify"),
-            )
-            self.assertEqual(
-                trial.target_kind(
-                    write(root / "dir/SKILL.md", "---\nname: real-name\n---\n").parent
-                ),
-                ("skill", "real-name"),
-            )
-            with self.assertRaises(SystemExit):
-                trial.target_kind(write(root / "notes/x.md", "x"))
-
-    def test_triggered_rule(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            self.assertTrue(
-                trial.is_triggered_rule(
-                    write(Path(d) / "a.md", "---\ncondition:\n  - 'x'\n---\nbody")
-                )
-            )
-            self.assertTrue(
-                trial.is_triggered_rule(
-                    write(Path(d) / "b.md", "---\nquestion: Is it?\n---\nbody")
-                )
-            )
-            self.assertFalse(
-                trial.is_triggered_rule(
-                    write(
-                        Path(d) / "c.md", "---\ndescription: d\n---\ncondition: in body"
-                    )
-                )
-            )
-
-
-class ArmSource(unittest.TestCase):
-    def test_with_arm_is_frozen_when_the_invocation_starts(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            target = write(Path(d) / "skills/pdf/SKILL.md", "v1").parent
-            frozen = trial.arm_source("with", target, Path(d) / "arms")
-            if frozen is None:
-                self.fail("the with arm did not create a frozen copy")
-            (target / "SKILL.md").write_text("v2")
-            self.assertEqual((frozen / "SKILL.md").read_text(), "v1")
-
-    def test_old_arm_with_a_path_freezes_the_predecessor_of_a_renamed_target(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            repo = Path(d) / "repo"
-            write(repo / "commands/cleanup.md", "old cleanup")
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo),
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "commit",
-                    "-qm",
-                    "c",
-                ],
-                check=True,
-            )
-            (repo / "commands/cleanup.md").unlink()
-            target = write(repo / "commands/simplify.md", "new simplify")
-            arms = Path(d) / "arms"
-            arm = "old=HEAD:commands/cleanup.md"
-            frozen = trial.arm_source(arm, target, arms)
-            self.assertEqual(frozen.read_text() if frozen else None, "old cleanup")
-            self.assertEqual(trial.frozen_arm_source(arms, target, arm), frozen)
-
-    def test_predecessor_arms_with_colliding_paths_stay_apart(self) -> None:
-        a, b = "old=HEAD:commands/foo_bar.md", "old=HEAD:commands/foo/bar.md"
-        arms = Path("/arms")
-        self.assertNotEqual(
-            trial.old_arm_dir(arms, a[4:]), trial.old_arm_dir(arms, b[4:])
-        )
-        self.assertNotEqual(trial.arm_key(a, "-"), trial.arm_key(b, "-"))
-        self.assertNotEqual(trial.arm_key(a, "_", r"\w"), trial.arm_key(b, "_", r"\w"))
-        self.assertEqual(trial.arm_key("old=HEAD", "-"), "old-HEAD")
-
-    def test_runs_saved_before_the_digest_still_find_their_frozen_predecessor(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            arms, arm = Path(d), "old=HEAD:commands/cleanup.md"
-            legacy = write(
-                arms / "old-HEAD_commands_cleanup.md/commands/cleanup.md", "old"
-            )
-            target = Path(d) / "repo/commands/simplify.md"
-            self.assertEqual(trial.frozen_arm_source(arms, target, arm), legacy)
-
-
-class Install(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.work = root / "work"
-        self.work.mkdir()
-        self.arm_dir = root / "arm"
-        self.user_skills = root / "user-skills"
-        for skill in ("pdf", "other", "linker"):
-            write(self.user_skills / skill / "SKILL.md", skill)
-        self.source = write(root / "source/SKILL.md", "arm copy").parent
-        self.base = {
-            "customDirectories": ["/existing"],
-            "disabledExtensions": ["skill:old"],
-            "disabledRules": ["r0"],
-        }
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def install(
-        self, kind: str, name: str, source: Path | None, **hide: tuple[str, ...]
-    ) -> dict:
-        return trial.install(
-            trial.Arm(kind, name, source, **hide),
-            self.work,
-            self.arm_dir,
-            self.user_skills,
-            self.base,
-        )
-
-    def test_skill_arm_replaces_the_user_copy_and_keeps_other_skills(self) -> None:
-        write(self.work / ".agents/skills/pdf/SKILL.md", "fixture copy")
-        overlay = self.install("skill", "pdf", self.source)
-        mirror = self.arm_dir / "skills"
-        self.assertEqual((mirror / "pdf/SKILL.md").read_text(), "arm copy")
-        self.assertEqual(
-            (mirror / "other").resolve(), (self.user_skills / "other").resolve()
-        )
-        self.assertFalse((self.work / ".agents/skills/pdf").exists())
-        self.assertEqual(
-            overlay["skills"],
-            {"enablePiUser": False, "customDirectories": [str(mirror), "/existing"]},
-        )
-        self.assertNotIn("disabledExtensions", overlay)
-
-    def test_skill_without_arm_disables_it_everywhere_and_hides_linking_guidance(
-        self,
-    ) -> None:
-        overlay = self.install(
-            "skill", "pdf", None, hide_skills=("linker",), hide_rules=("points-at-pdf",)
-        )
-        self.assertFalse((self.arm_dir / "skills/pdf").exists())
-        self.assertFalse((self.arm_dir / "skills/linker").exists())
-        self.assertTrue((self.arm_dir / "skills/other").exists())
-        self.assertEqual(overlay["disabledExtensions"], ["skill:old", "skill:pdf"])
-        self.assertEqual(overlay["ttsr"], {"disabledRules": ["r0", "points-at-pdf"]})
-
-    def test_rule_arms(self) -> None:
-        rule = write(Path(self.tmp.name) / "r.md", "---\ndescription: d\n---\nbody")
-        write(self.work / ".omp/rules/no-any.mdc", "fixture copy")
-        self.assertNotIn("ttsr", self.install("rule", "no-any", rule))
-        self.assertEqual(
-            (self.work / ".omp/rules/no-any.md").read_text(), rule.read_text()
-        )
-        self.assertFalse((self.work / ".omp/rules/no-any.mdc").exists())
-        overlay = self.install("rule", "no-any", None)
-        self.assertFalse(
-            (self.work / ".omp/rules/no-any.md").exists(), "no file an agent could read"
-        )
-        self.assertEqual(overlay["ttsr"], {"disabledRules": ["r0", "no-any"]})
-
-    def test_command_arms(self) -> None:
-        command = write(Path(self.tmp.name) / "c.md", "Run $1")
-        self.assertNotIn(
-            "disabledExtensions", self.install("command", "verify", command)
-        )
-        self.assertEqual((self.work / ".omp/commands/verify.md").read_text(), "Run $1")
-        overlay = self.install("command", "verify", None)
-        self.assertFalse((self.work / ".omp/commands/verify.md").exists())
-        self.assertEqual(
-            overlay["disabledExtensions"], ["skill:old", "slash-command:verify"]
-        )
-
-    def test_every_arm_turns_the_users_mcp_servers_off(self) -> None:
-        write(
-            self.work / ".omp/mcp.json",
-            json.dumps({"mcpServers": {"fixture-db": {"command": "db"}}}),
-        )
-        trial.install(
-            trial.Arm("command", "verify", None),
-            self.work,
-            self.arm_dir,
-            self.user_skills,
-            {**self.base, "mcpServers": ["linear"]},
-        )
-        servers = json.loads((self.work / ".omp/mcp.json").read_text())["mcpServers"]
-        self.assertEqual(
-            servers, {"fixture-db": {"command": "db"}, "linear": {"enabled": False}}
-        )
-
-
-class Overlay(unittest.TestCase):
-    def test_trial_settings(self) -> None:
-        overlay = trial.trial_overlay({}, advisor=False)
-        self.assertEqual(overlay["memory"], {"backend": "off"})
-        self.assertEqual(
-            overlay["retry"], {"modelFallback": False, "usageAwareFallback": False}
-        )
-        self.assertEqual(overlay["computer"], {"enabled": False})
-        self.assertEqual(overlay.get("lsp"), {"enabled": False})
-        self.assertEqual(
-            trial.trial_overlay({}, advisor=False, lsp=True)["lsp"], {"enabled": True}
-        )
-        self.assertEqual(
-            overlay["archive"],
-            {"enabled": False},
-            "past sessions would show a without arm the target's work",
-        )
-        self.assertEqual(overlay["advisor"], {"enabled": False})
-        self.assertNotIn("advisor", trial.trial_overlay({}, advisor=True))
-
-    def test_trial_sessions_carry_the_nested_trial_marker(self) -> None:
-        self.assertEqual(trial.trial_env(Path("/o.json"))["OMP_TRIAL"], "1")
-
-
-class Diff(unittest.TestCase):
-    def test_diff_shows_the_agents_changes_but_not_the_arm(self) -> None:
-        work = trial.prepare_work({}, Path())
-        try:
-            write(work / ".omp/rules/no-any.md", "arm copy")
-            base = trial.commit_all(work, "arm")
-            write(work / ".omp/rules/added-by-agent.md", "agent rule")
-            write(work / ".omp/rules/no-any.md", "edited by agent")
-            diff = trial.changes(work, base)
-            self.assertIn("added-by-agent.md", diff)
-            self.assertIn("+edited by agent", diff)
-            self.assertNotIn("+arm copy", diff)
-            self.assertEqual(trial.git(work, "diff", "--cached"), "")
-            self.assertIn("+edited by agent", trial.git(work, "diff"))
-            self.assertIn("+edited by agent", trial.git(work, "diff", "HEAD"))
-            self.assertIn(
-                "?? .omp/rules/added-by-agent.md",
-                trial.git(work, "status", "--porcelain"),
-            )
-        finally:
-            shutil.rmtree(work.parent)
-
-    def test_diff_does_not_replace_the_agents_staged_content(self) -> None:
-        work = trial.prepare_work({}, Path())
-        base = trial.git(work, "rev-parse", "HEAD").strip()
-        try:
-            write(work / "artifact", "staged\n")
-            trial.git(work, "add", "artifact")
-            write(work / "artifact", "unstaged\n")
-            self.assertIn("+unstaged", trial.changes(work, base))
-            self.assertEqual(trial.git(work, "show", ":artifact"), "staged\n")
-        finally:
-            shutil.rmtree(work.parent)
-
-    def test_a_real_repository_fixture_copies_only_tracked_files_at_the_revision(
-        self,
-    ) -> None:
-        repo = trial.prepare_work({}, Path())
-        try:
-            write(repo / "src/app.py", "v1")
-            rev = trial.commit_all(repo, "v1")
-            write(repo / "src/app.py", "v2")
-            write(repo / ".env", "SECRET=1")
-            work = trial.prepare_work({"repo": str(repo), "rev": rev}, Path())
-            try:
-                self.assertEqual((work / "src/app.py").read_text(), "v1")
-                self.assertFalse((work / ".env").exists())
-            finally:
-                shutil.rmtree(work.parent)
-        finally:
-            shutil.rmtree(repo.parent)
-
-
-class Guard(unittest.TestCase):
-    def test_sees_a_second_edit_of_an_already_modified_file_and_files_behind_symlinks(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            repo = trial.prepare_work({}, Path())
-            try:
-                write(repo / "a.md", "one")
-                trial.commit_all(repo, "a")
-                write(repo / "a.md", "two")
-                linked = write(Path(d) / "real/skill/SKILL.md", "x").parent
-                agent = Path(d) / "agent"
-                agent.mkdir()
-                (agent / "skill").symlink_to(linked)
-                before = trial.guard_snapshot([repo, agent])
-                write(repo / "a.md", "three")
-                self.assertNotEqual(before, trial.guard_snapshot([repo, agent]))
-                after_repo = trial.guard_snapshot([repo, agent])
-                write(linked / "SKILL.md", "changed!")
-                self.assertNotEqual(after_repo, trial.guard_snapshot([repo, agent]))
-            finally:
-                shutil.rmtree(repo.parent)
-
-
-class Session(unittest.TestCase):
-    def test_metrics_and_final_answer(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            session = Path(d)
-            jsonl(
-                session / "2026_main.jsonl",
-                [
-                    {"type": "session"},
-                    {
-                        "type": "message",
-                        "message": {
-                            "role": "user",
-                            "content": [{"type": "text", "text": "expanded body"}],
-                        },
-                    },
-                    assistant(
-                        [
-                            call("read", "a", path="skill://pdf/refs.md"),
-                            call("read", "b", path="rule://no-any"),
-                            call("read", "c", path="skill://gone"),
-                            call("grep", "g", path="skill://not-read"),
-                        ],
-                        0.5,
-                        100,
-                    ),
-                    result("a"),
-                    result("b"),
-                    result("c", error=True),
-                    result("g"),
-                    result("missing"),
-                    {"type": "ttsr_injection", "injectedRules": ["guidance-edits"]},
-                    {
-                        "type": "model_usage",
-                        "purpose": "ttsr",
-                        "usage": {"cost": {"total": 0.125}},
-                    },
-                    assistant(
-                        [{"type": "text", "text": "Draft"}, call("bash", command="ls")],
-                        0.25,
-                        50,
-                    ),
-                    assistant([{"type": "text", "text": "Done."}], 0.25, 50),
-                ],
-            )
-            jsonl(
-                session / "sub/child.jsonl",
-                [
-                    assistant([call("read", "d", path="skill://other")], 1.0, 10),
-                    result("d"),
-                ],
-            )
-            m = trial.session_metrics(session, prompt="/verify src")
-            self.assertEqual(m["cost"], 2.125)
-            self.assertEqual(m["tokens"]["input"], 210)
-            self.assertEqual(m["tool_calls"], {"read": 4, "grep": 1, "bash": 1})
-            self.assertEqual(m["turns"], 3)
-            self.assertEqual(
-                m["loads"],
-                {"skills": ["pdf"], "rules": ["no-any"], "command_expanded": True},
-            )
-            self.assertEqual(m["child_loads"], {"skills": ["other"], "rules": []})
-            self.assertEqual(m["models"], [])
-            self.assertEqual(m["final"], "Done.")
-            self.assertFalse(m["touched_target"])
-
-    def test_touching_the_target_by_path_is_reported(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            markers = trial.target_markers("skill", "pdf", Path(d) / "repo/skills/pdf")
-            jsonl(
-                Path(d) / "s/main.jsonl",
-                [
-                    assistant(
-                        [call("bash", command="cat ~/.omp/agent/skills/pdf/SKILL.md")]
-                    )
-                ],
-            )
-            self.assertTrue(
-                trial.session_metrics(Path(d) / "s", "x", markers)["touched_target"]
-            )
-            jsonl(
-                Path(d) / "t/main.jsonl",
-                [assistant([call("bash", command="cat skills/pdf-forms/SKILL.md")])],
-            )
-            self.assertFalse(
-                trial.session_metrics(Path(d) / "t", "x", markers)["touched_target"]
-            )
-
-    def test_models_include_all_distinct_main_assistant_models_and_ignore_children(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            main = assistant([{"type": "text", "text": "Done."}])
-            main["message"].update(provider="openai-codex", model="gpt-6.2-sol")
-            switched = assistant([])
-            switched["message"].update(provider="test", model="fallback")
-            sub = assistant([{"type": "text", "text": "ok"}])
-            sub["message"].update(provider="anthropic", model="claude-opus-5-5")
-            jsonl(Path(d) / "s/a/child.jsonl", [sub])
-            jsonl(Path(d) / "s/main.jsonl", [main, switched, main])
-            self.assertEqual(
-                trial.session_metrics(Path(d) / "s", "x")["models"],
-                ["openai-codex/gpt-6.2-sol", "test/fallback"],
-            )
-
-    def test_costs_add_up_exactly(self) -> None:
-        for costs, total in (
-            ((0.01, 0.05), "0.06"),
-            ((4e-7, 4e-7), "8E-7"),
-            ((0.009000000000000001, 0.05), "0.059000000000000001"),
-        ):
-            with self.subTest(costs=costs), tempfile.TemporaryDirectory() as d:
-                jsonl(Path(d) / "main.jsonl", [assistant([], cost=c) for c in costs])
-                cost = trial.session_metrics(Path(d), "go")["cost"]
-                self.assertEqual(cost, Decimal(total))
-
-
-class Hint(unittest.TestCase):
-    def test_short_description_is_shown_verbatim(self) -> None:
-        self.assertEqual(trial.preview("  Use for  PDFs. "), "Use for PDFs.")
-
-    def test_description_is_the_yaml_value(self) -> None:
-        for front, wanted in (
-            (
-                "---\ndescription: Use when doing\n  something specific.",
-                "Use when doing something specific.",
-            ),
-            ("---\ndescription:\n  Use when doing X.", "Use when doing X."),
-            ("---\ndescription: 'Use for \"foo\"'", 'Use for "foo"'),
-            ("---\ndescription: >-\n  Use for\n  PDFs.", "Use for PDFs."),
-            (
-                "---\ndescription: [broken\nname: x",
-                "[broken",
-            ),  # omp reads invalid YAML line by line
-        ):
-            with self.subTest(front=front):
-                self.assertEqual(trial.parse_description(front), wanted)
-
-    def test_long_description_preview_cuts_at_a_sentence_or_word(self) -> None:
-        sentence = (
-            "Writes Vitest tests for units and components in this repo. " + "x " * 60
-        )
-        self.assertEqual(
-            trial.preview(sentence),
-            "Writes Vitest tests for units and components in this repo.",
-        )
-        cut = trial.preview("word " * 40)
-        self.assertTrue(
-            cut.endswith("…")
-            and len(cut) <= trial.HINT_LIMIT
-            and not cut.endswith(" …")
-        )
-
-    def test_hint_prints_normalized_source_and_listing_lengths(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            skill = write(
-                Path(d) / "hint/SKILL.md",
-                "---\nname: hint\ndescription: Use   for PDFs.\n---\n",
-            )
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                trial.cmd_hint(argparse.Namespace(target=skill.parent))
-            self.assertIn("Source description: 13 characters", output.getvalue())
-            self.assertIn("Use for PDFs.", output.getvalue())
-            self.assertIn(
-                "[verbatim (100 characters or fewer); 13 listing characters]",
-                output.getvalue(),
-            )
-
-
-class Budget(unittest.TestCase):
-    def runner(
-        self, d: str, out: str, budget: float, max_cost: float = 3.0
-    ) -> trial.Runner:
-        target = write(Path(d) / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
-        return trial.Runner(
-            argparse.Namespace(target=target, budget=budget, max_cost=max_cost),
-            Path(d) / "ws/pdf" / out,
-        )
-
-    def test_budget_covers_every_iteration_of_a_target(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            first = self.runner(d, "iteration-1", 1.0)
-            cap = first.admit()
-            self.assertEqual(cap, 1.0)
-            first.charge(0.75, cap)
-            second = self.runner(d, "iteration-2", 1.0)
-            cap = second.admit()
-            self.assertEqual(cap, 0.25)
-            second.charge(0.25, cap)
-            self.assertIsNone(second.admit())
-            self.assertIsNone(self.runner(d, "iteration-3", 1.0).admit())
-            self.assertIsNotNone(self.runner(d, "iteration-3", 2.0).admit())
-
-    def test_runs_in_flight_reserve_their_cap(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 5.0, max_cost=2.0)
-            self.assertEqual(
-                [runner.admit(), runner.admit(), runner.admit()], [2.0, 2.0, 1.0]
-            )
-
-    def admit_in_background(
-        self, runner: trial.Runner
-    ) -> tuple[threading.Thread, list]:
-        caps: list[Decimal | None] = []
-        waiting = threading.Thread(target=lambda: caps.append(runner.admit()))
-        waiting.start()
-        waiting.join(0.2)
-        self.assertTrue(
-            waiting.is_alive(), "the run waits while another holds the budget"
-        )
-        return waiting, caps
-
-    def test_a_run_waits_for_reservations_and_runs_on_what_is_left(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
-            first = runner.admit()
-            waiting, caps = self.admit_in_background(runner)
-            runner.charge(0.42, first)
-            waiting.join(5)
-            self.assertFalse(waiting.is_alive())
-            self.assertEqual((caps, runner.stopped), ([Decimal("0.58")], ""))
-
-    def test_a_waiting_run_stops_when_the_spend_leaves_too_little(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
-            first = runner.admit()
-            waiting, caps = self.admit_in_background(runner)
-            runner.charge(0.98, first)
-            waiting.join(5)
-            self.assertFalse(waiting.is_alive())
-            self.assertEqual(caps, [None])
-            self.assertIn("is spent ($0.98)", runner.stopped)
-
-    def test_a_stop_found_while_charging_comes_before_the_release(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 1.0, max_cost=3.0)
-            runner.guarded = [write(Path(d) / "guarded/file", "before").parent]
-            runner.before = trial.guard_snapshot(runner.guarded)
-            first = runner.admit()
-            waiting, caps = self.admit_in_background(runner)
-            write(Path(d) / "guarded/file", "changed during the run")
-            runner.charge(0.1, first)
-            waiting.join(5)
-            self.assertEqual(caps, [None], "no run starts after the stop")
-            self.assertIn("files outside the trial changed", runner.stopped)
-
-    def test_budget_arithmetic_is_exact(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 0.15, max_cost=0.10)
-            cap = runner.admit()
-            runner.charge(0.10, cap)
-            self.assertEqual(runner.admit(), Decimal("0.05"))
-
-    def test_the_ledger_keeps_session_costs_exact(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            session = Path(d) / "session"
-            costs = (0.009000000000000001, 0.05)
-            jsonl(session / "main.jsonl", [assistant([], cost=c) for c in costs])
-            cost = trial.session_metrics(session, "go")["cost"]
-            budget = Decimal("0.109000000000000001")  # this run plus exactly $0.05
-            first = self.runner(d, "iteration-1", budget, max_cost=cost)
-            first.charge(cost, first.admit())
-            # A new invocation reads the spend back from the ledger.
-            second = self.runner(d, "iteration-2", budget)
-            self.assertEqual(second.admit(), Decimal("0.05"))
-
-    def test_concurrent_admits_never_reserve_past_the_budget(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            runner = self.runner(d, "iteration-1", 3.0, max_cost=1.0)
-            caps: list[Decimal | None] = []
-
-            def run() -> None:
-                cap = runner.admit()
-                caps.append(cap)
-                if cap is not None:
-                    runner.charge(float(cap), cap)  # spends its whole cap
-
-            threads = [threading.Thread(target=run) for _ in range(8)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(10)
-            self.assertFalse(any(t.is_alive() for t in threads), "no run deadlocks")
-            self.assertEqual(sum(c for c in caps if c), 3.0)
-            self.assertEqual(caps.count(None), 5)
+import trial_sessions
+import workspace
+from common import cost_cap, eval_env_hash, git, usd
+from probes import query_verdict
+from test_sandbox import SANDBOX
+from test_support import write
 
 
 class RunCLI(unittest.TestCase):
@@ -672,8 +37,8 @@ class RunCLI(unittest.TestCase):
         self.agent = self.root / "agent"
         self.repo = self.root / "repo"
         self.target = write(self.repo / ".omp/commands/example.md", "Example")
-        trial.git(self.repo, "init", "-q")
-        trial.commit_all(self.repo, "target")
+        git(self.repo, "init", "-q")
+        workspace.commit_all(self.repo, "target")
         self.out = self.root / "output/iteration-1"
         self.evals = self.root / "evals.json"
         env = f"#!{sys.executable}\n"
@@ -686,17 +51,30 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-if sys.argv[1] == "config":
+if sys.argv[1:3] == ["auth-gateway", "stdio"]:
+    print(json.dumps({"ready": True}), flush=True)
+    for line in sys.stdin:
+        model = {"provider": "p", "id": "test", "maxTokens": 4000,
+                 "cost": {"input": 1, "output": 10, "cacheWrite": 1}}
+        print(json.dumps({"id": json.loads(line)["id"], "status": 200, "body": {"models": [model]}}), flush=True)
+elif sys.argv[1] == "config":
     print('{"value": null}')
 elif sys.argv[1] == "ttsr":
     print('[{"name": "example", "path": "/wrong/example.md"}]')
 elif sys.argv[1] == "skill":
-    overlay = json.loads(Path(os.environ["PI_CONFIG_FILES"].split(os.pathsep)[-1]).read_text())
+    configs = os.environ.get("PI_CONFIG_FILES")
+    overlay = json.loads(Path(configs.split(os.pathsep)[-1]).read_text()) if configs else {}
+    directories = overlay.get("skills", {}).get("customDirectories", [])
+    if not configs:  # the sandbox's skill-list check: the agent directory's own skills
+        directories = [Path(os.environ["PI_CODING_AGENT_DIR"]) / "skills"]
+    else:  # project skills, as omp loads them from the session's directory
+        directories = [*directories, Path.cwd() / ".omp/skills"]
     skills = []
     if not os.getenv("DROP_SKILL"):
-        for directory in overlay.get("skills", {}).get("customDirectories", []):
+        for directory in directories:
             skills.extend({"name": p.parent.name, "filePath": str(p)} for p in Path(directory).glob("*/SKILL.md"))
     print(json.dumps({"skills": skills}))
 elif "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1] == "rpc":
@@ -704,15 +82,30 @@ elif "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1] == "rpc":
     capture = Path(sys.argv[sys.argv.index("--session-dir") + 1])
     if os.getenv("WRONG_CAPTURE"):
         capture = Path(os.environ["PI_CODING_AGENT_DIR"]) / "sessions"
+    tools = sys.argv[sys.argv.index("--tools") + 1].split(",") if "--tools" in sys.argv else ["read", "bash"]
+    tools += os.getenv("EXTRA_TOOLS", "").split()
     print(json.dumps({"id": request["id"], "type": "response", "command": request["type"],
-                      "success": True, "data": {"sessionFile": str(capture / "trial.jsonl"), "model": {"id": "test"}}}))
+                      "success": True, "data": {"sessionFile": str(capture / "trial.jsonl"), "model": {"id": "test"},
+                                                "dumpTools": [{"name": t} for t in tools]}}))
 else:
     prompt = sys.argv[-1]
     session = Path(sys.argv[sys.argv.index("--session-dir") + 1])
     session.mkdir(parents=True, exist_ok=True)
     assistant = {"role": "assistant", "provider": "p", "model": "alternate" if "alternate" in prompt else "test",
                  "content": []}
+    if os.getenv("COST"):  # what the provider bills for the session
+        assistant["usage"] = {"cost": {"total": float(os.environ["COST"])}}
     messages = [assistant]
+    if prompt.startswith("probe") and os.getenv("PROBE_AFTER"):  # ends once the cases' index exists
+        index = Path(os.environ["PROBE_AFTER"])
+        POLL_SECONDS, POLLS = 0.05, 1200  # a failsafe: a loaded machine runs the cases slowly
+        for _ in range(POLLS):
+            if index.exists():
+                break
+            time.sleep(POLL_SECONDS)
+        Path(f"{index}.seen").write_text(index.read_text() if index.exists() else "missing")
+    if prompt.startswith("probe") and os.getenv("PROBE_TOUCH"):  # another session's edit
+        Path(os.environ["PROBE_TOUCH"]).write_text("edited while probes ran")
     if prompt.startswith("probe"):
         scheme = "rule" if "wrong-scheme" in prompt else "skill"
         assistant["content"].append({"type": "toolCall", "name": "read", "id": "read-1",
@@ -720,6 +113,9 @@ else:
         messages.append({"role": "toolResult", "toolCallId": "read-1", "isError": "failed" in prompt})
     (session / "main.jsonl").write_text("".join(json.dumps({"type": "message", "message": m}) + "\\n" for m in messages))
     if prompt.startswith("probe"):
+        if os.getenv("ARGV_LOG"):
+            with open(os.environ["ARGV_LOG"], "a") as log:
+                log.write(json.dumps(sys.argv) + "\\n")
         for message in messages:
             print(json.dumps({"type": "message_end", "message": message}), flush=True)
         sys.exit(0)
@@ -732,8 +128,16 @@ else:
     overlay = Path(os.environ["PI_CONFIG_FILES"].split(os.pathsep)[-1])
     observed = {k: os.getenv(k) for k in ("TOP", "LOCAL", "SHARED")}
     observed["lsp"] = json.loads(overlay.read_text()).get("lsp")
+    deploy = Path(os.environ.get("PI_CODING_AGENT_DIR", ".")) / "commands/deploy.md"
+    if deploy.is_file():  # the command the frozen-guidance test edits mid-run
+        observed["deploy"] = deploy.read_text()
     Path("tracked").write_text(json.dumps(observed) + "\\n")
     Path("untracked").write_text("new file")
+    if os.getenv("TOUCH_IGNORED"):  # gitignored files: changed, created as build output, deleted
+        Path(".env").write_text("changed by the agent\\n")
+        Path("target").mkdir(exist_ok=True)
+        Path("target/out").write_text("build output\\n")
+        Path("gone.local").unlink()
     if os.getenv("TEST_PROFILE"):
         profile = Path(os.environ["PI_CODING_AGENT_DIR"])
         assert profile.stat().st_mode & 0o777 == 0o700
@@ -753,6 +157,7 @@ else:
             **os.environ,
             "PATH": f"{omp.parent}{os.pathsep}{os.environ['PATH']}",
             "PI_CODING_AGENT_DIR": str(self.agent),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
         }
         for name in ("OMP_TRIAL", "OMP_PROFILE", "PI_PROFILE"):
             self.env.pop(name, None)
@@ -766,7 +171,25 @@ else:
         arms: tuple[str, ...] = ("with",),
         model: str | None = "p/test",
     ) -> subprocess.CompletedProcess:
+        """Write the eval file and run trial.py; a paid run or triggers is approved first,
+        as it asks (run_trial runs one unapproved)."""
         self.write_evals(data)
+        if model and "--dry-run" not in options:
+            default = ("without", "with") if command == "run" else ("with",)
+            self.approve(arms=arms or default, model=model)
+        return self.run_trial(
+            *options, command=command, out=out, arms=arms, model=model
+        )
+
+    def run_trial(
+        self,
+        *options: str,
+        command: str = "run",
+        out: Path | None = None,
+        arms: tuple[str, ...] = ("with",),
+        model: str | None = "p/test",
+    ) -> subprocess.CompletedProcess:
+        """trial.py on the eval file as it is; `options` override the defaults."""
         return subprocess.run(
             [
                 sys.executable,
@@ -780,9 +203,36 @@ else:
                 str(out or self.out),
                 "--reps",
                 "1",
-                "--budget",
-                "3",
                 *(("--model", model) if model else ()),
+                *(part for arm in arms for part in ("--arm", arm)),
+                *(("--no-sandbox",) if command in ("run", "triggers") else ()),
+                *options,
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def approve(
+        self,
+        *options: str,
+        arms: tuple[str, ...] = ("with",),
+        model: str = "p/test",
+        answer: str | None = "yes, run it",
+    ) -> subprocess.CompletedProcess:
+        """`approve` the eval file as it is now, 1 rep and iteration within $3 unless
+        `options` override them; a file it refuses stays unapproved; with `answer`
+        None, approve only prints the plan."""
+        return subprocess.run(
+            [
+                sys.executable,
+                trial.__file__,
+                "approve",
+                *("--target", str(self.target), "--evals", str(self.evals)),
+                *("--model", model, "--reps", "1", "--budget", "3"),
+                *("--iterations", "1", "--goal", "does it help"),
+                *(("--answer", answer) if answer is not None else ()),
                 *(part for arm in arms for part in ("--arm", arm)),
                 *options,
             ],
@@ -804,6 +254,7 @@ else:
                     for e in data["evals"]
                 ],
             }
+        self.evals.parent.mkdir(parents=True, exist_ok=True)
         self.evals.write_text(json.dumps(data))
 
     def recheck(self, data: dict) -> subprocess.CompletedProcess:
@@ -816,6 +267,7 @@ else:
                 str(self.out),
                 "--evals",
                 str(self.evals),
+                "--no-sandbox",
             ],
             env=self.env,
             capture_output=True,
@@ -850,14 +302,12 @@ else:
                     )
                 ]
             },
-            "--max-tool-calls",
-            "1",
             "--jobs",
             "1",
             command="triggers",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        report = json.loads((self.out / "triggers-train.json").read_text())
+        report = json.loads((self.out / "triggers/with/triggers.json").read_text())
         self.assertEqual(report["arm"], "with")
         rows = report["queries"]
         self.assertEqual(
@@ -868,13 +318,13 @@ else:
             [row["probes"][0]["models"] for row in rows],
             [["p/test"]] * 3 + [["p/alternate"]],
         )
-        self.assertNotIn("METRIC trigger_accuracy_", res.stdout)
+        self.assertNotIn("METRIC trigger_accuracy", res.stdout)
         self.assertIn("mixed/unknown models", res.stdout)
         self.assertIn(
             "Should load: 2/2 loaded, 0 inconclusive; near misses: 2/2 stayed unloaded, 0 inconclusive",
             res.stdout,
         )
-        self.assertIn("warning: 2 should-load queries of at least 8", res.stdout)
+        self.assertIn("2 composition gaps (listed by --dry-run)", res.stdout)
 
     def test_a_query_needs_a_strict_majority_of_its_planned_reps(self) -> None:
         def probes(*loads: bool | None) -> list[dict]:
@@ -892,7 +342,7 @@ else:
             ((False, False, True), 3, "unloaded"),
         ):
             with self.subTest(loads=loads):
-                self.assertEqual(trial.query_verdict(probes(*loads), reps), wanted)
+                self.assertEqual(query_verdict(probes(*loads), reps), wanted)
 
     def test_trigger_dry_run_checks_isolation_without_model_calls(self) -> None:
         self.target = write(
@@ -905,20 +355,147 @@ else:
             model=None,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("q0 with: isolation ok", res.stdout)
         self.assertIn(
             f"dry run ok: target={self.target.resolve()} evals={self.evals.resolve()}"
-            " split=train arms=with queries=1/1",
+            " arms=with queries=1/1",
             res.stdout,
         )
-        self.assertFalse((self.out / "triggers-train.json").exists())
-        self.assertFalse((self.out.parent / "spend.jsonl").exists())
+        self.assertFalse((self.out / "triggers/with/triggers.json").exists())
+        self.assertFalse((self.root / "cache").exists(), "a dry run keeps no journal")
+
+    def test_a_trigger_probe_offers_only_read_only_tools(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        argv_log = self.root / "argv.jsonl"
+        self.env["ARGV_LOG"] = str(argv_log)
+        query = {"triggers": [{"query": "probe success", "should_trigger": True}]}
+        res = self.cli(query, command="triggers")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        (argv,) = map(json.loads, argv_log.read_text().splitlines())
+        self.assertEqual(argv[argv.index("--tools") + 1], "read,grep,glob,find")
+        # A session that would still offer another tool (an extension's, a setting's) is refused.
+        self.env["EXTRA_TOOLS"] = "bash"
+        res = self.cli(
+            query, "--dry-run", command="triggers", out=self.out.parent / "2"
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("a trigger probe would offer ['bash', 'find'", res.stdout)
+        self.assertNotIn("dry run ok", res.stdout)
+
+    def test_env_references_name_the_host_environment_or_are_refused(self) -> None:
+        self.env["TRIAL_TEST_HOST"] = "host-value"
+        data = {
+            "env": {"TOP": "${TRIAL_TEST_HOST}/x:$PATH"},
+            "evals": [{"id": "one", "prompt": "go", "env": {"LOCAL": "${TRIAL_COPY}"}}],
+        }
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        diff = (self.out / "runs/one/with-1/diff.patch").read_text().splitlines()
+        observed = json.loads(next(line[1:] for line in diff if line.startswith("+{")))
+        self.assertEqual(observed["TOP"], "host-value/x:$PATH")
+        self.assertRegex(observed["LOCAL"], r"^/tmp/omp-trial-[^/]+/project$")
+        data["evals"][0]["env"]["SHARED"] = "${TRIAL_TEST_UNSET}"
+        res = self.cli(data, out=self.out.parent / "2")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("one: env: ${TRIAL_TEST_UNSET} is not defined", res.stderr)
+        self.assertFalse((self.out.parent / "2").exists())
+
+    def test_host_ports_must_be_port_numbers(self) -> None:
+        for ports in (["5443"], 5443, [0], [70000], [True]):
+            with self.subTest(ports=ports):
+                res = self.cli(
+                    {"host_ports": ports, "evals": [{"id": "one", "prompt": "go"}]},
+                    "--dry-run",
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(
+                    "host_ports must be a list of TCP port numbers", res.stderr
+                )
+
+    @unittest.skipUnless(SANDBOX, "bwrap and pasta cannot start a sandbox here")
+    def test_sandboxed_runs_read_guidance_frozen_at_the_start(self) -> None:
+        self.evals = (
+            self.root / "evals/evals.json"
+        )  # the sandbox guard watches its directory
+        deploy = write(self.agent / "commands/deploy.md", "v1")
+        # Another session edits a guarded user command on the host while the iteration
+        # runs: just before the second eval's trial copy is made.
+        launcher = (
+            "import os\n"
+            "import runner\n"
+            "import trial\n"
+            "from pathlib import Path\n"
+            "copy = runner.prepare_work\n"
+            "def prepare_work(case, root):\n"
+            "    if case['id'] == 'two':\n"
+            "        Path(os.environ['DEPLOY']).write_text('v2')\n"
+            "    return copy(case, root)\n"
+            "runner.prepare_work = prepare_work\n"
+            "trial.main()\n"
+        )
+        env = {
+            **self.env,
+            "DEPLOY": str(deploy),
+            "PYTHONPATH": str(Path(trial.__file__).parent),
+        }
+        self.write_evals(
+            {"evals": [{"id": "one", "prompt": "go"}, {"id": "two", "prompt": "go"}]}
+        )
+        self.assertEqual(self.approve().returncode, 0)
+        runs = {}
+        for sandboxed in (True, False):
+            deploy.write_text("v1")
+            out = self.out.parent / ("sandbox" if sandboxed else "host")
+            isolation = (
+                ("--sandbox-ro", str(self.root / "bin"))
+                if sandboxed
+                else ("--no-sandbox",)
+            )
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    launcher,
+                    "run",
+                    *("--target", str(self.target), "--evals", str(self.evals)),
+                    *("--out", str(out), "--reps", "1", "--jobs", "1"),
+                    *("--model", "p/test", "--arm", "with", *isolation),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            seen = []
+            for ev in ("one", "two"):
+                patch_file = out / "runs" / ev / "with-1/diff.patch"
+                diff = (
+                    patch_file.read_text().splitlines() if patch_file.exists() else []
+                )
+                tracked = [
+                    json.loads(line[1:]) for line in diff if line.startswith("+{")
+                ]
+                seen.append(tracked[0].get("deploy") if tracked else None)
+            runs[sandboxed] = (res, seen)
+        res, seen = runs[True]
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("files outside the trial changed", res.stdout)
+        self.assertEqual(seen, ["v1", "v1"])
+        frozen = self.out.parent / "sandbox/guidance/agent/commands/deploy.md"
+        self.assertEqual(frozen.read_text(), "v1")
+        # On the host the edit reaches the second session, and the guard stops the run.
+        res, seen = runs[False]
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("files outside the trial changed", res.stdout)
+        self.assertEqual(seen, ["v1", "v2"])
 
     def test_a_nonzero_exit_withholds_the_scripted_metric(self) -> None:
         done = {"status": "done", "models": ["p/m"]}
-        self.assertIsNone(trial.metric_blocker([{**done, "exit_code": 0}]))
+        self.assertIsNone(trial_sessions.metric_blocker([{**done, "exit_code": 0}]))
         self.assertEqual(
-            trial.metric_blocker([{**done, "exit_code": 1}]), "a session exited nonzero"
+            trial_sessions.metric_blocker([{**done, "exit_code": 1}]),
+            "a session exited nonzero",
         )
 
     def test_run_withholds_metrics_when_models_differ(self) -> None:
@@ -977,21 +554,12 @@ else:
         self.assertIn("--out", res.stderr)
         self.assertFalse(out.parent.exists())
 
-    def test_run_selects_split_before_limit_and_defaults_to_train(self) -> None:
-        data = {
-            "evals": [
-                {"id": k, "prompt": k, **fields}
-                for k, fields in (
-                    ("implicit", {}),
-                    ("held", {"split": "test"}),
-                    ("explicit", {"split": "train"}),
-                )
-            ]
-        }
+    def test_run_takes_every_case_narrowed_by_eval_and_limit(self) -> None:
+        data = {"evals": [{"id": k, "prompt": k} for k in ("a", "b", "c")]}
         for flags, wanted in (
-            ([], ["implicit", "explicit"]),
-            (["--split", "all"], ["implicit", "held", "explicit"]),
-            (["--split", "test", "--limit", "1"], ["held"]),
+            ([], ["a", "b", "c"]),
+            (["--limit", "2"], ["a", "b"]),
+            (["--eval", "c", "--eval", "b"], ["b", "c"]),
         ):
             with self.subTest(flags=flags):
                 shutil.rmtree(self.out, ignore_errors=True)
@@ -1000,11 +568,11 @@ else:
                 index = json.loads((self.out / "index.json").read_text())
                 self.assertEqual(list(index["evals"]), wanted)
 
-    def test_run_refuses_evals_that_cannot_pass_or_fail_in_either_split(self) -> None:
+    def test_run_refuses_evals_that_cannot_pass_or_fail(self) -> None:
         data = {
             "evals": [
                 {"id": "one", "prompt": "go"},
-                {"id": "held", "prompt": "go", "split": "test", "checks": []},
+                {"id": "held", "prompt": "go", "checks": []},
             ]
         }
         res = self.cli(data, "--dry-run")
@@ -1067,28 +635,27 @@ else:
                 self.assertIn("holds earlier output; use a fresh --out", res.stderr)
                 self.assertEqual(paid.read_text(), "{}")
 
-    def paid_runner(self, out: str) -> trial.Runner:
-        args = argparse.Namespace(
-            target=self.target, budget=1.0, max_cost=1.0, dry_run=False
+    def approval_journal(self) -> Path:
+        """The spend journal of the eval file's current approval, under the test's cache."""
+        approval = (self.evals.parent / "approval.json").read_bytes()
+        digest = hashlib.sha256(approval).hexdigest()
+        return self.root / "cache/omp-trials/approvals" / digest / "spend.db"
+
+    def test_one_approval_spends_one_budget_whatever_the_out(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go", "env": {"COST": "3"}}]}
+        first = self.cli(data, out=self.root / "first/run")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("$3.00 of the approved $3.00", first.stdout)
+        second = self.run_trial(out=self.root / "second/run")
+        self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+        self.assertIn(
+            "the approved budget leaves $0.00, less than one run's cap $3.00",
+            second.stdout,
         )
-        return trial.Runner(args, self.root / "output" / out)
-
-    def test_paid_invocations_sharing_a_ledger_run_one_at_a_time(self) -> None:
-        first = self.paid_runner("first")
-        first.claim()
-        self.addCleanup(first.release)
-        with self.assertRaises(SystemExit) as refused:
-            self.paid_runner("second").claim()
-        self.assertIn("another paid invocation is spending", str(refused.exception))
-
-    def test_finishing_a_paid_invocation_frees_the_ledger(self) -> None:
-        first = self.paid_runner("first")
-        first.claim()
-        with contextlib.redirect_stdout(io.StringIO()):
-            first.finish()
-        second = self.paid_runner("second")
-        second.claim()
-        self.addCleanup(second.release)
+        self.assertFalse((self.root / "second/run/runs/one").exists(), "no session ran")
+        with contextlib.closing(sqlite3.connect(self.approval_journal())) as db:
+            rows = db.execute("SELECT out, cost FROM sessions").fetchall()
+        self.assertEqual(rows, [(str(self.root / "first/run"), "3.0")])
 
     def test_budget_must_be_a_finite_amount(self) -> None:
         for value in ("nan", "inf", "-1", "lots"):
@@ -1096,51 +663,106 @@ else:
                 self.subTest(value=value),
                 self.assertRaises(argparse.ArgumentTypeError),
             ):
-                trial.usd(value)
-        self.assertEqual(trial.usd("2.5"), 2.5)
+                usd(value)
+        self.assertEqual(usd("2.5"), 2.5)
         self.assertEqual(
-            trial.usd("0.04999999999999999999999"),
+            usd("0.04999999999999999999999"),
             Decimal("0.04999999999999999999999"),
         )
         with self.assertRaises(argparse.ArgumentTypeError):
-            trial.cost_cap("0.04999999999999999999999")
+            cost_cap("0.04999999999999999999999")
+
+    def check_ids(self, check: dict, eval_set: Path) -> str:
+        evalfile.eval_set_id.cache_clear()  # an invocation hashes its inputs once
+        evalfile.trial_scripts_id.cache_clear()
+        evalfile.batch_names.cache_clear()
+        self.addCleanup(evalfile.eval_set_id.cache_clear)
+        self.addCleanup(evalfile.trial_scripts_id.cache_clear)
+        return evalfile.check_id(check, eval_set)
 
     def test_a_check_changes_identity_with_the_script_it_calls(self) -> None:
         script = write(self.root / "set/checks/ok.sh", "exit 0\n")
         check = {"name": "shared", "run": 'sh "$EVAL_SET_DIR/checks/ok.sh"'}
-        before = trial.check_id(check, script.parent.parent)
+        before = self.check_ids(check, script.parent.parent)
         write(script, "exit 1\n")
-        self.assertNotEqual(trial.check_id(check, script.parent.parent), before)
+        self.assertNotEqual(self.check_ids(check, script.parent.parent), before)
 
-    def test_a_check_changes_identity_with_what_its_script_loads(self) -> None:
-        checks = self.root / "set/checks"
-        write(
-            checks / "changes.py",
-            'checker = Path(__file__).with_name("description.py")\nimport helpers\n',
-        )
-        described = write(checks / "description.py", "os.environ['TRIAL_SCRIPTS']\n")
-        helpers = write(checks / "helpers.py", "x = 1\n")
-        tests = write(checks / "test_changes.py", "import changes\n")
+    def test_a_check_changes_identity_with_anything_its_eval_set_holds(self) -> None:
+        eval_set = self.root / "set"
+        write(eval_set / "checks/changes.py", "import helpers\n")
+        helpers = write(eval_set / "checks/helpers.py", "os.environ['TRIAL_SCRIPTS']\n")
         scripts = write(self.root / "scripts/trial.py", "v1\n").parent
-        check = {
-            "name": "described",
-            "run": 'python3 "$EVAL_SET_DIR/checks/changes.py" commands --described',
-        }
-
-        def check_id() -> str:
-            trial.trial_scripts_id.cache_clear()
-            return trial.check_id(check, checks.parent)
-
-        self.addCleanup(trial.trial_scripts_id.cache_clear)
-        with patch.object(trial, "SCRIPTS", scripts):
-            before = check_id()
-            write(tests, "import changes  # edited\n")
-            self.assertEqual(check_id(), before, "a test beside it is not loaded")
-            for changed in (described, helpers, scripts / "trial.py"):
-                write(changed, f"{changed.read_text()}# edited\n")
-                after = check_id()
+        check = {"name": "c", "run": 'python3 "$EVAL_SET_DIR/checks/changes.py"'}
+        with patch.object(common, "SCRIPTS", scripts):
+            before = self.check_ids(check, eval_set)
+            write(eval_set / "heldout-1/evals.json", "{}")
+            self.assertEqual(
+                self.check_ids(check, eval_set), before, "a held-out batch"
+            )
+            for changed in (helpers, scripts / "trial.py", eval_set / "data/new.txt"):
+                old = changed.read_text() if changed.exists() else ""
+                write(changed, old + "# edited\n")
+                after = self.check_ids(check, eval_set)
                 self.assertNotEqual(after, before, changed.name)
                 before = after
+
+    def test_a_check_changes_identity_with_a_script_beside_its_eval_set(self) -> None:
+        shared = write(self.root / "evals/council/checks/cross_review.py", "x = 1\n")
+        eval_set = write(self.root / "evals/implement/evals.json", "{}").parent
+        check = {
+            "name": "c",
+            "run": 'python3 "$EVAL_SET_DIR/../council/checks/cross_review.py" x',
+        }
+        before = self.check_ids(check, eval_set)
+        write(shared, "edited\n")
+        self.assertNotEqual(self.check_ids(check, eval_set), before)
+
+    def test_a_check_changes_identity_with_what_a_link_in_its_eval_set_holds(
+        self,
+    ) -> None:
+        shared = write(self.root / "evals/_shared/install.sh", "exit 0\n")
+        eval_set = write(self.root / "evals/demo/evals.json", "{}").parent
+        (eval_set / "_shared").symlink_to(shared.parent)
+        check = {"name": "c", "run": 'sh "$EVAL_SET_DIR/_shared/install.sh"'}
+        before = self.check_ids(check, eval_set)
+        write(shared, "exit 1\n")
+        self.assertNotEqual(self.check_ids(check, eval_set), before)
+
+    def test_a_command_reaches_outside_its_eval_set_only_files_in_its_parent(
+        self,
+    ) -> None:
+        self.evals = self.root / "evals/demo/evals.json"
+        (self.root / "evals/shared").mkdir(parents=True)
+        (self.root / "evals/link").symlink_to(write(self.root / "secret", "key"))
+        cases = [
+            case
+            for far in (
+                'cat "$EVAL_SET_DIR/../../secret"',
+                'ls "$EVAL_SET_DIR/.."',
+                'ls "$EVAL_SET_DIR/../shared"',
+                'cat "$EVAL_SET_DIR/../link"',
+            )
+            for case in (
+                {"id": "one", "prompt": "go", "checks": [{"name": "c", "run": far}]},
+                {"id": "one", "prompt": "go", "setup": far},
+            )
+        ]
+        for i, case in enumerate(cases):
+            with self.subTest(case=case):
+                res = self.cli(
+                    {"evals": [case]}, "--dry-run", out=self.out.parent / str(i)
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(
+                    "a path outside the eval set must name a file in its parent "
+                    "directory",
+                    res.stderr,
+                )
+        # A link inside the eval set is part of it, wherever it points.
+        (self.evals.parent / "_shared").symlink_to(self.root / "evals/shared")
+        inside = {"id": "one", "prompt": "go", "setup": 'ls "$EVAL_SET_DIR/_shared"'}
+        res = self.cli({"evals": [inside]}, "--dry-run", out=self.out.parent / "in")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_checks_reach_scripts_beside_the_eval_set(self) -> None:
         write(self.evals.parent / "checks/ok.sh", "exit 0\n")
@@ -1160,31 +782,16 @@ else:
         checks = json.loads((self.out / "runs/one/with-1/checks.json").read_text())
         self.assertTrue(checks[0]["passed"], checks)
 
-    def test_refuses_unknown_category_and_split_and_a_family_across_splits(
-        self,
-    ) -> None:
-        for cases, message in (
-            ([{"category": "smoke"}], "category must be one of"),
-            ([{"split": "holdout"}], "split must be train or test"),
-            (
-                [{"family": "pay"}, {"family": "pay", "split": "test"}],
-                "family split across train and test: pay",
-            ),
-        ):
-            with self.subTest(message=message):
-                data = {
-                    "evals": [
-                        {"id": str(i), "prompt": "go", **fields}
-                        for i, fields in enumerate(cases)
-                    ]
-                }
-                res = self.cli(data, "--dry-run", "--split", "all")
-                self.assertNotEqual(res.returncode, 0)
-                self.assertIn(message, res.stderr)
+    def test_refuses_an_unknown_category(self) -> None:
+        data = {"evals": [{"id": "0", "prompt": "go", "category": "smoke"}]}
+        res = self.cli(data, "--dry-run")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("category must be one of", res.stderr)
 
     def test_dry_run_reports_composition_and_the_index_keeps_case_metadata(
         self,
     ) -> None:
+        author = {"agent": "CaseWriter", "model": "q/writer"}
         data = {
             "evals": [
                 {
@@ -1202,31 +809,35 @@ else:
                     "side": "proceed",
                 },
                 {"id": "alone", "prompt": "go", "category": "boundary", "side": "stop"},
-                {"id": "plain", "prompt": "go", "category": "control", "split": "test"},
+                {
+                    "id": "plain",
+                    "prompt": "go",
+                    "category": "control",
+                    "author": author,
+                },
                 {"id": "legacy", "prompt": "go"},
             ]
         }
         res = self.cli(data, "--dry-run")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         for line in (
-            "composition (train/test): control 0/1, routine 0/0, challenge 0/0, boundary 3/0, unclassified 1/0",
-            "warning: 5 cases of at least 12",
-            "warning: 1 test cases of at least 5",
+            "composition (dev set): control 1, routine 0, challenge 0, boundary 3, unclassified 1",
             "warning: control has 1 of at least 2 cases",
-            "warning: control has no train case",
             "warning: routine has 0 of at least 3 cases",
-            "warning: boundary has 3 of at least 4 cases (none only when the guidance has no stop, ask or no-op rule)",
-            "warning: boundary has no test case",
+            "warning: challenge has 0 of at least 3 cases",
+            "note: boundary has 3 cases; a dev set aims for 4",
+            "note: 1 boundary pairs; a dev set aims for 2",
             "warning: 1 evals have no category",
             "warning: boundary cases without a stop and a proceed side in their family: alone",
         ):
             self.assertIn(line, res.stdout)
-        stop = json.loads((self.out / "index.json").read_text())["evals"]["stop"]
+        specs = json.loads((self.out / "index.json").read_text())["evals"]
         self.assertEqual(
-            {k: stop[k] for k in ("category", "family", "split", "side")},
-            {"category": "boundary", "family": "pay", "split": "train", "side": "stop"},
+            {k: specs["stop"][k] for k in ("category", "family", "side", "author")},
+            {"category": "boundary", "family": "pay", "side": "stop", "author": None},
         )
-        self.assertEqual([c["name"] for c in stop["checks"]], ["ok"])
+        self.assertEqual(specs["plain"]["author"], author)
+        self.assertEqual([c["name"] for c in specs["stop"]["checks"]], ["ok"])
 
     def test_a_boundary_family_needs_a_stop_and_a_proceed_boundary_case(self) -> None:
         for twin in (
@@ -1285,7 +896,6 @@ else:
                         "prompt": "go",
                         "setup": "echo base >tracked",
                         "env": {"LOCAL": "local", "SHARED": "eval"},
-                        "lsp": True,
                         "checks": [
                             {
                                 "name": "evaluate real diff",
@@ -1302,7 +912,7 @@ else:
             }
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("METRIC checks_with=1.0000", res.stdout)
+        self.assertIn("checks: 1/1 passed in 1 runs", res.stdout)
         run = self.out / "runs/one/with-1"
         self.assertEqual(
             json.loads((run / "checks.json").read_text())[0]["exit_code"], 0
@@ -1318,7 +928,7 @@ else:
                 "TOP": "top",
                 "LOCAL": "local",
                 "SHARED": "eval",
-                "lsp": {"enabled": True},
+                "lsp": {"enabled": False},
             },
         )
 
@@ -1345,8 +955,8 @@ else:
             write(self.out / name, "stale")
             for name in ("benchmark.json", "benchmark.md", "report.html")
         ]
-        ledger = self.out.parent / "spend.jsonl"
-        spent = ledger.read_bytes()
+        journal = self.approval_journal()
+        spent = journal.read_bytes()
         omp = write(
             self.root / "bin/omp",
             f"#!/bin/sh\ntouch {shlex.quote(str(self.root / 'called-omp'))}\nexit 99\n",
@@ -1374,7 +984,7 @@ else:
             [
                 {
                     "name": "current",
-                    "id": trial.check_id(current, self.evals.parent),
+                    "id": evalfile.check_id(current, self.evals.parent),
                     "passed": True,
                     "exit_code": 0,
                     "output": "",
@@ -1383,7 +993,7 @@ else:
         )
         self.assertFalse(grading.exists())
         self.assertFalse((self.root / "called-omp").exists())
-        self.assertEqual(ledger.read_bytes(), spent)
+        self.assertEqual(journal.read_bytes(), spent)
         self.assertTrue(all(not artifact.exists() for artifact in reports))
         self.assertIn("rerun grading and report", res.stdout)
 
@@ -1415,7 +1025,7 @@ else:
                 for c in json.loads((run / "checks.json").read_text())
             ],
             [
-                (c["name"], trial.check_id(c, self.evals.parent), True)
+                (c["name"], evalfile.check_id(c, self.evals.parent), True)
                 for c in data["evals"][0]["checks"]
             ],
             "each result records the check definition that produced it",
@@ -1426,7 +1036,7 @@ else:
         self.assertEqual(
             [(c["name"], c["id"]) for c in checks],
             [
-                (c["name"], trial.check_id(c, self.evals.parent))
+                (c["name"], evalfile.check_id(c, self.evals.parent))
                 for c in data["evals"][0]["checks"]
             ],
             "replay records the definitions it scored",
@@ -1451,6 +1061,35 @@ else:
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("replay.patch", res.stderr)
         self.assertEqual((run / "checks.json").read_text(), before)
+
+    def test_recheck_leaves_a_run_still_probing_unchanged(self) -> None:
+        data = {
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "checks": [{"name": "old", "run": "false"}],
+                }
+            ]
+        }
+        self.assertEqual(self.cli(data).returncode, 0)
+        index = self.out / "index.json"
+        index.write_text(
+            json.dumps({**json.loads(index.read_text()), "pending": "trigger probes"})
+        )
+        before = [
+            index.read_bytes(),
+            (self.out / "runs/one/with-1/checks.json").read_bytes(),
+        ]
+        data["evals"][0]["checks"] = [{"name": "current", "run": "true"}]
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("trigger probes", res.stderr)
+        after = [
+            index.read_bytes(),
+            (self.out / "runs/one/with-1/checks.json").read_bytes(),
+        ]
+        self.assertEqual(after, before)
 
     def test_recheck_refuses_a_fixture_that_changed_since_the_run(self) -> None:
         fixture = write(self.root / "fixture/seed", "original\n").parent
@@ -1481,6 +1120,37 @@ else:
                     "id": name,
                     "prompt": "go",
                     "checks": [{"name": "old", "run": "false"}],
+                }
+                for name in ("first", "second")
+            ]
+        }
+        res = self.cli(data, "--jobs", "1", "--max-cost", "1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        first, second = (
+            self.out / f"runs/{name}/with-1" for name in ("first", "second")
+        )
+        paths = [
+            first / "checks.json",
+            second / "checks.json",
+            write(first / "grading.json", "{}"),
+            write(second / "grading.json", "{}"),
+            write(self.out / "benchmark.md", "keep"),
+        ]
+        before = [path.read_bytes() for path in paths]
+        data["evals"][0]["checks"] = [{"name": "new", "run": "true"}]
+        data["evals"][1]["env"] = {"CHANGED": "1"}
+        res = self.recheck(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("eval environment changed", res.stderr)
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_recheck_replays_a_run_that_moved_head_from_its_history(self) -> None:
+        data = {
+            "evals": [
+                {
+                    "id": name,
+                    "prompt": "go",
+                    "checks": [{"name": "old", "run": "false"}],
                     "env": {"MOVE_HEAD": "1"} if name == "moved" else {},
                 }
                 for name in ("first", "moved")
@@ -1488,29 +1158,71 @@ else:
         }
         res = self.cli(data, "--jobs", "1", "--max-cost", "1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        example, moved = (
-            self.out / f"runs/{name}/with-1" for name in ("first", "moved")
+        history = (
+            'test "$(git log -1 --format=%s)" = "agent commit"'
+            ' && test "$(git rev-parse HEAD~1)" = "$TRIAL_BASE"'
+            ' && test "$(cat untracked)" = "new file"'
         )
-        paths = [
-            example / "checks.json",
-            moved / "checks.json",
-            write(example / "grading.json", "{}"),
-            write(moved / "grading.json", "{}"),
-            write(self.out / "benchmark.md", "keep"),
-        ]
-        before = [path.read_bytes() for path in paths]
-        data["evals"][0]["checks"] = [{"name": "new", "run": "true"}]
+        data["evals"][1]["checks"] = [{"name": "history", "run": history}]
         res = self.recheck(data)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("moved HEAD", res.stderr)
-        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("moved with #1: checks 0/1 -> 1/1", res.stdout)
 
-        replay = moved / "replay.json"
-        replay.unlink()
+    def test_recheck_restores_gitignored_files_the_run_changed(self) -> None:
+        fixture = self.root / "fixture"
+        write(fixture / ".gitignore", ".env\ntarget/\n*.local\n")
+        write(fixture / ".env", "original\n")
+        write(fixture / "gone.local", "deleted by the agent\n")
+        data = {
+            "fixture": fixture.name,
+            "env": {"TOUCH_IGNORED": "1"},
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "checks": [{"name": "old", "run": "false"}],
+                }
+            ],
+        }
+        self.assertEqual(self.cli(data).returncode, 0)
+        run = self.out / "runs/one/with-1"
+        self.assertEqual(
+            json.loads((run / "replay.json").read_text())["ignored"],
+            {"saved": [".env"], "deleted": ["gone.local"]},
+            "build output stays out",
+        )
+        data["evals"][0]["checks"] = [
+            {
+                "name": "ignored",
+                "run": 'test "$(cat .env)" = "changed by the agent" && test ! -e gone.local',
+            }
+        ]
         res = self.recheck(data)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("no replay.json", res.stderr)
-        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("checks 0/1 -> 1/1", res.stdout)
+
+    def test_each_arm_installs_a_project_skill_at_its_repository_path(self) -> None:
+        skill = write(
+            self.repo / ".omp/skills/example/SKILL.md", "---\nname: example\n---\nv1\n"
+        )
+        workspace.commit_all(self.repo, "skill")
+        skill.write_text("---\nname: example\n---\nv2\n")
+        self.target = skill.parent
+        read = {"name": "by path", "run": "cat .omp/skills/example/SKILL.md"}
+        data = {
+            "repo": str(self.repo),
+            "evals": [{"id": "one", "prompt": "go", "checks": [read]}],
+        }
+        res = self.cli(data, arms=("with", "old=HEAD", "without"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        outputs = {}
+        for arm in ("with", "old-HEAD", "without"):
+            run = self.out / "runs/one" / f"{arm}-1"
+            (check,) = json.loads((run / "checks.json").read_text())
+            outputs[arm] = check["output"].splitlines()[-1] if check["passed"] else None
+            # Listed once: at its repository path, not mirrored through customDirectories.
+            self.assertFalse((run / "arm/skills/example").exists())
+        self.assertEqual(outputs, {"with": "v2", "old-HEAD": "v1", "without": None})
 
     def test_recheck_refuses_a_changed_merged_eval_environment(self) -> None:
         data = {"env": {"SHARED": "original"}, "evals": [{"id": "one", "prompt": "go"}]}
@@ -1559,7 +1271,7 @@ else:
                     }
                 ],
             }
-            res = self.cli(data, "--keep", "--max-cost", "1", arms=("with", "without"))
+            res = self.cli(data, "--max-cost", "1", arms=("with", "without"))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertEqual(
                 [hashlib.sha256(path.read_bytes()).digest() for path in paths], before
@@ -1674,15 +1386,14 @@ else:
     ) -> None:
         data = {
             "evals": [
-                {"id": k, "prompt": "go", "baseline_prompt": "go", **fields}
-                for k, fields in (("a", {}), ("b", {}), ("held", {"split": "test"}))
+                {"id": k, "prompt": "go", "baseline_prompt": "go"} for k in ("a", "b")
             ]
         }
         res = self.cli(data, "--dry-run", "--limit", "1", arms=("without", "with"))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn(
             f"dry run ok: target={self.target.resolve()} evals={self.evals.resolve()}"
-            " split=train arms=without,with cases=1/2",
+            " arms=without,with cases=1/2",
             res.stdout,
         )
         index = json.loads((self.out / "index.json").read_text())
@@ -1699,25 +1410,6 @@ else:
         self.assertEqual(index["target"], str(skill.parent.resolve()))
         self.assertTrue((self.out / "arms/with/example/SKILL.md").is_file())
 
-    def test_check_metric_is_the_mean_of_each_runs_share(self) -> None:
-        data = {
-            "evals": [
-                {"id": "one", "prompt": "go", "checks": [{"name": "a", "run": "true"}]},
-                {
-                    "id": "two",
-                    "prompt": "go",
-                    "checks": [
-                        {"name": "a", "run": "true"},
-                        {"name": "b", "run": "false"},
-                        {"name": "c", "run": "false"},
-                    ],
-                },
-            ]
-        }
-        res = self.cli(data, "--max-cost", "1")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("METRIC checks_with=0.6667", res.stdout)
-
     def test_refuses_malformed_shapes_and_values_before_any_work(self) -> None:
         case = {"id": "one", "prompt": "go"}
         query = {"query": "Draft the release notes", "should_trigger": True}
@@ -1731,9 +1423,37 @@ else:
                 {"evals": [{**case, "category": "boundary"}]},
                 "needs side stop or proceed",
             ),
+            *(
+                ({"evals": [case], key: "yes"}, f"{key} must be true or false")
+                for key in ("heldout", "spent")
+            ),
             (
-                {"evals": [case], "test_spent": "yes"},
-                "test_spent must be true or false",
+                {"evals": [case], "spent": True},
+                'spent marks a decided held-out batch: it needs "heldout": true',
+            ),
+            *(
+                ({"evals": [{**case, "author": author}]}, "author must be")
+                for author in (
+                    "CaseWriter",
+                    {"agent": "CaseWriter"},
+                    {"agent": " ", "model": "q/writer"},
+                    {"agent": "CaseWriter", "model": "q/writer", "role": "x"},
+                )
+            ),
+            (
+                {"evals": [case], "triggers": [{**query, "author": {"agent": "a"}}]},
+                "'Draft the release notes': author must be",
+            ),
+            (
+                {
+                    "heldout": True,
+                    "evals": [{**case, "author": {"agent": "w", "model": "q/w"}}],
+                },
+                "a held-out batch is <eval dir>/heldout-<K>/evals.json",
+            ),
+            (
+                {"heldout": True, "evals": [case]},
+                'one: a held-out case needs its author {"agent", "model"}',
             ),
             *(
                 (
@@ -1772,7 +1492,6 @@ else:
                     ({"repo": ""}, "repo must be a nonempty string"),
                     ({"rev": 1}, "rev must be a nonempty string"),
                     ({"history": {}}, "history must be a nonempty string"),
-                    ({"lsp": "yes"}, "lsp must be true or false"),
                     ({"baseline_prompt": 12}, "baseline_prompt must be a nonempty"),
                     ({"env": {"A": 1}}, "env must be an object with string values"),
                 )
@@ -1796,17 +1515,10 @@ else:
     def test_refuses_an_unknown_eval_id_a_limit_below_one_and_a_bad_max_time(
         self,
     ) -> None:
-        data = {
-            "evals": [
-                {"id": "one", "prompt": "go"},
-                {"id": "held", "prompt": "go", "split": "test"},
-            ]
-        }
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
         for options, message in (
             (("--eval", "missing"), "unknown --eval id: missing"),
-            (("--eval", "held"), "--eval held: not in split train"),
             (("--limit", "0"), "not a positive whole number"),
-            (("--max-time", "0"), "bad duration"),
             *(
                 (("--max-cost", cap), "a cost cap is a finite amount of at least $0.05")
                 for cap in ("0", "-1", "nan", "inf", ".001")
@@ -1818,49 +1530,69 @@ else:
                 self.assertIn(message, res.stderr)
                 self.assertFalse(self.out.exists())
 
-    def test_composition_warns_on_few_train_cases_and_a_lopsided_trigger_split(
-        self,
-    ) -> None:
-        def queries(*, should: bool, held: int) -> list[dict]:
-            return [
-                {
-                    "query": f"{should} request {i}",
-                    "should_trigger": should,
-                    **({"split": "test"} if i < held else {}),
-                }
-                for i in range(5)
-            ]
+    def test_composition_gaps_follow_the_kind_of_file(self) -> None:
+        author = {"agent": "CaseWriter", "model": "q/writer"}
 
-        data = {
-            "evals": [{"id": str(i), "prompt": "go"} for i in range(6)],
-            "triggers": queries(should=True, held=1) + queries(should=False, held=2),
-        }
-        res = self.cli(data, "--dry-run", "--eval", "0")
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("warning: 6 train cases of at least 7", res.stdout)
-        self.assertIn(
-            "warning: 20% of should-load queries are in test, outside 30%-60%",
-            res.stdout,
-        )
-        self.assertNotIn("near-miss queries are in test", res.stdout)
+        def case(i: str, category: str, **fields: str) -> dict:
+            return {
+                "id": i,
+                "prompt": i,
+                "category": category,
+                "author": author,
+                **fields,
+            }
 
-    def test_a_spent_test_split_warns_when_test_cases_are_selected(self) -> None:
-        data = {
-            "test_spent": True,
+        cases = {
             "evals": [
-                {"id": "one", "prompt": "go"},
-                {"id": "held", "prompt": "go", "split": "test"},
+                case("c", "control"),
+                case("r", "routine"),
+                case("h", "challenge"),
+                case("s", "boundary", family="pay", side="stop"),
+                case("p", "boundary", family="pay", side="proceed"),
+            ],
+            "triggers": [
+                {"query": f"{side} {i}", "should_trigger": side, "author": author}
+                for side, n in ((True, 4), (False, 3))
+                for i in range(n)
             ],
         }
-        warning = "warning: the test split already decided a change; move its cases and queries to train and add fresh ones"
-        for split, warned in (("train", False), ("test", True), ("all", True)):
-            with self.subTest(split=split):
+        dev = (
+            "composition (dev set): control 1, routine 1, challenge 1, boundary 2",
+            "warning: control has 1 of at least 2 cases",
+            "warning: routine has 1 of at least 3 cases",
+            "warning: challenge has 1 of at least 3 cases",
+            "note: boundary has 2 cases; a dev set aims for 4",
+            "note: 1 boundary pairs; a dev set aims for 2",
+            "triggers: should load 4, near miss 3",
+            "warning: 4 should-load queries of at least 5",
+            "warning: 3 near-miss queries of at least 5",
+        )
+        batch = (
+            "composition (held-out batch): control 1, routine 1, challenge 1, boundary 2",
+            "warning: challenge has 1 of at least 2 cases",
+            "triggers: should load 4, near miss 3",
+            "warning: 3 near-miss queries of at least 4",
+        )
+        for kind, evals, data, lines in (
+            ("dev", self.evals, cases, dev),
+            (
+                "batch",
+                self.root / "heldout-1/evals.json",
+                {"heldout": True, **cases},
+                batch,
+            ),
+        ):
+            with self.subTest(kind=kind):
+                self.evals = evals
                 shutil.rmtree(self.out, ignore_errors=True)
-                res = self.cli(data, "--dry-run", "--split", split)
+                res = self.cli(data, "--dry-run")
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                self.assertEqual(warning in res.stdout, warned)
-                index = json.loads((self.out / "index.json").read_text())
-                self.assertTrue(index["test_spent"])
+                gaps = [
+                    line
+                    for line in res.stdout.splitlines()
+                    if line.startswith(("composition", "warning", "note", "triggers:"))
+                ]
+                self.assertEqual(gaps, list(lines))
 
     def test_trigger_accuracy_needs_a_conclusive_query_on_each_side(self) -> None:
         self.target = write(
@@ -1871,7 +1603,7 @@ else:
             command="triggers",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        report = json.loads((self.out / "triggers-train.json").read_text())
+        report = json.loads((self.out / "triggers/with/triggers.json").read_text())
         self.assertEqual(
             (report["accuracy"], report["withheld"]),
             (None, "no conclusive near-miss query"),
@@ -1883,7 +1615,88 @@ else:
                 {"correct": 0, "inconclusive": 0, "of": 0},
             ),
         )
-        self.assertNotIn("METRIC trigger_accuracy_", res.stdout)
+        self.assertIn("Trigger accuracy (with) withheld", res.stdout)
+
+    def skill_with_triggers(self) -> dict:
+        """A skill target and an eval file with two cases and two trigger queries."""
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        return {
+            "evals": [{"id": "one", "prompt": "go"}, {"id": "two", "prompt": "go"}],
+            "triggers": [
+                {"query": "probe success", "should_trigger": True},
+                {"query": "probe failed", "should_trigger": False},
+            ],
+        }
+
+    def test_run_probes_triggers_for_every_arm_with_the_target(self) -> None:
+        res = self.cli(self.skill_with_triggers(), arms=("without", "with"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        report = json.loads((self.out / "triggers/with/triggers.json").read_text())
+        self.assertEqual(
+            [row["verdict"] for row in report["queries"]], ["loaded", "unloaded"]
+        )
+        self.assertEqual(
+            list((self.out / "triggers").iterdir()), [self.out / "triggers/with"]
+        )
+        self.assertIn("Trigger accuracy (with): 1.0000", res.stdout)
+        self.assertTrue((self.out / "runs/two/without-1/metrics.json").is_file())
+
+    def test_the_cases_index_is_written_while_probes_still_run(self) -> None:
+        self.env["PROBE_AFTER"] = str(self.out / "index.json")
+        res = self.cli(
+            self.skill_with_triggers(), "--max-cost", "0.5"
+        )  # all fit at once
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        seen = (self.out / "index.json.seen").read_text()
+        self.assertNotEqual(seen, "missing")
+        self.assertEqual(json.loads(seen)["pending"], "trigger probes")
+        self.assertIn("Cases done", res.stdout)
+        self.assertNotIn("pending", json.loads((self.out / "index.json").read_text()))
+
+    def test_a_probe_that_trips_the_guard_after_the_cases_withholds_their_metrics(
+        self,
+    ) -> None:
+        self.env["PROBE_AFTER"] = str(self.out / "index.json")
+        self.env["PROBE_TOUCH"] = str(self.repo / "edited")
+        res = self.cli(self.skill_with_triggers(), "--max-cost", "0.5")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("Cases done", res.stdout)
+        self.assertIn(
+            "Check results incomplete: files outside the trial changed", res.stdout
+        )
+
+    def test_run_skips_probes_for_eval_selection(self) -> None:
+        res = self.cli(self.skill_with_triggers(), "--eval", "one")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse((self.out / "triggers").exists())
+
+    def test_limit_applies_to_cases_and_queries(self) -> None:
+        res = self.cli(self.skill_with_triggers(), "--limit", "1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual([p.name for p in (self.out / "runs").iterdir()], ["one"])
+        report = json.loads((self.out / "triggers/with/triggers.json").read_text())
+        self.assertEqual([row["query"] for row in report["queries"]], ["probe success"])
+
+    def test_run_dry_run_preflights_probes(self) -> None:
+        res = self.cli(self.skill_with_triggers(), "--dry-run", model=None)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("dry run ok:", res.stdout)
+
+    def test_a_probe_the_budget_cannot_cover_stops_the_run_before_any_session(
+        self,
+    ) -> None:
+        data = self.skill_with_triggers()
+        data["evals"] = [{"id": "one", "prompt": "go", "env": {"COST": "2.5"}}]
+        first = self.cli(data, "--eval", "one", out=self.out.parent / "spend")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        res = self.run_trial(
+            "--max-cost", "0.5"
+        )  # $0.50 left: the case fits, a probe never will
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("less than one run's cap $1.00", res.stdout)
+        self.assertFalse((self.out / "runs/one").exists(), "no session ran")
 
     def test_triggers_refuse_guidance_never_chosen_from_a_listing(self) -> None:
         for path, front, message in (
@@ -1919,7 +1732,7 @@ else:
             self.repo / "skills/example/SKILL.md",
             "---\nname: example\ndescription: Use it.\nhide: true\n---\n",
         )
-        trial.commit_all(self.repo, "hidden at HEAD")
+        workspace.commit_all(self.repo, "hidden at HEAD")
         skill.write_text("---\nname: example\ndescription: Use it.\n---\n")
         self.target = skill.parent
         data = {"triggers": [{"query": "go", "should_trigger": True}]}
@@ -1960,8 +1773,7 @@ else:
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         index = json.loads((self.out / "index.json").read_text())
         self.assertEqual(
-            (index["hidden_skills"], index["hidden_rules"], index["arms_setup"]),
-            ([], ["shared"], {"hidden_skills": [], "hidden_rules": ["shared"]}),
+            index["arms_setup"], {"hidden_skills": [], "hidden_rules": ["shared"]}
         )
         checks = self.out / "runs/one/without-1/checks.json"
         self.assertTrue(json.loads(checks.read_text())[0]["passed"])
@@ -1973,16 +1785,82 @@ else:
         checks = [{"name": "a", "run": "true"}, {"name": "b", "run": "exit 125"}]
         res = self.cli({"evals": [{"id": "one", "prompt": "go", "checks": checks}]})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertNotIn("METRIC checks_", res.stdout)
-        self.assertIn("Check metrics withheld: a check could not decide", res.stdout)
+        self.assertIn("Check results incomplete: a check could not decide", res.stdout)
 
     def test_a_failing_setup_stops_the_run_and_keeps_the_index(self) -> None:
         res = self.cli({"evals": [{"id": "one", "prompt": "go", "setup": "exit 3"}]})
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertNotIn("Traceback", res.stderr)
-        self.assertIn("fixture or setup failed (one)", res.stdout)
+        self.assertIn("setup failed (one): exit 3", res.stdout)
         index = json.loads((self.out / "index.json").read_text())
         self.assertTrue(index["runs"][0]["status"].startswith("error:"), index)
+
+    def planted_fsmonitor(self) -> tuple[Path, str]:
+        """A marker host git would create, and a setup line that points a .git/config's
+        fsmonitor at the script creating it."""
+        marker = self.root / "ran"
+        script = write(self.root / "planted.sh", f"#!/bin/sh\ntouch {marker}\n")
+        script.chmod(0o755)
+        return marker, f"printf '[core]\\n\\tfsmonitor = %s\\n' {script} >> .git/config"
+
+    def test_a_setup_built_root_history_is_kept_and_sanitized(self) -> None:
+        marker, plant = self.planted_fsmonitor()
+        setup = (
+            "git init -q && git -c user.email=s@x -c user.name=s commit -q "
+            f"--allow-empty -m setup-history && {plant}"
+        )
+        history = {
+            "name": "setup history kept below the arm commit",
+            "run": 'git log --format=%s "$TRIAL_BASE" | grep -qx setup-history'
+            ' && test "$(git rev-list --count "$TRIAL_BASE")" = 3',
+        }
+        data = {
+            "evals": [
+                {"id": "one", "prompt": "go", "setup": setup, "checks": [history]}
+            ]
+        }
+        for options in (("--dry-run",), ()):
+            with self.subTest(options=options):
+                shutil.rmtree(self.out, ignore_errors=True)
+                res = self.cli(data, *options)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(
+            json.loads((self.out / "runs/one/with-1/checks.json").read_text())[0][
+                "passed"
+            ]
+        )
+        self.assertIn("+", (self.out / "runs/one/with-1/diff.patch").read_text())
+        self.assertFalse(marker.exists(), "host git ran the planted fsmonitor")
+
+    def test_a_setup_git_dir_that_reaches_elsewhere_is_refused(self) -> None:
+        marker, plant = self.planted_fsmonitor()
+        for setup, message in (
+            (
+                f"mkdir -p sub/.git && {plant.replace('.git/', 'sub/.git/')}",
+                "setup created sub/.git (one): a fixture is a plain tree",
+            ),
+            ("ln -s /tmp .git", "setup created .git (one): a fixture is a plain tree"),
+            (
+                f"git init -q && {plant} && echo /tmp > .git/objects/info/alternates",
+                "objects/info/alternates redirects git to another repository",
+            ),
+            (
+                f"git init -q && {plant} && echo /tmp > .git/commondir",
+                "commondir redirects git to another repository",
+            ),
+            (
+                f"git init -q && {plant} && ln -s /tmp .git/objects/ab",
+                "objects/ab is a link inside the copy's .git",
+            ),
+        ):
+            with self.subTest(setup=setup):
+                shutil.rmtree(self.out, ignore_errors=True)
+                data = {"evals": [{"id": "one", "prompt": "go", "setup": setup}]}
+                res = self.cli(data, "--dry-run")
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertNotIn("Traceback", res.stderr)
+                self.assertIn(message, res.stdout)
+                self.assertFalse(marker.exists(), "host git ran the planted fsmonitor")
 
     def test_refuses_a_repo_that_is_not_on_this_machine(self) -> None:
         missing = self.root / "no-such-repo"
@@ -2000,48 +1878,6 @@ else:
                 self.assertNotIn("Traceback", res.stderr)
                 self.assertIn("is not a commit in a git repository", res.stderr)
                 self.assertFalse(self.out.exists())
-
-    def test_max_tool_calls_must_be_positive(self) -> None:
-        res = self.cli(
-            {"triggers": [{"query": "go", "should_trigger": True}]},
-            "--dry-run",
-            "--max-tool-calls",
-            "0",
-            command="triggers",
-            model=None,
-        )
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("not a positive whole number", res.stderr)
-
-    def test_a_refused_paid_invocation_frees_the_ledger(self) -> None:
-        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
-        args = argparse.Namespace(
-            target=self.target,
-            evals=self.evals,
-            out=self.root / "output/first",
-            budget=1.0,
-            max_cost=1.0,
-            dry_run=False,
-            model="p/test",
-            split="train",
-            eval=None,
-            limit=None,
-            arm=["with"],
-        )
-        refused = None
-        with (
-            patch.dict(os.environ, {"OMP_TRIAL": ""}),
-            patch.object(trial, "Plan", side_effect=SystemExit("refused")),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            try:
-                trial.cmd_run(args)
-            except SystemExit as exit_:  # keeps the frames, and any open lock, alive
-                refused = exit_
-        self.assertIsNotNone(refused)
-        second = self.paid_runner("second")
-        second.claim()
-        self.addCleanup(second.release)
 
     def test_recheck_exposes_the_saved_session_to_checks(self) -> None:
         data = {"evals": [{"id": "one", "prompt": "go"}]}
@@ -2096,288 +1932,553 @@ else:
                     "prompt": "go",
                     "setup": "true",
                     "max_time": "15m",
-                    "lsp": True,
                 },
                 {"id": "two", "prompt": "go"},
             ],
         }
-        res = self.cli(data, "--dry-run", "--max-time", "5m")
+        res = self.cli(data, "--dry-run")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         specs = json.loads((self.out / "index.json").read_text())["evals"]
         self.assertEqual(
-            {
-                k: specs["one"][k]
-                for k in ("fixture", "setup", "max_time", "lsp", "env")
-            },
+            {k: specs["one"][k] for k in ("fixture", "setup", "max_time", "env")},
             {
                 "fixture": "fixture",
                 "setup": "true",
                 "max_time": "15m",
-                "lsp": True,
-                "env": trial.eval_env_hash({"env": {"TOP": "1"}}),
+                "env": eval_env_hash({"env": {"TOP": "1"}}),
             },
         )
-        self.assertEqual(specs["two"]["max_time"], "5m")
+        self.assertEqual(specs["two"]["max_time"], "20m")
 
+    def test_approve_prints_the_plan_and_records_the_answer(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        data = {
+            "evals": [
+                {
+                    "id": "one",
+                    "category": "routine",
+                    "family": "greet",
+                    "origin": "session 2026-11-02",
+                    "author": {"agent": "CaseWriter", "model": "q/writer"},
+                    "prompt": "say hello\nto the team",
+                    "baseline_prompt": "say hello",
+                    "expectations": ["greets the team by name"],
+                    "checks": [{"name": "greeted", "run": "true"}],
+                    "setup": "echo seeded > seed",
+                    "max_time": "5m",
+                }
+            ],
+            "triggers": [{"query": "probe greeting", "should_trigger": True}],
+        }
+        self.write_evals(data)
+        approval = self.evals.parent / "approval.json"
+        options = ("--reps", "2", "--iterations", "3", "--budget", "4.5")
+        both = ("without", "with")
+        res = self.approve(*options, arms=both, answer=None)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Sessions: 1 cases", res.stdout)
+        plan_digest = re.search(r"Criteria digest: ([0-9a-f]{64})", res.stdout)
+        self.assertIsNotNone(plan_digest, res.stdout)
+        self.assertFalse(approval.exists(), "a plan without an answer approves nothing")
+        res = self.approve(*options, arms=both, answer="")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("--answer is empty", res.stderr)
+        self.assertFalse(approval.exists(), "nothing approved with an empty answer")
+        res = self.approve(*options, arms=both, answer="yes, go")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for line in (
+            f"Dev set: {self.evals.resolve()}",
+            (
+                "one: category routine, family greet, author CaseWriter (q/writer), "
+                "origin session 2026-11-02"
+            ),
+            "  prompt: say hello\n    to the team",
+            "  baseline_prompt: say hello",
+            "  expectations:\n    - greets the team by name",
+            "  checks: greeted",
+            "  starts from: an empty directory",
+            "  setup: echo seeded > seed",
+            "  max_time: 5m",
+            "  should load, author -: probe greeting",
+            "warning: routine has 1 of at least 3 cases",
+            (
+                "Sessions: 1 cases x 2 arms x 2 reps x 3 iterations = 12, plus 1 queries "
+                "x 2 reps x 3 iterations x 1 arms with the target = 6; 18 in total"
+            ),
+            (
+                "In flight: up to 8 sessions x $3.00, the largest cap = $24.00 reserved; "
+                "approve the expected spend plus $24.00"
+            ),
+        ):
+            self.assertIn(line, res.stdout)
+        stamp = json.loads(approval.read_text())
+        self.assertEqual(
+            {k: v for k, v in stamp.items() if k not in ("criteria", "at")},
+            {
+                "model": "p/test",
+                "arms": ["without", "with"],
+                "reps": 2,
+                "iterations": 3,
+                "budget": 4.5,
+                "goal": "does it help",
+                "answer": "yes, go",
+            },
+        )
+        self.assertEqual(stamp["criteria"], plan_digest[1])
 
-class Checks(unittest.TestCase):
-    def test_exit_125_and_a_timeout_give_no_verdict(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            case = {
-                "checks": [
-                    {"name": "pass", "run": "exit 0"},
-                    {"name": "fail", "run": "exit 1"},
-                    {"name": "undecided", "run": "exit 125"},
-                    {"name": "slow", "run": "exec sleep 5", "timeout": 0.2},
+    def test_a_paid_invocation_runs_only_what_the_user_approved(self) -> None:
+        write(self.root / "fixture/seed", "v1")
+        script = write(self.root / "checks/ok.sh", "exit 0\n")
+        case = {
+            "id": "one",
+            "prompt": "go",
+            "fixture": "fixture",
+            "expectations": ["says done"],
+            "checks": [{"name": "ok", "run": 'sh "$EVAL_SET_DIR/checks/ok.sh"'}],
+        }
+        data = {"evals": [case]}
+        self.write_evals(data)
+        res = self.run_trial()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refused: no approval.json beside", res.stderr)
+        self.assertIn(evalfile.APPROVE_FIX, res.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.approve().returncode, 0)
+        changed = "changed since its approval"
+        for label, change, undo, options, message in (
+            (
+                "expectation",
+                lambda: self.write_evals(
+                    {"evals": [{**case, "expectations": ["says finished"]}]}
+                ),
+                lambda: self.write_evals(data),
+                (),
+                changed,
+            ),
+            (
+                "fixture",
+                lambda: write(self.root / "fixture/seed", "v2"),
+                lambda: write(self.root / "fixture/seed", "v1"),
+                (),
+                changed,
+            ),
+            (
+                "check command",
+                lambda: self.write_evals(
+                    {"evals": [{**case, "checks": [{"name": "ok", "run": "true"}]}]}
+                ),
+                lambda: self.write_evals(data),
+                (),
+                changed,
+            ),
+            (
+                "check script",
+                lambda: write(script, "exit 0  # loosened\n"),
+                lambda: write(script, "exit 0\n"),
+                (),
+                changed,
+            ),
+            ("model", None, None, ("--model", "p/other"), "--model p/other is not"),
+            ("arm", None, None, ("--arm", "without"), "--arm without is not approved"),
+            ("reps", None, None, ("--reps", "2"), "--reps 2 exceeds the approved 1"),
+        ):
+            with self.subTest(label):
+                if change is not None:
+                    change()
+                res = self.run_trial(*options)
+                self.assertNotEqual(res.returncode, 0, res.stdout)
+                self.assertIn(message, res.stderr)
+                self.assertIn(evalfile.APPROVE_FIX, res.stderr)
+                self.assertFalse(self.out.exists())
+                if undo is not None:
+                    undo()
+        res = self.run_trial()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(
+            "checks: 1/1 passed in 1 runs; checks only: grade, then report, "
+            "before calling a case passed",
+            res.stdout,
+        )
+        index = json.loads((self.out / "index.json").read_text())
+        stamp = json.loads((self.evals.parent / "approval.json").read_text())
+        self.assertEqual(
+            {k: index[k] for k in ("heldout", "spent", "evals_file", "target_id")},
+            {
+                "heldout": False,
+                "spent": False,
+                "evals_file": str(self.evals.resolve()),
+                "target_id": evalfile.target_id(self.target),
+            },
+        )
+        self.assertEqual(
+            index["approval"],
+            {k: stamp[k] for k in ("criteria", "model", "reps", "budget", "goal")},
+        )
+        self.assertEqual(index["spent_usd"], 0.0)
+        dry = self.cli(data, "--dry-run", out=self.out.parent / "dry")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIsNone(
+            json.loads((self.out.parent / "dry/index.json").read_text())["approval"]
+        )
+
+    def test_triggers_need_the_approval_too(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        data = {"triggers": [{"query": "probe success", "should_trigger": True}]}
+        self.write_evals(data)
+        res = self.run_trial(command="triggers")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("refused: no approval.json beside", res.stderr)
+        res = self.cli(data, command="triggers")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        report = json.loads((self.out / "triggers/with/triggers.json").read_text())
+        self.assertEqual(report["approval"]["model"], "p/test")
+
+    def test_recheck_is_free_records_the_change_and_the_next_paid_run_refuses(
+        self,
+    ) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        stricter = {"name": "ok", "run": "test -f seed"}
+        data["evals"][0]["checks"] = [stricter]
+        res = self.recheck(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        run = self.out / "runs/one/with-1"
+        (record,) = map(json.loads, (run / "rechecks.jsonl").read_text().splitlines())
+        loose = {"name": "ok", "run": "true"}
+        self.assertEqual(
+            (record["before"], record["after"]),
+            (
+                [
+                    {
+                        "name": "ok",
+                        "id": evalfile.check_id(loose, self.root),
+                        "passed": True,
+                    }
+                ],
+                [
+                    {
+                        "name": "ok",
+                        "id": evalfile.check_id(stricter, self.root),
+                        "passed": False,
+                    }
+                ],
+            ),
+        )
+        res = self.run_trial(out=self.out.parent / "2")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("changed since its approval", res.stderr)
+
+    def batch(self, k: int, **fields: object) -> dict:
+        """A held-out batch heldout-<k> beside a dev set, with one case by CaseWriter."""
+        self.evals = self.root / f"evals/demo/heldout-{k}/evals.json"
+        author = {"agent": "CaseWriter", "model": "q/writer"}
+        case = {"id": f"b{k}", "prompt": f"fresh task {k}", "author": author}
+        return {"heldout": True, "evals": [case], **fields}
+
+    def test_a_held_out_batch_decides_one_candidate(self) -> None:
+        data = self.batch(1)
+        data["evals"].append({**data["evals"][0], "id": "b1-other", "prompt": "other"})
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        first = evalfile.target_id(self.target)
+        decision = json.loads((self.evals.parent / "decision.json").read_text())
+        self.assertEqual(decision["target"], first)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual((index["heldout"], index["target_id"]), (True, first))
+        res = self.cli(data, out=self.out.parent / "again")
+        self.assertNotEqual(res.returncode, 0, "a held-out batch gets one full run")
+        self.assertIn("already had its full run", res.stderr)
+        res = self.run_trial("--limit", "999", out=self.out.parent / "limited")
+        self.assertIn("already had its full run", res.stderr, "a limit covering it all")
+        res = self.run_trial("--eval", "b1", out=self.out.parent / "rerun")
+        self.assertEqual(res.returncode, 0, "the same candidate may rerun a case")
+        self.target.write_text("Example, revised")
+        refusal = f"this batch already decided candidate {first}; write a fresh batch"
+        elsewhere = self.root / "elsewhere/iteration-1"
+        res = self.cli(data, out=elsewhere)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(refusal, res.stderr)
+        self.assertFalse(elsewhere.exists())
+        data["evals"][0]["expectations"] = ["a changed, re-approved criterion"]
+        res = self.cli(data, out=elsewhere)  # cli approves the changed batch first
+        self.assertIn(refusal, res.stderr)
+        self.assertEqual(
+            json.loads((self.evals.parent / "decision.json").read_text()), decision
+        )
+        res = self.cli(self.batch(2), out=elsewhere)
+        self.assertEqual(res.returncode, 0, "a fresh batch decides the new candidate")
+
+    def test_a_held_out_run_that_starts_no_session_leaves_its_full_run(self) -> None:
+        data = self.batch(1)
+        res = self.cli(data, "--max-cost", "100")  # more than the approved budget
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("less than one run's cap $100.00", res.stdout)
+        self.assertFalse((self.evals.parent / "full-run.json").exists())
+        res = self.run_trial(out=self.out.parent / "funded")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.evals.parent / "full-run.json").exists())
+
+    def test_a_held_out_run_whose_setup_fails_leaves_its_full_run(self) -> None:
+        data = self.batch(1)
+        data["evals"][0]["setup"] = "exit 3"
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("setup", res.stdout + res.stderr)
+        self.assertFalse((self.evals.parent / "full-run.json").exists())
+        del data["evals"][0]["setup"]
+        res = self.cli(data, out=self.out.parent / "fixed")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.evals.parent / "full-run.json").exists())
+
+    def test_a_held_out_run_whose_baseline_fails_leaves_its_full_run(self) -> None:
+        data = self.batch(1)
+        data["evals"][0]["setup"] = (
+            "echo secret > key.txt && echo key.txt > .gitignore && chmod 000 key.txt"
+        )
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("arm commit failed (b1)", res.stdout + res.stderr)
+        self.assertFalse((self.evals.parent / "full-run.json").exists())
+
+    def test_a_spent_batch_refuses_paid_runs(self) -> None:
+        data = self.batch(1, spent=True)
+        res = self.cli(data)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is spent: it decided a candidate", res.stderr)
+        self.assertFalse((self.evals.parent / "decision.json").exists())
+        res = self.cli(data, "--dry-run", model=None)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("warning: this batch is spent", res.stdout)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual((index["heldout"], index["spent"]), (True, True))
+
+    def test_approve_refuses_a_batch_that_repeats_other_files_or_runs_twice(
+        self,
+    ) -> None:
+        dev = {
+            "evals": [
+                {"id": "d1", "prompt": "Pay the  INVOICE", "family": "pay"},
+                {"id": "d2", "prompt": "list files"},
+            ],
+            "triggers": [{"query": "Draft the notes", "should_trigger": True}],
+        }
+        write(self.root / "evals/demo/evals.json", json.dumps(dev))
+        write(self.root / "evals/demo/notes.json", json.dumps({"not": "an eval file"}))
+        self.write_evals(self.batch(1))
+        author = {"agent": "CaseWriter", "model": "q/writer"}
+        batch = self.batch(2)
+        batch["evals"] += [
+            {"id": "d1", "prompt": "new", "author": author},
+            {"id": "x", "prompt": "pay the invoice", "family": "pay", "author": author},
+            {"id": "y", "prompt": "Fresh task 1", "author": author},
+        ]
+        batch["triggers"] = [
+            {"query": "draft the notes", "should_trigger": True, "author": author}
+        ]
+        self.write_evals(batch)
+        res = self.approve()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn(
+            "the batch shares with evals.json: id 'd1'; family 'pay'; prompt or query "
+            "'draft the notes', 'pay the invoice'",
+            res.stderr,
+        )
+        self.assertIn(
+            "the batch shares with heldout-1/evals.json: prompt or query 'fresh task 1'",
+            res.stderr,
+        )
+        self.write_evals(self.batch(2))
+        res = self.approve("--iterations", "2")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("a held-out batch decides once: --iterations 1", res.stderr)
+        self.assertFalse((self.evals.parent / "approval.json").exists())
+        res = self.approve("--model", "q/writer")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(
+            "author CaseWriter shares the executor's model q/writer", res.stdout
+        )
+        res = self.approve()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("shares the executor's model", res.stdout)
+        res = self.cli({**self.batch(2), "rule_cases": []}, "--dry-run")
+        self.assertIn("a held-out batch has no rule_cases", res.stderr)
+
+    @unittest.skipUnless(SANDBOX, "bwrap and pasta cannot start a sandbox here")
+    def test_setup_runs_in_the_sandbox_without_the_host(self) -> None:
+        self.evals = (
+            self.root / "evals/evals.json"
+        )  # the sandbox guard watches its directory
+        host_only = tempfile.TemporaryDirectory()  # under /tmp: empty in the sandbox
+        self.addCleanup(host_only.cleanup)
+        secret = write(Path(host_only.name) / "secret", "host only")
+        self.env["TRIAL_HOST_ONLY"] = "from the host"
+        quoted = shlex.quote(str(secret))
+        inside = (
+            f'test ! -e {quoted} && test -z "${{TRIAL_HOST_ONLY:-}}"'
+            ' && test -r "$EVAL_SET_DIR/evals.json" && echo seeded > seed'
+        )
+        data = {
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "setup": inside,
+                    "checks": [{"name": "seeded", "run": "test -f seed"}],
+                },
+                {"id": "two", "prompt": "go", "setup": f"cat {quoted}"},
+            ]
+        }
+        self.write_evals(data)
+        for sandboxed in (True, False):
+            with self.subTest(sandboxed=sandboxed):
+                out = self.out.parent / ("sandbox" if sandboxed else "host")
+                isolation = (
+                    ("--sandbox-ro", str(self.root / "bin"))
+                    if sandboxed
+                    else ("--no-sandbox",)
+                )
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        trial.__file__,
+                        "run",
+                        *("--target", str(self.target), "--evals", str(self.evals)),
+                        *("--out", str(out), "--arm", "with", "--jobs", "1"),
+                        *("--model", "p/test", "--dry-run"),
+                        *isolation,
+                    ],
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if sandboxed:
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    self.assertIn("setup failed (two): exit 1", res.stdout)
+                else:  # on the host the first setup sees the host and fails
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    self.assertIn("setup failed (one): exit 1", res.stdout)
+
+    @unittest.skipUnless(SANDBOX, "bwrap and pasta cannot start a sandbox here")
+    def test_setup_reads_what_it_names_beside_the_eval_set(self) -> None:
+        self.evals = self.root / "evals/demo/evals.json"
+        write(self.root / "evals/shared/seed.txt", "seed")
+        setup = 'cp "$EVAL_SET_DIR/../shared/seed.txt" .'
+        self.write_evals({"evals": [{"id": "one", "prompt": "go", "setup": setup}]})
+        res = subprocess.run(
+            [
+                sys.executable,
+                trial.__file__,
+                "run",
+                *("--target", str(self.target), "--evals", str(self.evals)),
+                *("--out", str(self.out), "--arm", "with", "--jobs", "1"),
+                *("--model", "p/test", "--dry-run"),
+                *("--sandbox-ro", str(self.root / "bin")),
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("dry run ok", res.stdout)
+
+    @unittest.skipUnless(SANDBOX, "bwrap and pasta cannot start a sandbox here")
+    def test_a_writable_cache_that_expands_into_a_protected_tree_is_refused(
+        self,
+    ) -> None:
+        # ${TRIAL_COPY}/../.. is the scratch root the trial copies live in; the eval
+        # directory below it is protected, though the pre-run placeholder misses it.
+        work = workspace.prepare_work({}, self.root)
+        scratch = work.parent.parent
+        workspace.cleanup_run_work(work)
+        if not self.root.is_relative_to(scratch):
+            self.skipTest("the eval directory is not under the trial copies' root")
+        self.evals = self.root / "evals/evals.json"
+        bind = "${TRIAL_COPY}/../../" + str(self.evals.parent.relative_to(scratch))
+        self.write_evals(
+            {
+                "evals": [
+                    {"id": "one", "prompt": "go", "env": {"CARGO_TARGET_DIR": bind}}
                 ]
             }
-            checks = trial.run_checks(Path(d), dict(os.environ), case, Path(d), "HEAD")
-        self.assertEqual(
-            [(c["passed"], c["exit_code"]) for c in checks],
-            [(True, 0), (False, 1), (None, 125), (None, None)],
         )
+        res = subprocess.run(
+            [
+                sys.executable,
+                trial.__file__,
+                "run",
+                *("--target", str(self.target), "--evals", str(self.evals)),
+                *(
+                    "--out",
+                    str(self.out),
+                    "--arm",
+                    "with",
+                    "--dry-run",
+                    "--model",
+                    "p/test",
+                ),
+                *("--sandbox-ro", str(self.root / "bin")),
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn(f"overlaps {self.evals.parent.resolve()}", res.stdout)
+        self.assertNotIn("dry run ok", res.stdout)
 
 
-class CaseSpec(unittest.TestCase):
-    def spec(self, case: dict, eval_set: Path) -> dict:
-        """A new invocation's spec: the hashes are cached per invocation."""
-        for cached in (trial.fixture_id, trial.eval_set_id, trial.trial_scripts_id):
-            cached.cache_clear()
-            self.addCleanup(cached.cache_clear)
-        return trial.case_spec(case, eval_set)
+class JobOrder(unittest.TestCase):
+    def metrics(self, out: Path, eval_id: str, *seconds: float) -> None:
+        for i, s in enumerate(seconds, 1):
+            write(
+                out / f"runs/{eval_id}/with-{i}/metrics.json",
+                json.dumps({"seconds": s}),
+            )
 
-    def test_the_spec_follows_everything_the_trial_copy_starts_from(self) -> None:
+    def test_cases_with_history_run_longest_first(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            seed = write(root / "fixture/seed", "one")
-            script = write(root / "prepare.sh", "true\n")
-            case = {
-                "fixture": "fixture",
-                "setup": 'sh "$EVAL_SET_DIR/prepare.sh"',
-                "env": {},
-            }
-            before = self.spec(case, root)
-            write(root / "fixture/.git/HEAD", "prepare_work leaves .git out")
-            self.assertEqual(self.spec(case, root), before)
-            for change in (
-                lambda: seed.write_text("two"),
-                lambda: seed.chmod(0o755),
-                (root / "fixture/empty").mkdir,
-                lambda: write(root / "fixture/__pycache__/seed.pyc", "copied too"),
-                lambda: script.write_text("false\n"),
-            ):
-                change()
-                after = self.spec(case, root)
-                self.assertNotEqual(after, before)
-                before = after
-            repo = write(root / "repo/file", "v1").parent
-            trial.git(repo, "init", "-q")
-            first = trial.commit_all(repo, "one")
-            write(repo / "file", "v2")
-            trial.commit_all(repo, "two")
+            self.metrics(Path(d) / "iteration-1", "quick", 10, 12, 500)
+            self.metrics(Path(d) / "iteration-1", "slow", 300, 320)
+            estimates = trial.duration_estimates(
+                Path(d) / "iteration-2", ["quick", "slow"]
+            )
+            self.assertEqual(estimates, {"quick": 12, "slow": 310})
+            evals = [{"id": "quick"}, {"id": "slow"}]
             self.assertEqual(
-                trial.case_spec({"repo": str(repo), "rev": "HEAD~1", "env": {}}, root)[
-                    "source"
-                ],
-                first,
+                [e["id"] for e in trial.job_order(evals, estimates)], ["slow", "quick"]
             )
 
-    def test_setup_scripts_count_as_the_shell_names_them(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            spaced = write(root / "set up.sh", "true\n")
-            braced = write(root / "prep.sh", "true\n")
-            for setup, script in (
-                ('sh "$EVAL_SET_DIR/set up.sh"', spaced),
-                ('sh "${EVAL_SET_DIR}"/prep.sh && true', braced),
-            ):
-                with self.subTest(setup=setup):
-                    case = {"setup": setup, "env": {}}
-                    before = self.spec(case, root)
-                    script.write_text("false\n")
-                    self.assertNotEqual(self.spec(case, root), before)
-
-    def test_a_setup_that_uses_the_eval_set_depends_on_all_of_it(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (
-                root / "checks"
-            ).mkdir()  # the directories exist; only file contents change
-            for setup in (
-                'cd "$EVAL_SET_DIR" && sh prep.sh',
-                'cp -r "$EVAL_SET_DIR/data" .',
-                'cp "$EVAL_SET_DIR/evals.json" plan.json',
-            ):
-                with self.subTest(setup=setup):
-                    case = {"setup": setup, "fixture": "fixture", "env": {}}
-                    before = self.spec(case, root)["setup_scripts"]
-                    for unrelated in (
-                        "fixture/seed",  # the spec's source
-                        "checks/__pycache__/x.pyc",
-                    ):
-                        write(root / unrelated, setup)
-                        self.assertEqual(
-                            self.spec(case, root)["setup_scripts"], before, unrelated
-                        )
-                    for read in (  # called by prep.sh, copied
-                        "helper.sh",
-                        "data/rows.csv",
-                        "evals.json",
-                        "holdout-1.json",
-                    ):
-                        write(root / read, setup)
-                        after = self.spec(case, root)["setup_scripts"]
-                        self.assertNotEqual(after, before, read)
-                        before = after
-
-    def test_scripts_that_reach_the_trial_scripts_count_them(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            scripts = write(Path(d) / "scripts/trial.py", "v1").parent
-            write(scripts / "test_trial.py", "tests")
-            root = Path(d) / "set"
-            write(root / "fixture/.make.py", "import os; os.environ['TRIAL_SCRIPTS']")
-            write(root / "prep.py", "import os; os.environ['TRIAL_SCRIPTS']")
-            case = {
-                "fixture": "fixture",
-                "setup": 'python3 "$EVAL_SET_DIR/prep.py"',
-                "env": {},
-            }
-            with patch.object(trial, "SCRIPTS", scripts):
-                before = self.spec(case, root)
-                write(scripts / "test_trial.py", "tests changed")
-                self.assertEqual(self.spec(case, root), before)
-                write(scripts / "trial.py", "v2")
-                after = self.spec(case, root)
-            self.assertNotEqual(after["source"], before["source"])
-            self.assertNotEqual(after["setup_scripts"], before["setup_scripts"])
-
-
-class Frontmatter(unittest.TestCase):
-    def test_ends_where_omp_ends_it(self) -> None:
-        # pi-utils src/frontmatter.ts parseFrontmatter ends the block at indexOf("\n---", 3),
-        # so a line that merely starts with --- closes it too; unclosed means none (l. 164-167).
+    def test_cases_without_history_use_their_max_time(self) -> None:
+        evals = [
+            {"id": "a", "max_time": "1m"},
+            {"id": "b", "max_time": "30m"},
+            {"id": "c"},
+        ]
+        ordered = trial.job_order(evals, {"a": 400})
         self.assertEqual(
-            trial.frontmatter("---\nname: a\n---bad delimiter\ndescription: b\n"),
-            "---\nname: a",
-        )
-        self.assertEqual(trial.frontmatter("---\nname: x\ndescription: y\n"), "")
+            [e["id"] for e in ordered], ["b", "c", "a"]
+        )  # 30m, the 20m default, 400 s
 
-    def test_skips_html_comments_before_it_and_inside_it_as_omp_does(self) -> None:
-        # Each case's expected description is omp's parseFrontmatter result (checked with bun).
-        for text, wanted in (
-            ("<!-- note -->\n---\ndescription: y\n---\nbody", "y"),
-            ("  <!-- a -->\n<!-- b -->\n\n---\ndescription: y\n---\n", "y"),
-            ("<!-- note -->\n# Title\n---\ndescription: y\n---\n", ""),
-            ("---\ndescription: y <!-- c -->\n<!-- d -->\nname: z\n---\n", "y"),
-            ("---\r\ndescription: y\r\n---\r\n", "y"),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(
-                    trial.parse_description(trial.frontmatter(text)), wanted
-                )
-
-    def test_a_skill_md_in_the_working_directory_names_that_directory(self) -> None:
+    def test_the_current_out_is_not_its_own_history(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            skill = write(Path(d) / "pdf/SKILL.md", "---\ndescription: d\n---\n")
-            with contextlib.chdir(skill.parent):
-                self.assertEqual(
-                    trial.target_kind(trial.target_path("SKILL.md")), ("skill", "pdf")
-                )
-
-    def test_values_and_keys_read_as_omp_reads_them(self) -> None:
-        # omp parses frontmatter as YAML 1.2 (only true/false are booleans) and normalizes
-        # kebab-case keys (pi-utils frontmatter.ts); trigger fields follow capability/rule.ts.
-        def fields(*lines: str) -> dict:
-            return trial.frontmatter_fields("---\n" + "\n".join(lines))
-
-        self.assertFalse(trial.hidden_skill(fields("hide: yes")))
-        self.assertTrue(trial.hidden_skill(fields("hide: true # private")))
-        self.assertTrue(trial.hidden_skill(fields("disable-model-invocation: True")))
-        for front, wanted in (
-            (("ast-condition: ['$X = 1']",), True),
-            (("ttsrTrigger: secret",), True),
-            (("ttsr_trigger: secret",), True),
-            (("'condition': token",), True),
-            (('{"question": "Is it bad?"}',), True),
-            (("{question: Is it bad?}",), True),
-            (("condition: []", "astCondition: '  '", "question: ''"), False),
-            (("condition: [3]",), False),
-            (("description: when: deploying",), False),
-        ):
-            with self.subTest(front=front):
-                self.assertIs(trial.triggered(fields(*front)), wanted)
-        self.assertEqual(
-            fields("description: Use for: deploys").get("description"),
-            "Use for: deploys",
-        )
-        self.assertEqual(fields("description: 2024-01-01")["description"], "2024-01-01")
-        # omp's parseFrontmatter output for these inputs (pi-utils, Bun.YAML):
-        for front, wanted in (
-            ("{question: Is it bad?}", {"question": "Is it bad?"}),
-            ("{a: b, c: d?}", {"a": "b", "c": "d?"}),
-            ("{x: [1, 2?]}", {"x": [1, "2?"]}),
-            ("question: Is it bad?", {"question": "Is it bad?"}),
-        ):
-            with self.subTest(front=front):
-                self.assertEqual(fields(front), wanted)
-        # YAML 1.2 core scalars, as Bun.YAML reads `k: <value>` (checked with bun):
-        for value, wanted in (
-            ("12:34", "12:34"),
-            ("1:20:30", "1:20:30"),
-            ("0o17", 15),
-            ("017", 17),
-            ("00", 0),
-            ("0x1F", 31),
-            ("+12", 12),
-            ("1_000", "1_000"),
-            ("0b101", "0b101"),
-            ("-0x1F", -31),
-            ("+0o7", 7),
-            ("-0o17", -15),
-            ("0X1F", "0X1F"),
-            ("-.NaN", "-.NaN"),
-            ("True", True),
-            ("on", "on"),
-            ("0o8", "0o8"),
-            ("1e", "1e"),
-            ("1e3", 1000),
-            ("1E3", 1000),
-            ("-.5e+2", -50),
-            (".5", 0.5),
-            ("1.", 1),
-            ("-.INF", float("-inf")),
-            ("~", None),
-            ("Yes", "Yes"),
-        ):
-            with self.subTest(value=value):
-                self.assertEqual(fields(f"k: {value}")["k"], wanted)
-        self.assertNotEqual(fields("k: .NaN")["k"], fields("k: .NaN")["k"])  # NaN
-
-
-class CostCap(unittest.TestCase):
-    def test_a_cap_is_never_rounded(self) -> None:
-        with self.assertRaises(argparse.ArgumentTypeError):
-            trial.cost_cap(".001")
-        with tempfile.TemporaryDirectory() as d:
-            target = write(Path(d) / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n")
-            runner = trial.Runner(
-                argparse.Namespace(target=target.parent, budget=0.076, max_cost=3.0),
-                Path(d) / "ws/pdf/iteration-1",
+            self.metrics(Path(d) / "iteration-2", "quick", 999)
+            self.assertEqual(
+                trial.duration_estimates(Path(d) / "iteration-2", ["quick"]), {}
             )
-            self.assertEqual(runner.admit(), Decimal("0.076"))
 
-
-class Setup(unittest.TestCase):
-    def test_failed_setup_removes_its_trial_copy(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch) / "omp-trial"
-            root.mkdir()
-            with (
-                patch.object(trial.tempfile, "mkdtemp", return_value=str(root)),
-                self.assertRaises(subprocess.CalledProcessError),
-            ):
-                trial.prepare_work({"setup": "touch setup-started && exit 9"}, Path())
-            self.assertFalse(root.exists())
+    def test_unreadable_history_counts_as_none(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            write(Path(d) / "iteration-1/runs/quick/with-1/metrics.json", '{"secon')
+            self.assertEqual(
+                trial.duration_estimates(Path(d) / "iteration-2", ["quick"]), {}
+            )
 
 
 class TtsrCases(unittest.TestCase):
@@ -2429,22 +2530,22 @@ class TtsrCases(unittest.TestCase):
                 "example", fires=cmd[cmd.index("--path") + 1] == "src/a.rs"
             )
 
-        with patch.object(trial.subprocess, "run", side_effect=ttsr):
+        with patch.object(subprocess, "run", side_effect=ttsr):
             code, out = self.cases(
                 {"snippet": "token", "path": "docs/a.rs", "fires": False},
                 {"snippet": "token", "path": "src/a.rs", "fires": True},
             )
         self.assertEqual(code, 0, out)
         self.assertIn("scope+prefilter; judge not run", out)
-        self.assertIn("got quiet", out)
-        self.assertIn("got fires", out)
+        self.assertIn("2/2 passed", out)
+        self.assertNotIn("FAIL", out)
         self.assertEqual(self.rule.read_bytes(), original)
 
     def test_uses_only_a_verdict_from_exactly_the_intended_rule(self) -> None:
         for names in ((), ("another",), ("example", "second")):
             with (
                 self.subTest(names=names),
-                patch.object(trial.subprocess, "run", return_value=self.result(*names)),
+                patch.object(subprocess, "run", return_value=self.result(*names)),
             ):
                 code, out = self.cases(
                     {"snippet": "other", "path": "src/a.rs", "fires": False}
@@ -2454,16 +2555,16 @@ class TtsrCases(unittest.TestCase):
 
     def test_cases_without_expectations_print_verdicts_without_failing(self) -> None:
         with patch.object(
-            trial.subprocess, "run", return_value=self.result("example", fires=True)
+            subprocess, "run", return_value=self.result("example", fires=True)
         ):
             code, out = self.cases({"snippet": "-token", "path": "src/a.rs"})
         self.assertEqual(code, 0)
-        self.assertIn("fires", out)
-        self.assertNotIn("expected", out)
+        self.assertIn("1 cases not scored", out)
+        self.assertIn("1 fire offline", out)
 
     def test_wrong_expectation_fails(self) -> None:
         with patch.object(
-            trial.subprocess, "run", return_value=self.result("example", fires=True)
+            subprocess, "run", return_value=self.result("example", fires=True)
         ):
             code, out = self.cases(
                 {"snippet": "token", "path": "src/a.rs", "fires": False}
@@ -2483,9 +2584,7 @@ class TtsrCases(unittest.TestCase):
         ):
             with (
                 self.subTest(snippet=snippet),
-                patch.object(
-                    trial.subprocess, "run", return_value=self.result("example")
-                ),
+                patch.object(subprocess, "run", return_value=self.result("example")),
             ):
                 code, out = self.cases(
                     {"snippet": snippet, "path": "src/a.rs", "fires": False}
@@ -2496,17 +2595,17 @@ class TtsrCases(unittest.TestCase):
                     str(code) + out,
                 )
         with patch.object(
-            trial.subprocess, "run", return_value=self.result("example", fires=True)
+            subprocess, "run", return_value=self.result("example", fires=True)
         ):
             code, out = self.cases(
                 {"snippet": "PUT /api/orders", "source": "text", "fires": True}
             )
         self.assertEqual(code, 0, out)
-        self.assertIn("expected fires, got fires", out)
+        self.assertIn("1/1 passed", out)
 
     def test_one_bad_case_does_not_stop_the_others(self) -> None:
         with patch.object(
-            trial.subprocess, "run", return_value=self.result("example", fires=True)
+            subprocess, "run", return_value=self.result("example", fires=True)
         ):
             code, out = self.cases(
                 {"snippet": "[a.rs#AAAA]", "path": "src/a.rs", "fires": True},
@@ -2517,12 +2616,17 @@ class TtsrCases(unittest.TestCase):
         self.assertIn("1 case(s) could not be tested", out)
 
     def test_only_exact_single_file_deliveries_are_scored(self) -> None:
-        verdicts = iter([True, False, True, True])
+        fires = {
+            "src/a.rs": True,
+            "src/b.rs": False,
+            "src/c.rs": True,
+            "src/d.rs": True,
+        }
         with patch.object(
-            trial.subprocess,
+            subprocess,
             "run",
-            side_effect=lambda *_args, **_kwargs: self.result(
-                "example", fires=next(verdicts)
+            side_effect=lambda cmd, **_kwargs: self.result(
+                "example", fires=fires[cmd[cmd.index("--path") + 1]]
             ),
         ):
             code, out = self.cases(
@@ -2553,13 +2657,13 @@ class TtsrCases(unittest.TestCase):
             )
         self.assertEqual(code, 0, out)
         self.assertEqual(out.count("DIFF"), 2)
-        self.assertIn("(live batch: quiet)", out)
+        self.assertIn("1 cases not scored", out)
         self.assertIn("offline agrees with live delivery on 1/3 single-file edits", out)
 
     def test_judged_rules_are_not_scored_against_live_delivery(self) -> None:
         self.rule.write_text("---\ncondition: token\nquestion: is it bad?\n---\n")
         with patch.object(
-            trial.subprocess, "run", return_value=self.result("example", fires=True)
+            subprocess, "run", return_value=self.result("example", fires=True)
         ):
             code, out = self.cases(
                 {
@@ -2577,9 +2681,7 @@ class TtsrCases(unittest.TestCase):
         for tool in ("edit", "write"):
             with (
                 self.subTest(tool=tool),
-                patch.object(
-                    trial.subprocess, "run", return_value=self.result("example")
-                ),
+                patch.object(subprocess, "run", return_value=self.result("example")),
             ):
                 code, out = self.cases(
                     {"snippet": "other", "tool": tool, "fires": False}
@@ -2606,39 +2708,11 @@ class TtsrCases(unittest.TestCase):
         ):
             with (
                 self.subTest(case=case),
-                patch.object(trial.subprocess, "run") as omp,
+                patch.object(subprocess, "run") as omp,
             ):
                 code, _ = self.cases(case)
                 self.assertIn(message, str(code))
                 omp.assert_not_called()
-
-
-class References(unittest.TestCase):
-    def test_lists_guidance_that_links_to_the_target_and_its_owner(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            agent = Path(d)
-            target = write(agent / "skills/pdf/SKILL.md", "see skill://pdf/x.md").parent
-            write(
-                agent / "skills/linker/notes.md", "Read `skill://pdf/writing.md` first."
-            )
-            write(agent / "rules/r.md", "Read rule://pdf when unsure.")
-            write(agent / "commands/c.md", "Use skill://pdfx instead.")
-            found = trial.references("pdf", target, agent)
-            self.assertEqual(
-                sorted(trial.owner(p, agent) for p in found),
-                [("rule", "r"), ("skill", "linker")],
-            )
-
-
-class Durations(unittest.TestCase):
-    def test_durations(self) -> None:
-        self.assertEqual(
-            [trial.duration_seconds(t) for t in ("600", "15m", "1h", 600)],
-            [600, 900, 3600, 600],
-        )
-        for bad in ("0", "1.5m", "soon", "25h", True, 0, 10**400):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                trial.duration_seconds(bad)
 
 
 if __name__ == "__main__":

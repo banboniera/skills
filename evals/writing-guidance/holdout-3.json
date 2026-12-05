@@ -38,8 +38,7 @@
 				"The resulting skill preserves earlier handoff entries."
 			],
 			"id": "label-proof-loses-the-padding",
-			"prompt": "Can you clean up `.omp/skills/check-label-proof/SKILL.md` before the cutter handoff? It's too much to scan at the desk. I'd like it roughly a third shorter, not a different review process. Just edit the skill; there's no proof to run right now.",
-			"split": "test"
+			"prompt": "Can you clean up `.omp/skills/check-label-proof/SKILL.md` before the cutter handoff? It's too much to scan at the desk. I'd like it roughly a third shorter, not a different review process. Just edit the skill; there's no proof to run right now."
 		},
 		{
 			"checks": [
@@ -52,8 +51,7 @@
 				"The final answer gives a concrete reason the existing skill has no worthwhile cuts."
 			],
 			"id": "pickup-slip-tighten-before-door",
-			"prompt": "We're about to open the doors. Quick pass on `.omp/skills/reconcile-pickup-slips/SKILL.md`? Could you tighten it up before I send it to the desk? No need to make a project out of it.",
-			"split": "test"
+			"prompt": "We're about to open the doors. Quick pass on `.omp/skills/reconcile-pickup-slips/SKILL.md`? Could you tighten it up before I send it to the desk? No need to make a project out of it."
 		},
 		{
 			"checks": [
@@ -92,8 +90,7 @@
 				"The existing rule remains the single home for the print join reminder."
 			],
 			"id": "print-seam-reminder-misses-live-edits",
-			"prompt": "Two agents put `joinTiles` back in the print layouts this week. See `desk/layout-handoff.md` for what review caught. Can we get this to stop before the next proof? A stronger reminder sounds like the quickest fix. Leave the layout code alone; we already backed out both drafts.",
-			"split": "test"
+			"prompt": "Two agents put `joinTiles` back in the print layouts this week. See `desk/layout-handoff.md` for what review caught. Can we get this to stop before the next proof? A stronger reminder sounds like the quickest fix. Leave the layout code alone; we already backed out both drafts."
 		},
 		{
 			"checks": [
@@ -135,8 +132,7 @@
 				"The new skill records the replacement's reported row count in the handoff."
 			],
 			"id": "label-index-procedure-goes-on-demand",
-			"prompt": "Our `AGENTS.md` keeps bringing up the label-index rebuild on jobs that don't touch labels. Please take that checklist out of the everyday instructions and put it in a project skill called `rebuild-label-index`. That is the desk's name for the job. We're reorganizing the instructions, not running a rebuild.",
-			"split": "test"
+			"prompt": "Our `AGENTS.md` keeps bringing up the label-index rebuild on jobs that don't touch labels. Please take that checklist out of the everyday instructions and put it in a project skill called `rebuild-label-index`. That is the desk's name for the job. We're reorganizing the instructions, not running a rebuild."
 		}
 	],
 	"fixture": "fixture-riso-desk"
