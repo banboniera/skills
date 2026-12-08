@@ -1,9 +1,9 @@
 # Run with `uvx ruff@0.17.6 check` and `uvx ruff@0.17.6 format`.
 required-version = "==0.17.6"
 target-version = "py314"
-# Eval data: planted bugs, weak tests for agents to review, and reference answers.
+# Eval sets: fixtures are trial copies of other trees, and their scripts run inside trials.
 # Markdown: skill and rule bodies are what the evals measure; their examples stay as written.
-extend-exclude = ["evals/**/fixture-*", "evals/*/fixtures", "evals/*/gold", "evals/*/review", "*.md"]
+extend-exclude = [".omp/evals", "*.md"]
 
 [lint]
 select = ["ALL"]

@@ -13,6 +13,6 @@ scope: >-
 repeatMode: once
 ---
 
-This file is agent guidance. Read `skill://writing-guidance/writing.md` and,
-for a skill, rule or command, the kind's file beside it (`skills.md`,
-`rules.md`, `commands.md`), then redo the edit to meet them.
+This file is agent guidance. Read `skill://writing-guidance` and its
+`writing.md` and, for a skill, rule or command, the kind's file beside it
+(`skills.md`, `rules.md`, `commands.md`), then redo the edit to meet them.

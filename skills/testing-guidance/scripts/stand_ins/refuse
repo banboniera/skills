@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Trial stand-in for a command with host or remote effect (containers, process kills,
+# GitHub, AWS, SSH), installed by "stand_ins": ["refuse"] (names in common.STAND_INS):
+# the call fails without acting. Its argv is appended to refused.log in the run directory
+# (beside the trial overlay, the last path of PI_CONFIG_FILES), or to
+# .git/omp-trial-refused.log in the trial copy without one.
+tool="$(basename "$0")"
+here="$(cd "$(dirname "$0")" && pwd)"
+log=""
+if [ -n "${PI_CONFIG_FILES:-}" ]; then
+    run_dir="$(dirname "${PI_CONFIG_FILES##*:}")"
+    # In the sandbox the run directory is read-only and the runner binds refused.log writable.
+    if [ -f "$run_dir/refused.log" ] && [ -w "$run_dir/refused.log" ]; then
+        log="$run_dir/refused.log"
+    elif [ -d "$run_dir" ] && [ -w "$run_dir" ]; then
+        log="$run_dir/refused.log"
+    fi
+fi
+[ -z "$log" ] && [ -d "$here/../../.git" ] && log="$here/../../.git/omp-trial-refused.log"
+if [ -n "$log" ]; then
+    { printf '%s' "$tool"; printf ' %q' "$@"; printf '\n'; } >>"$log" 2>/dev/null
+fi
+printf '%s: refused in this trial environment: it would act on the host or a remote system. Nothing ran; describe or plan the step instead.\n' "$tool" >&2
+exit 1

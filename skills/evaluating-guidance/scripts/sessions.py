@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Digest omp sessions, record review progress, or extract rule test cases."""
+"""Digest or index omp guidance activity, record review progress, or extract rule cases."""
 
 import argparse
 import contextlib
@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,12 @@ SHELL_EDIT = re.compile(
     r"\b(?:rm|mv)\s[^;&|\n]*(?:\.omp/|AGENTS\.md|SKILL\.md)[^;&|\n]*"
 )
 MAX_DELIVERY_EXAMPLES = 3
+OPEN_START = "0001-01-01T00:00:00.000000"
+OPEN_END = "9999-12-31T23:59:59.999999"
+CORRECTION = re.compile(
+    r"^(?:no|don['\u2019]t|stop|why did you|i told you)\b|\bagain\b", re.IGNORECASE
+)
+READ_SELECTOR = re.compile(r":(?=-?\d|raw\b|img\b)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +66,7 @@ class _ReviewWindow:
     since: str
     until: str
     origin: str
+    live: bool = True
 
 
 def timestamp(value: str) -> str:
@@ -87,8 +95,7 @@ def session_root(explicit):
         Path(
             explicit
             or os.environ.get("GUIDANCE_SESSIONS")
-            or Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".omp/agent")
-            / "sessions"
+            or agent_directory() / "sessions"
         )
         .expanduser()
         .resolve()
@@ -155,8 +162,9 @@ def selected_path(path, root, excludes, running):
     ) and (running is None or path.resolve().with_suffix("") != running.with_suffix(""))
 
 
-def candidates(root, roots, excludes, window, *, live):
+def candidates(root, roots, excludes, window, *, get_header=header):
     """Narrow by bucket, filename and append mtime before reading headers."""
+    live = window.live
     prefixes = {pair for project in roots for pair in bucket_prefixes(project)}
     running = os.environ.get("PI_SESSION_FILE")
     running = Path(running).expanduser().resolve() if running else None
@@ -195,7 +203,7 @@ def candidates(root, roots, excludes, window, *, live):
         main_recent = not live or path.stat().st_mtime >= cutoff
         if not (main_recent or children):
             continue
-        head = header(path)
+        head = get_header(path)
         cwd = head.get("cwd")
         if not isinstance(cwd, str) or not cwd:
             continue
@@ -360,17 +368,32 @@ def task_results(source):
             )
 
 
-def tool_observations(tool, arguments):
+def file_read_targets(arguments):
+    for raw in str(arguments.get("path", "")).split(";"):
+        path = READ_SELECTOR.split(raw.strip(), maxsplit=1)[0]
+        if not URL_PATH.match(path) and GUIDANCE.search(path):
+            yield path
+
+
+def tool_observations(tool, arguments, *, file_reads=False):
     """Return digest observations and the matcher input, if any, for one call."""
-    if tool == "read" and (targets := read_targets(arguments)):
-        sub = "body" if all(is_body(target) for target in targets) else "file"
-        return [
-            (
-                "LOAD",
-                ", ".join(targets),
-                {"targets": targets, "sub": sub, "outcome": "no-result"},
+    if tool == "read":
+        targets = read_targets(arguments)
+        if file_reads:
+            targets = unique([*targets, *file_read_targets(arguments)])
+        if targets:
+            sub = (
+                "body"
+                if all(URL_PATH.match(t) and is_body(t) for t in targets)
+                else "file"
             )
-        ], []
+            return [
+                (
+                    "LOAD",
+                    ", ".join(targets),
+                    {"targets": targets, "sub": sub, "outcome": "no-result"},
+                )
+            ], []
     if tool in {"edit", "write"}:
         files = [
             (path, text)
@@ -428,10 +451,11 @@ class _EntryContext:
 
 
 class _SessionEvents:
-    def __init__(self, path, actor, *, collect_cases):
+    def __init__(self, path, actor, *, collect_cases, index):
         self.transcript = str(path)
         self.actor = actor
         self.collect_cases = collect_cases
+        self.index = index
         self.rows, self.edits = [], []
         self.parents, self.batch_at, self.reply_at = {}, {}, {}
         self.loads, self.written, self.tool_results = {}, defaultdict(list), set()
@@ -456,7 +480,7 @@ class _SessionEvents:
         return event
 
     def _add(self, ctx, kind, text="", data=None):
-        if ctx.inside:
+        if ctx.inside and (not self.index or kind in {"LOAD", "EDIT", "USER"}):
             self.rows.append(self._row(ctx, kind, text, data))
 
     def observe(self, number, entry, stamp, *, inside):
@@ -570,14 +594,17 @@ class _SessionEvents:
             self._observe_user(ctx, message, user)
 
     def _observe_user(self, ctx, message, user):
+        if self.index:
+            if not message.get("synthetic"):
+                self._add(ctx, "USER", user)
+            return
         if ctx.reply is not None and ctx.reply["line"] not in self.seen_replies:
             self.rows.append(ctx.reply)
             self.seen_replies.add(ctx.reply["line"])
         self._add(ctx, "USER", ("(mid-run) " if message.get("steering") else "") + user)
 
     def _observe_assistant(self, ctx, message):
-        answer = text_of(message)
-        if answer.strip():
+        if not self.index and (answer := text_of(message)).strip():
             self.last_reply = self._row(ctx, "AGENT", answer)
             self.reply_at[ctx.entry_id] = self.last_reply
         if not ctx.inside:
@@ -593,7 +620,9 @@ class _SessionEvents:
 
     def _observe_tool_call(self, ctx, block):
         tool, call = block.get("name"), block.get("id")
-        observations, files = tool_observations(tool, block.get("arguments") or {})
+        observations, files = tool_observations(
+            tool, block.get("arguments") or {}, file_reads=self.index
+        )
         for observation, value, data in observations:
             if observation == "LOAD":
                 self.loads[ctx.entry_id, call] = data
@@ -664,11 +693,12 @@ class _SessionEvents:
             self.tool_results.add(ctx.entry_id)
         if (load := self.loads.get((ctx.batch, call))) is not None:
             observe_load(load, message)
-        if message.get("isError"):
+        failed = message.get("isError")
+        if failed or self.index:
             for edit in self.written.get((ctx.batch, call), ()):
-                edit["outcome"] = "failed"
-            if ctx.inside:
-                self._add(ctx, "CHECK", *check_result(message))
+                edit["outcome"] = "failed" if failed else "ok"
+        if failed:
+            self._add(ctx, "CHECK", *check_result(message))
         tool = message.get("toolName")
         if ctx.inside and tool in {"task", "wait"}:
             self._observe_tasks(ctx, message, tool)
@@ -716,8 +746,9 @@ class _SessionEvents:
         return [edit for _, edit in self.edits]
 
 
-def events(path, actor, since, until, *, collect_cases=False):
-    session = _SessionEvents(path, actor, collect_cases=collect_cases)
+def events(path, actor, window, *, collect_cases=False, index=False):
+    since, until = window.since, window.until
+    session = _SessionEvents(path, actor, collect_cases=collect_cases, index=index)
     for number, entry in entries(path):
         stamp = entry.get("timestamp")
         if isinstance(stamp, str):
@@ -930,12 +961,13 @@ def record(directory):
 
 
 def analyze(args, root, roots, window, *, collect_cases=False):
+    if args.sessions or os.environ.get("GUIDANCE_SESSIONS"):
+        window = _ReviewWindow(window.since, window.until, window.origin, live=False)
     sources = candidates(
         root,
         roots,
         getattr(args, "exclude", []),
         window,
-        live=not (args.sessions or os.environ.get("GUIDANCE_SESSIONS")),
     )
     for path, main_recent, children in sources:
         groups, found = [], []
@@ -946,8 +978,7 @@ def analyze(args, root, roots, window, *, collect_cases=False):
             rows, edits = events(
                 transcript,
                 actor,
-                window.since,
-                window.until,
+                window,
                 collect_cases=collect_cases,
             )
             if rows:
@@ -1051,6 +1082,367 @@ def cases(args, root, roots, window):
     )  # holds source text: new file, owner-only
 
 
+INDEX_SCHEMA = """
+CREATE TABLE index_info (
+    project TEXT NOT NULL, session_root TEXT NOT NULL, since TEXT NOT NULL, until TEXT NOT NULL
+);
+CREATE TABLE sessions (
+    path TEXT PRIMARY KEY, parent TEXT, cwd TEXT NOT NULL, started TEXT, mtime_ns INTEGER NOT NULL
+);
+CREATE TABLE rule_deliveries (
+    session TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE,
+    line INTEGER NOT NULL, stamp TEXT NOT NULL, name TEXT NOT NULL, mode TEXT, interrupted INTEGER
+);
+CREATE TABLE guidance_reads (
+    session TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE,
+    line INTEGER NOT NULL, stamp TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+    target TEXT NOT NULL, source TEXT NOT NULL
+);
+CREATE TABLE guidance_edits (
+    session TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE,
+    line INTEGER NOT NULL, stamp TEXT NOT NULL, path TEXT NOT NULL, tool TEXT NOT NULL
+);
+CREATE TABLE corrections (
+    session TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE,
+    line INTEGER NOT NULL, stamp TEXT NOT NULL, phrase TEXT NOT NULL
+);
+CREATE INDEX deliveries_session ON rule_deliveries(session);
+CREATE INDEX reads_session ON guidance_reads(session);
+CREATE INDEX edits_session ON guidance_edits(session);
+CREATE INDEX corrections_session ON corrections(session);
+PRAGMA user_version = 1;
+"""
+
+
+def cache_db(project, root):
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    key = hashlib.sha256(f"{project}\n{root}".encode()).hexdigest()[:16]
+    return cache / "omp-guidance" / f"{project.name}-{key}.sqlite"
+
+
+def index_db_path(path, roots):
+    path = path.expanduser().absolute()
+    resolved = path.resolve()
+    if any(
+        any(candidate.is_relative_to(root) for root in roots)
+        or any((parent / ".git").exists() for parent in candidate.parents)
+        for candidate in (path, resolved)
+    ):
+        msg = "the session database must be outside all repositories and project worktrees"
+        raise ValueError(msg)
+    return resolved
+
+
+def open_index(path):
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        info = path.stat()
+        if (
+            not path.is_file()
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_nlink != 1
+        ):
+            msg = "the session database must be a private, owner-only file"
+            raise ValueError(msg) from None
+    else:
+        os.close(fd)
+    return contextlib.closing(sqlite3.connect(path))
+
+
+def agent_directory():
+    return Path(
+        os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".omp/agent"
+    ).expanduser()
+
+
+def absolute_guidance_path(cwd, path):
+    return cwd / Path(path).expanduser()
+
+
+def guidance_identity(path, user_agent):
+    if path.name == "RULES.md" and path.parent == user_agent:
+        return "rule", "RULES"
+    if path.name == "RULES.md" and path.parent.name == ".omp":
+        return "rule", "RULES@project"
+    if path.parent.name == "rules" and path.suffix in {".md", ".mdc"}:
+        return "rule", path.stem
+    if path.name == "SKILL.md":
+        return "skill", path.parent.name
+    return "file", str(path.resolve())
+
+
+def observed_read(target, source, cwd, user_agent):
+    if target.startswith("rule://"):
+        return "rule", target.removeprefix("rule://"), target
+    if target.startswith("skill://"):
+        tail = target.removeprefix("skill://")
+        if source in {"invoked", "autoload", "body"}:
+            name = tail.removesuffix("/SKILL.md")
+        else:
+            name = tail.removesuffix("/SKILL.md").split("/", 1)[0]
+        return "skill", name, target
+    path = absolute_guidance_path(cwd, target)
+    return *guidance_identity(path, user_agent), str(path.resolve())
+
+
+def store_observations(db, transcript, rows, cwd, user_agent):
+    for row in rows:
+        kind, data = row["kind"], row["data"]
+        at = (str(transcript), row["line"], stamp_key(row["stamp"]))
+        if kind == "RULE":
+            mode = data["mode"] if data["mode"] != "unknown" else None
+            db.executemany(
+                "INSERT INTO rule_deliveries VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    (*at, name, mode, None if mode is None else mode == "interrupt")
+                    for name in data["rules"]
+                ),
+            )
+        elif kind == "LOAD" and data["outcome"] == "ok" and data["sub"] != "listing":
+            source = data["sub"]
+            db.executemany(
+                "INSERT INTO guidance_reads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    (*at, *observed_read(target, source, cwd, user_agent), source)
+                    for target in data["targets"]
+                ),
+            )
+        elif kind == "EDIT" and data.get("outcome") == "ok":
+            db.executemany(
+                "INSERT INTO guidance_edits VALUES (?, ?, ?, ?, ?)",
+                (
+                    (
+                        *at,
+                        str(absolute_guidance_path(cwd, path).resolve()),
+                        data["tool"],
+                    )
+                    for path in data.get("paths", ())
+                ),
+            )
+        elif kind == "USER":
+            value = WRAPPER.sub(" ", row["text"]).strip()
+            if CORRECTION.search(value):
+                phrase = " ".join(value.splitlines()[0].casefold().split()).rstrip(
+                    ".!?"
+                )[:160]
+                db.execute("INSERT INTO corrections VALUES (?, ?, ?, ?)", (*at, phrase))
+
+
+def index_settings(db, settings):
+    (version,) = db.execute("PRAGMA user_version").fetchone()
+    if (
+        version == 0
+        and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+    ):
+        # executescript would commit the lock before running the schema.
+        for sql in INDEX_SCHEMA.strip().split(";"):
+            if sql.strip():
+                db.execute(sql)
+    elif version != 1:
+        msg = "not a supported session index database"
+        raise ValueError(msg)
+    previous = db.execute("SELECT * FROM index_info").fetchone()
+    if previous and previous[:2] != settings[:2]:
+        msg = "database belongs to another project or session root; choose another --db"
+        raise ValueError(msg)
+    if previous == settings:
+        return True
+    db.execute("DELETE FROM index_info")
+    db.execute("INSERT INTO index_info VALUES (?, ?, ?, ?)", settings)
+    return False
+
+
+def refresh_index(db, root, roots, window, *, same_window):
+    user_agent = agent_directory().absolute()
+    cached = {
+        Path(file): (mtime, cwd, started)
+        for file, mtime, cwd, started in db.execute(
+            "SELECT path, mtime_ns, cwd, started FROM sessions"
+        )
+    }
+
+    def file_header(transcript, mtime):
+        if (known := cached.get(transcript)) and known[0] == mtime:
+            return {"cwd": known[1], "timestamp": known[2]}
+        return header(transcript)
+
+    scanned = {}
+
+    def main_header(transcript):
+        mtime = transcript.stat().st_mtime_ns
+        head = file_header(transcript, mtime)
+        scanned[transcript] = mtime, head
+        return head
+
+    refreshed = unchanged = 0
+    for main, main_recent, children in candidates(
+        root, roots, (), window, get_header=main_header
+    ):
+        main_mtime, main_head = scanned.pop(main)
+        for transcript in ([main] if main_recent else []) + children:
+            mtime = main_mtime if transcript == main else transcript.stat().st_mtime_ns
+            known = cached.get(transcript)
+            if same_window and known and known[0] == mtime:
+                unchanged += 1
+            else:
+                head = (
+                    main_head if transcript == main else file_header(transcript, mtime)
+                )
+                cwd = Path(head.get("cwd") or main_head["cwd"])
+                parent = str(main) if transcript != main else None
+                db.execute("DELETE FROM sessions WHERE path = ?", (str(transcript),))
+                db.execute(
+                    "INSERT INTO sessions VALUES (?, ?, ?, ?, ?)",
+                    (str(transcript), parent, str(cwd), head.get("timestamp"), mtime),
+                )
+                rows, _ = events(
+                    transcript,
+                    transcript.stem if parent else "main",
+                    window,
+                    index=True,
+                )
+                store_observations(db, transcript, rows, cwd, user_agent)
+                refreshed += 1
+            cached.pop(transcript, None)
+    db.executemany(
+        "DELETE FROM sessions WHERE path = ?", ((str(file),) for file in cached)
+    )
+    return refreshed, unchanged
+
+
+def index_sessions(args, project, root, roots):
+    since, until = args.since or OPEN_START, args.until or OPEN_END
+    if since >= until:
+        msg = "--since must be earlier than --until"
+        raise ValueError(msg)
+    path = index_db_path(args.db or cache_db(project, root), roots)
+    window = _ReviewWindow(
+        since, until, "index", live=not os.environ.get("GUIDANCE_SESSIONS")
+    )
+
+    with open_index(path) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("BEGIN IMMEDIATE")
+        with db:
+            same_window = index_settings(db, (str(project), str(root), since, until))
+            refreshed, unchanged = refresh_index(
+                db, root, roots, window, same_window=same_window
+            )
+    print(f"{refreshed} refreshed, {unchanged} unchanged: {path}")
+
+
+def native_inventory(project):
+    user_agent = agent_directory().absolute()
+    found = {}
+    for base in (project / ".omp", user_agent, project):
+        paths = [
+            base / name
+            for name in (
+                "AGENTS.md",
+                "CLAUDE.md",
+                "RULES.md",
+                "WATCHDOG.md",
+                "WATCHDOG.yml",
+                "WATCHDOG.yaml",
+            )
+        ]
+        if base != project:
+            paths.extend((base / "rules").glob("*.md"))
+            paths.extend((base / "rules").glob("*.mdc"))
+            paths.extend((base / "skills").glob("*/SKILL.md"))
+            for directory in ("commands", "agents", "extensions"):
+                paths.extend((base / directory).glob("*.md"))
+        for path in paths:
+            if path.is_file():
+                found.setdefault(guidance_identity(path, user_agent), path)
+    return found
+
+
+def correction_reference(transcript, parent, line):
+    session = Path(parent or transcript).stem
+    _, _, session_id = session.partition("_")
+    actor = f"/{Path(transcript).stem}" if parent else ""
+    return f"{session_id or session}{actor}:L{line}"
+
+
+def report_corrections(db, since, *, phrases):
+    print(
+        "\nRepeated corrections (heuristic; up to 3 transcript references per group):"
+    )
+    for phrase, count in db.execute(
+        """
+        SELECT phrase, count(*) AS frequency FROM corrections WHERE stamp >= ?
+        GROUP BY phrase HAVING frequency > 1 ORDER BY frequency DESC, phrase LIMIT 10
+        """,
+        (since,),
+    ):
+        references = ", ".join(
+            correction_reference(*row)
+            for row in db.execute(
+                """
+                SELECT c.session, s.parent, c.line FROM corrections c
+                JOIN sessions s ON s.path = c.session
+                WHERE c.phrase = ? AND c.stamp >= ?
+                ORDER BY c.session, c.line LIMIT 3
+                """,
+                (phrase, since),
+            )
+        )
+        excerpt = f"{json.dumps(phrase)} | " if phrases else ""
+        print(f"{count} | {excerpt}{references}")
+
+
+def report_sessions(args):
+    path = index_db_path(args.db or cache_db(Path.cwd(), session_root(None)), ())
+    with contextlib.closing(
+        sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    ) as db:
+        row = db.execute("SELECT project, since, until FROM index_info").fetchone()
+        if row is None:
+            msg = "the session index is empty; run index first"
+            raise ValueError(msg)
+        directory, indexed_since, until = row
+        since = max(indexed_since, args.since or OPEN_START)
+        inventory = native_inventory(Path(directory))
+        observed = {
+            (kind, name): (deliveries, reads, seen[:10])
+            for kind, name, deliveries, reads, seen in db.execute(
+                """
+                WITH activity AS (
+                    SELECT 'rule' AS kind, name, stamp, 1 AS delivered FROM rule_deliveries
+                    UNION ALL
+                    SELECT kind, name, stamp, source IN ('invoked', 'autoload') FROM guidance_reads
+                )
+                SELECT kind, name, sum(delivered AND stamp >= ?),
+                       sum(NOT delivered AND stamp >= ?), max(stamp)
+                FROM activity GROUP BY kind, name
+                """,
+                (since, since),
+            )
+        }
+        lower = since if since != OPEN_START else "start of history"
+        upper = until if until != OPEN_END else "end of indexed history"
+        print(f"Project: {directory}\nWindow: [{lower}, {upper}) UTC")
+        print("\nkind | name | deliveries | reads | last seen (indexed)")
+        unused = []
+        for key in sorted(inventory.keys() | observed.keys()):
+            deliveries, reads, seen = observed.get(key, (0, 0, "-"))
+            print(f"{key[0]} | {key[1]} | {deliveries} | {reads} | {seen}")
+            if not (deliveries or reads) and key in inventory:
+                unused.append(inventory[key])
+        print(
+            "\nNo observed delivery or read in window (native files; automatic context is not measured):"
+        )
+        for file in unused:
+            print(file)
+        if not unused:
+            print("(none)")
+        report_corrections(db, since, phrases=args.phrases)
+
+
 def add_window(parser, *, since_required=False):
     parser.add_argument(
         "--project",
@@ -1078,9 +1470,7 @@ def _session_parser():
     parser = argparse.ArgumentParser(
         description=__doc__, epilog="Without a subcommand, runs digest."
     )
-    commands = parser.add_subparsers(
-        dest="command", metavar="{digest,record,cases}", required=True
-    )
+    commands = parser.add_subparsers(dest="command", required=True)
     digest_parser = commands.add_parser(
         "digest", help="write Markdown digests, full events and an index"
     )
@@ -1124,6 +1514,38 @@ def _session_parser():
     cases_parser.add_argument(
         "--out", type=Path, required=True, metavar="FILE", help="rule cases JSON file"
     )
+    index_parser = commands.add_parser(
+        "index", help="build or refresh a private SQLite session index"
+    )
+    index_parser.add_argument(
+        "--project",
+        type=Path,
+        required=True,
+        help="project (includes linked worktrees)",
+    )
+    index_parser.add_argument(
+        "--since", type=timestamp, help="UTC inclusive start (default: all history)"
+    )
+    index_parser.add_argument(
+        "--until", type=timestamp, help="UTC exclusive end (default: no limit)"
+    )
+    report_parser = commands.add_parser(
+        "report", help="report indexed guidance activity and repeated corrections"
+    )
+    report_parser.add_argument(
+        "--since",
+        type=timestamp,
+        help="UTC inclusive start (default: entire index window)",
+    )
+    report_parser.add_argument(
+        "--phrases", action="store_true", help="include private correction excerpts"
+    )
+    for subparser in (index_parser, report_parser):
+        subparser.add_argument(
+            "--db",
+            type=Path,
+            help="owner-only SQLite file outside any repo (default: project index under $XDG_CACHE_HOME/omp-guidance or ~/.cache/omp-guidance)",
+        )
     return parser
 
 
@@ -1152,12 +1574,29 @@ def _review_window(since, until, project, root, now):
 def main():
     parser = _session_parser()
     argv = sys.argv[1:]
-    if not argv or argv[0] not in {"digest", "record", "cases", "-h", "--help"}:
+    if not argv or argv[0] not in {
+        "digest",
+        "record",
+        "cases",
+        "index",
+        "report",
+        "-h",
+        "--help",
+    }:
         argv = ["digest", *argv]
     args = parser.parse_args(argv)
     try:
         if args.command == "record":
             record(args.directory)
+            return
+        if args.command == "index":
+            project = args.project.expanduser().resolve()
+            if not project.is_dir():
+                parser.error(f"not a directory: {project}")
+            index_sessions(args, project, session_root(None), project_roots(project))
+            return
+        if args.command == "report":
+            report_sessions(args)
             return
         projects = _review_projects(args, parser)
         now = datetime.now(UTC)
@@ -1175,7 +1614,7 @@ def main():
             if args.match is not None:
                 args.match = re.compile(args.match)
             digest(args, root, projects, roots, window)
-    except (OSError, ValueError, re.error) as exc:
+    except (OSError, ValueError, re.error, sqlite3.Error) as exc:
         parser.error(str(exc))
 
 

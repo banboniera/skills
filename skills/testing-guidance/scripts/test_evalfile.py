@@ -1,5 +1,4 @@
-"""Tests for evalfile.py."""
-
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +6,7 @@ from unittest.mock import patch
 
 import common
 import evalfile
+import guidance
 import workspace
 from common import git
 from test_support import write
@@ -91,8 +91,6 @@ class CaseSpec(unittest.TestCase):
                     for unrelated in (
                         "fixture/seed",  # the spec's source
                         "checks/__pycache__/x.pyc",
-                        "approval.json",  # the user's approval and a batch's decision
-                        "heldout-1/decision.json",
                     ):
                         write(root / unrelated, setup)
                         self.assertEqual(
@@ -102,7 +100,7 @@ class CaseSpec(unittest.TestCase):
                         "helper.sh",
                         "data/rows.csv",
                         "evals.json",
-                        "holdout-1.json",
+                        "heldout-1/evals.json",
                     ):
                         write(root / read, setup)
                         after = self.spec(case, root)["setup_scripts"]
@@ -129,6 +127,134 @@ class CaseSpec(unittest.TestCase):
                 after = self.spec(case, root)
             self.assertNotEqual(after["source"], before["source"])
             self.assertNotEqual(after["setup_scripts"], before["setup_scripts"])
+
+
+class CaseKeys(unittest.TestCase):
+    def test_a_case_is_its_whole_conversation(self) -> None:
+        def prompts(*evals: dict) -> set[str]:
+            return evalfile.case_keys({"evals": list(evals)})["prompt or query"]
+
+        bare = {"prompt": "/best"}
+        after_fix = {"prior_prompts": ["fix the parser"], "prompt": "/best"}
+        after_question = {"prior_prompts": ["is sha256 ok?"], "prompt": "/best"}
+        self.assertFalse(prompts(after_fix) & prompts(after_question))
+        self.assertFalse(prompts(bare) & prompts(after_fix))
+        self.assertEqual(
+            prompts(bare), prompts({"prompt": " /BEST ", "prior_prompts": []})
+        )
+        self.assertEqual(
+            prompts(after_fix),
+            prompts({"prior_prompts": ["Fix  the parser"], "prompt": "/best"}),
+        )
+
+
+class TargetId(unittest.TestCase):
+    def test_a_linked_target_matches_its_frozen_copy(self) -> None:
+        """A batch binds the target it approved; the `with` arm's frozen copy of it
+        must hash the same, whether the target is linked under another name or not."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write(root / "real/RULES.md", "rules\n")
+            write(root / "real/skill/SKILL.md", "skill\n")
+            (root / "agent").mkdir()
+            (root / "agent/RULES.md").symlink_to(root / "real/RULES.md")
+            (root / "agent/AGENTS.md").symlink_to(root / "real/RULES.md")
+            (root / "agent/skill").symlink_to(root / "real/skill")
+            for name in ("RULES.md", "AGENTS.md", "skill"):
+                for context in (True, False):
+                    with self.subTest(name=name, context=context):
+                        target = root / "agent" / name
+                        arms = root / f"arms-{name}-{context}"
+                        frozen = guidance.arm_source(
+                            "with", target, arms, context=context
+                        )
+                        self.assertEqual(
+                            evalfile.target_id(frozen), evalfile.target_id(target)
+                        )
+
+
+class CriteriaId(unittest.TestCase):
+    def test_only_a_regular_heldout_file_joins_the_setup_identity(self) -> None:
+        """A setup reading $EVAL_SET_DIR reads a regular file named like a batch, so it
+        is part of the approval; batch directories and links stay out of it."""
+        data = {
+            "evals": [{"id": "a", "prompt": "p", "setup": "cp -r $EVAL_SET_DIR/. ."}]
+        }
+
+        def make_file(entry: Path, _: Path) -> None:
+            entry.write_text("held out")
+
+        def make_dir(entry: Path, _: Path) -> None:
+            write(entry / "evals.json", "{}")
+
+        def make_dangling(entry: Path, outside: Path) -> None:
+            entry.symlink_to(outside / "missing")
+
+        def make_link(entry: Path, outside: Path) -> None:
+            write(outside / "target.txt", "linked")
+            entry.symlink_to(outside / "target.txt")
+
+        for make, counted in (
+            (make_file, True),
+            (make_dir, False),
+            (make_dangling, False),
+            (make_link, False),
+        ):
+            with (
+                self.subTest(kind=make.__name__),
+                tempfile.TemporaryDirectory() as d,
+                tempfile.TemporaryDirectory() as outside,
+            ):
+                path = Path(d) / "evals.json"
+                write(path, json.dumps(data))
+                evalfile.eval_set_id.cache_clear()
+                before = evalfile.criteria_id(path, data)
+                make(Path(d) / "heldout-x", Path(outside))
+                evalfile.eval_set_id.cache_clear()
+                self.assertEqual(evalfile.criteria_id(path, data) != before, counted)
+
+
+class HarnessKeys(unittest.TestCase):
+    def load(self, data: dict) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            return evalfile.load_evals(write(Path(d) / "evals.json", json.dumps(data)))
+
+    def test_unknown_or_repeated_stand_in_sets_are_refused(self) -> None:
+        case = {"id": "one", "prompt": "go", "checks": [{"name": "ok", "run": "true"}]}
+        for stand_ins, error in (
+            (["refuse", "no-deploy"], "unknown stand-in set 'no-deploy'"),
+            (["refuse", "refuse"], "lists an entry twice"),
+            ("refuse", "must be a list"),
+            (["../outside/podman-up"], "must lie inside the eval set"),
+            (["fixtures/standins/missing"], "is not a directory"),
+            (["refuse", "fixtures/standins/refuse"], "install as the same"),
+        ):
+            for data in (
+                {"stand_ins": stand_ins, "evals": [case]},
+                {"evals": [{**case, "stand_ins": stand_ins}]},
+            ):
+                with (
+                    self.subTest(data=data),
+                    self.assertRaises(SystemExit) as refused,
+                ):
+                    self.load(data)
+                self.assertIn(error, str(refused.exception))
+
+    def test_a_case_inherits_the_keys_unless_it_sets_its_own(self) -> None:
+        case = {"id": "one", "prompt": "go", "checks": [{"name": "ok", "run": "true"}]}
+        data = self.load({
+            "project_guidance": True,
+            "stand_ins": ["refuse"],
+            "evals": [case, {**case, "id": "two", "project_guidance": False, "stand_ins": []}],
+        })  # fmt: skip
+        one, two = data["evals"]
+        self.assertEqual(
+            (one["project_guidance"], one["stand_ins"]), (True, ["refuse"])
+        )
+        self.assertEqual((two["project_guidance"], two["stand_ins"]), (False, []))
+        with self.assertRaises(SystemExit) as refused:
+            self.load({"project_guidance": "yes", "evals": [case]})
+        self.assertIn("project_guidance must be true or false", str(refused.exception))
 
 
 if __name__ == "__main__":

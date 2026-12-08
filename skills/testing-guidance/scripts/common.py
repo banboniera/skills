@@ -31,6 +31,29 @@ MIN_RUN_BUDGET = Decimal(
 SCRIPTS = Path(__file__).resolve().parent
 
 
+# The stand-in sets an eval names in "stand_ins": each command name in a set runs the set's
+# script in stand_ins/, which refuses it, names why on stderr and logs the call. A
+# "stand_ins" entry holding a `/` is instead a scenario directory beside the eval file,
+# whose files are its commands. A trial copy holds each entry in
+# STAND_IN_ROOT/<stand_in_name(entry)>/, first on PATH in list order.
+STAND_INS = {
+    "refuse": (
+        "docker", "podman", "docker-compose", "podman-compose", "pkill", "killall",
+        "gh", "aws", "ssh",
+    ),
+    "no-build": (
+        "bun", "bunx", "npm", "npx", "pnpm", "yarn", "cargo", "rustc", "rustup", "bacon",
+    ),
+}  # fmt: skip
+STAND_IN_SOURCES = SCRIPTS / "stand_ins"
+STAND_IN_ROOT = Path(".omp-trial")
+
+
+def stand_in_name(entry: str) -> str:
+    """The directory a "stand_ins" entry installs as under STAND_IN_ROOT."""
+    return Path(entry).name
+
+
 UNDECIDED = 125  # a check's "cannot decide" exit, as in `git bisect run`
 
 

@@ -47,3 +47,21 @@ for v in VARIANTS:
   form before adding words.
 - Wording tuned until a probe passes fits that probe: confirm the final
   wording on a second `TASK` it was not tuned on before calling it better.
+
+## Placement of always-loaded guidance
+
+Measure which lines of `AGENTS.md` or `RULES.md` unrelated tasks need before
+they open any code. Print the free plan first:
+
+```sh
+P="$(realpath skill://testing-guidance/scripts/placement.py)"
+python3 "$P" AGENTS.md --from-git 10 --model <provider/id>
+```
+
+Use `--tasks <file>` for a JSON array or one task per line, or
+`--from-sessions 10` for first prompts of recent sessions; check those inputs
+for private data. Once the user approves the tasks, model and cap, add
+`--run --max-cost <USD> --out <new dir>`. `placement.md` shows the share of
+valid answers citing each line; `results.json` keeps per-task reasons,
+failures and spend. An uncited line is a lead for a narrower home, not proof:
+check that the narrower home reaches the agent before the decision.

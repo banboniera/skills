@@ -147,6 +147,35 @@ class Stats(unittest.TestCase):
         self.assertAlmostEqual(s["stddev"], 0.57735, places=4)
 
 
+class ContextBenchmark(unittest.TestCase):
+    def test_context_installation_is_not_reported_as_model_delivery(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            run = make_run(
+                out,
+                "one",
+                "with",
+                1,
+                result=RunResult(
+                    expectations=[],
+                    checks=[True],
+                    loads={"skills": [], "rules": [], "command_expanded": False},
+                    cost=0.1,
+                ),
+            )
+            index = index_of(
+                {"one": spec(checks=[{"id": "c0-v1", "name": "c0"}])},
+                [run],
+                target="/repo/AGENTS.md",
+                kind="context",
+                name="AGENTS.md",
+            )
+            (out / "index.json").write_text(json.dumps(index))
+            b = report.benchmark(out)
+            self.assertIsNone(b["arms"]["with"]["loaded"])
+            self.assertNotIn("with", b["cases"]["one"]["loaded"])
+
+
 class Benchmark(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

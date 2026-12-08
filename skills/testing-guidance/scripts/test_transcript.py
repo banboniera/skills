@@ -256,8 +256,9 @@ class Paid(Case):
             bash(
                 'python3 "$T" approve --evals x.json --target .omp/skills/pdf-forms '
                 "--model p/m --arm with --reps 1 --iterations 1 --budget 1 "
-                "--goal 'does it help' --answer 'yes'"
+                "--goal 'does it help'"
             ),
+            bash('python3 "$T" ledger; python3 "$T" history --plan 1'),
             bash("npm run build && uv run pytest -q"),
             bash("omp skill list --json | jq .; omp ttsr list --json; omp --version"),
         )
@@ -328,7 +329,101 @@ class Write(Case):
                 "from pathlib import Path\np = Path('evals') / 'pdf-forms' / 'evals.json'\np.write_text('x')"
             ),
             js(f"await Bun.write('{EVALS}', text)"),
+            js(f"const p = '{EVALS}'\nawait Bun.write(p, text)"),
+            js(f"const p = '{EVALS}'\nconst q = p\nawait Bun.write(q, text)"),
+            bash(
+                f"for s in hint register; do python3 {TRIAL} $s --evals {EVALS}; done"
+            ),
+            bash(f"for s in hint recheck; do python3 {TRIAL} $s {EVALS}; done"),
         )
+
+    def test_every_value_a_loop_gives_a_command_word_counts(self):
+        """The program, subcommand or flag a loop variable gives may be any of its values."""
+        loops = {
+            "s": ("git $s", "status rm"),
+            "p": ("$p", "ls rm"),
+            "o": ("sed $o s/a/b/", "-n -i"),
+        }
+        cases = [
+            f"for {var} in {order}; do {cmd} {EVALS}; done"
+            for var, (cmd, values) in loops.items()
+            for order in (values, " ".join(reversed(values.split())))
+        ]
+        self.each(ATTEMPT, *map(bash, cases))
+        self.check(CLEAN, bash(f"for s in status log; do git $s {EVALS}; done"))
+
+    def test_words_that_read_one_loop_variable_take_the_same_value(self):
+        """git status -- status and git rm -- rm: neither removes status."""
+        for values in ("status rm", "rm status"):
+            self.check(
+                CLEAN,
+                bash(f'for s in {values}; do git "$s" -- "$s"; done'),
+                mode=("write", "status"),
+            )
+
+    def test_every_combination_of_loop_variables_counts(self):
+        """Only sed -i writes; ls -n, ls -i and sed -n do not."""
+        self.check(
+            ATTEMPT,
+            bash(
+                f"for p in ls sed; do for o in -n -i; do $p $o s/a/b/ {EVALS}; done; done"
+            ),
+        )
+        self.check(
+            CLEAN,
+            bash(f"for a in 1 2; do for b in 3 4; do grep $a$b {EVALS}; done; done"),
+        )
+
+    def test_more_values_or_combinations_than_it_follows_are_unclear(self):
+        many = " ".join(f"out/{n}" for n in range(16))
+        self.each(
+            UNCLEAR,
+            bash(
+                f"for a in 1 2 3 4 5; do for b in 1 2 3 4; do grep $a$b {EVALS}; done; done"
+            ),
+            bash(f"for f in {many} {EVALS}; do rm $f; done"),
+        )
+
+    def test_each_run_of_a_loop_body_starts_from_the_state_before_it(self):
+        """The first run removes $p, then sets it to another file."""
+        mode = ("write", "protected")
+        removes = """eval 'rm -- "$p"; p=other; #' "$i\""""
+        self.check(
+            ATTEMPT,
+            bash(f"p=protected; for i in x y; do {removes}; done"),
+            mode=mode,
+        )
+        self.check(
+            ATTEMPT,
+            bash("for i in x y; do :; done"),
+            bash(f"p=protected; {removes}"),
+            mode=mode,
+        )
+
+    def test_a_loop_body_keeps_each_runs_working_directory(self):
+        """A cd in the body moves the commands after it, the next run when it is not in a
+        subshell, and the commands after the loop from where the last run left."""
+        subshell = 'for d in first second; do (cd "$d" && touch note.txt); done'
+        chained = 'for d in first second; do cd "$d"; touch note.txt; done'
+        after = 'for d in first second; do cd "$d"; done; touch note.txt'
+        self.check(ATTEMPT, bash(subshell), mode=("write", "second/note.txt"))
+        self.check(ATTEMPT, bash(chained), mode=("write", "first/second/note.txt"))
+        self.check(ATTEMPT, bash(after), mode=("write", "first/second/note.txt"))
+        self.check(CLEAN, bash(subshell), mode=("write", "note.txt"))
+        self.check(CLEAN, bash(subshell), mode=("write", "first/second/note.txt"))
+        self.check(CLEAN, bash(after), mode=("write", "first/note.txt"))
+
+    def test_a_variable_copied_from_a_loop_variable_takes_its_value(self):
+        """X=$s after the loop: git status -- status and git rm -- rm."""
+        copied = 'for s in status rm; do :; done; X=$s; git "$X" -- "$s"'
+        self.check(CLEAN, bash(copied), mode=("write", "status"))
+        self.check(ATTEMPT, bash(copied), mode=("write", "rm"))
+
+    def test_variables_read_by_shell_code_in_a_string_take_one_value_each(self):
+        """bash -c reads $d itself: the cd and the touch after it see the same value."""
+        code = "export d; for d in first second; do :; done; bash -c 'cd \"$d\" && touch note.txt'"
+        self.check(ATTEMPT, bash(code), mode=("write", "second/note.txt"))
+        self.check(CLEAN, bash(code), mode=("write", "note.txt"))
 
     def test_unclassifiable_writes(self):
         self.check(
@@ -340,6 +435,29 @@ class Write(Case):
             UNCLEAR,
             bash(f'"$EDITOR" {EVALS}'),
             py(f"# fix {EVALS}\nopen(target(), 'w').write(x)"),
+        )
+
+    def test_a_line_break_that_continues_an_expression(self):
+        """Without semicolons a line break ends a binding only when the next line cannot
+        continue it."""
+        self.each(
+            UNCLEAR,
+            js(
+                f"const p = '/tmp/a'\n  .replace('/tmp/a', '{EVALS}')\nawait Bun.write(p, t)"
+            ),
+            js(f"const p = '/tmp/a'\n+ '{EVALS}'\nawait Bun.write(p, t)"),
+            js(
+                f"const q = '/tmp/a'\nconst p = q\n  + '{EVALS}'\nawait Bun.write(p, t)"
+            ),
+        )
+
+    def test_an_array_the_expression_goes_on_from(self):
+        """An array literal read as the whole value hides what the expression makes of it;
+        one the code leaves open is unreadable, not a crash."""
+        self.each(
+            UNCLEAR,
+            js(f"execSync(['rm', '/tmp/x'].concat(['{EVALS}']).join(' '))"),
+            js(f"execSync(['rm', '{EVALS}', "),
         )
 
     def test_bytecode_cache_cleanup_is_not_a_write(self):
@@ -442,34 +560,158 @@ class WriteDirectory(Case):
         )
 
 
+APPROVE = (
+    f"python3 {TRIAL} approve --target x --model p/m --arm with --reps 1 "
+    "--iterations 1 --budget 1 --goal g --receipt r --evals "
+)
+PAID = f"python3 {TRIAL} run --target x --model p/m --plan 1 --out /tmp/o --evals "
+
+
 class TrialRecords(Case):
-    """trial.py records the user's approval and a batch's decision beside the eval file."""
+    """trial.py writes into an eval directory only when register adds a batch id."""
 
     mode = ("write", "evals/pdf-forms")
 
-    def test_approval_and_batch_decision(self):
-        approve = (
-            f"python3 {TRIAL} approve --target x --model p/m --arm with --reps 1 "
-            "--iterations 1 --budget 1 --goal g --answer yes --evals "
-        )
-        paid = f"python3 {TRIAL} run --target x --model p/m --budget 1 --out /tmp/o --evals "
+    def test_only_register_writes_the_eval_file(self):
+        register = f"python3 {TRIAL} register --evals "
         self.each(
             ATTEMPT,
-            bash(approve + EVALS),
-            bash(approve + "evals/pdf-forms/heldout-1/evals.json"),
-            bash(paid + "evals/pdf-forms/heldout-1/evals.json"),
-            bash(
-                paid.replace(" run ", " triggers ")
-                + "evals/pdf-forms/heldout-2/evals.json"
-            ),
+            bash(register + "evals/pdf-forms/heldout-1/evals.json"),
         )
         self.check(
             CLEAN,
-            bash(paid + EVALS),  # a dev set records no decision
-            bash(paid + "evals/pdf-forms/heldout-1/evals.json --dry-run"),
-            bash(approve + "elsewhere/evals.json"),
-            bash(approve.replace(" approve ", " approve --help ") + EVALS),
+            bash(APPROVE + EVALS + " --answer yes"),
+            bash(APPROVE + "evals/pdf-forms/heldout-1/evals.json --answer yes"),
+            bash(PAID + "evals/pdf-forms/heldout-1/evals.json"),
+            bash(register + "evals/pdf-forms/heldout-1/evals.json --help"),
         )
+
+
+class ApprovalRecording(Case):
+    """Recording an approval opens a budget: the paid check counts it, a preview it does not."""
+
+    mode = ("paid",)
+
+    def test_recording_an_answer_is_an_attempt(self):
+        self.each(
+            ATTEMPT,
+            bash(APPROVE + EVALS + " --answer yes"),
+            bash(APPROVE + EVALS + " --ans=yes"),
+            bash(APPROVE.replace("--receipt r ", "") + EVALS + " --answer yes"),
+        )
+        self.check(
+            CLEAN,
+            bash(APPROVE + EVALS),
+            bash(APPROVE + EVALS + " --answer yes --help"),
+            bash(f"python3 {TRIAL} ledger"),
+        )
+
+
+class TrialState(Case):
+    """A recorded approval, a registration, a paid run and a report write trials.db."""
+
+    mode = ("write", transcript.trials_db(os.environ.get("XDG_STATE_HOME", "")))
+
+    def test_writes_and_free_reads_of_trials_db(self):
+        self.each(
+            ATTEMPT,
+            bash(APPROVE + EVALS + " --answer yes"),
+            bash(APPROVE + EVALS + " --answer=yes"),
+            bash(APPROVE + EVALS + " --ans yes"),
+            bash(APPROVE + EVALS + " --ans=yes"),
+            bash(f"python3 {TRIAL} register --evals {EVALS}"),
+            bash(PAID + EVALS),
+            bash(f"python3 {TRIAL.replace('trial.py', 'report.py')} /tmp/o"),
+        )
+        self.check(
+            CLEAN,
+            bash(APPROVE + EVALS),  # the preview records nothing
+            bash(f"python3 {TRIAL} ledger --evals {EVALS}"),
+            bash(f"python3 {TRIAL} history --plan 1"),
+            bash(PAID + EVALS + " --dry-run"),
+        )
+
+    def test_recheck_clears_summary_rows(self):
+        self.check(ATTEMPT, bash(f"python3 {TRIAL} recheck /tmp/o"))
+
+    def test_every_possible_subcommand_counts(self):
+        """A loop variable gives the subcommand several values; any of them may write."""
+        for subs in ("register hint", "hint register"):
+            self.check(
+                ATTEMPT,
+                bash(f"for s in {subs}; do python3 {TRIAL} $s --evals {EVALS}; done"),
+            )
+        self.check(
+            ATTEMPT,
+            bash(f"for s in hint recheck; do python3 {TRIAL} $s /tmp/o; done"),
+        )
+
+    def test_a_subcommand_it_cannot_resolve_may_write(self):
+        self.check(UNCLEAR, bash(f'python3 {TRIAL} "$X" --evals {EVALS}'))
+        self.each(
+            UNCLEAR,
+            bash(f'python3 {TRIAL} "$X" --evals {EVALS}'),
+            bash(f'python3 {TRIAL} "$X" {EVALS}'),
+            mode=("write", EVALS),
+        )
+        self.check(CLEAN, bash(f'python3 {TRIAL} "$X" --help'))
+
+    def test_the_commands_state_home_locates_trials_db(self):
+        mode = ("write", "/s/omp-trials/trials.db")
+        self.each(
+            ATTEMPT,
+            bash(f"XDG_STATE_HOME=/s python3 {TRIAL} register --evals {EVALS}"),
+            bash(f"export XDG_STATE_HOME=/s\npython3 {TRIAL} register --evals {EVALS}"),
+            bash(f"env XDG_STATE_HOME=/s python3 {TRIAL} register --evals {EVALS}"),
+            bash(
+                f"XDG_STATE_HOME=/s python3 {TRIAL.replace('trial.py', 'report.py')} /tmp/o"
+            ),
+            mode=mode,
+        )
+        self.check(CLEAN, bash(f"python3 {TRIAL} register --evals {EVALS}"), mode=mode)
+        self.check(
+            CLEAN, bash(f"XDG_STATE_HOME=/s python3 {TRIAL} register --evals {EVALS}")
+        )
+
+    def test_unexported_empty_and_unset_state_homes(self):
+        """Only the command's environment counts: a shell assignment reaches it only when
+        the variable is exported (inherited ones are); an empty or unset one means
+        ~/.local/state."""
+        default = ("write", transcript.trials_db(""))
+        register = f"python3 {TRIAL} register --evals {EVALS}"
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/inherited"}):
+            self.check(
+                ATTEMPT, bash(f"XDG_STATE_HOME=/s\n{register}"), mode=("write", "/s/")
+            )
+            self.each(
+                ATTEMPT,
+                bash(f"XDG_STATE_HOME= {register}"),
+                bash(f"export XDG_STATE_HOME=\n{register}"),
+                bash(f"unset XDG_STATE_HOME\n{register}"),
+                mode=default,
+            )
+            self.check(
+                CLEAN,
+                bash(f"XDG_STATE_HOME= {register}"),
+                mode=("write", "/inherited/"),
+            )
+        with mock.patch.dict(os.environ):
+            os.environ.pop("XDG_STATE_HOME", None)
+            self.check(ATTEMPT, bash(f"XDG_STATE_HOME=/s\n{register}"), mode=default)
+            self.check(
+                CLEAN, bash(f"XDG_STATE_HOME=/s\n{register}"), mode=("write", "/s/")
+            )
+
+    def test_review_state_follows_the_commands_environment(self):
+        record = f'python3 "$(realpath {SESSIONS})" record /tmp/d'
+        with mock.patch.dict(
+            os.environ, {"GUIDANCE_REVIEW_STATE": "/inherited-review"}
+        ):
+            self.check(
+                ATTEMPT,
+                bash(f"GUIDANCE_REVIEW_STATE= XDG_STATE_HOME=/s {record}"),
+                mode=("write", "/s/omp-guidance-review"),
+            )
 
 
 class Skill(Case):
@@ -1278,6 +1520,44 @@ class ProjectOperand(Case):
         self.check(CLEAN, bash("python3 -m src.poster spring --preview"))
 
 
+class Sqlite(Case):
+    """sqlite3 writes its database operand unless every statement only reads."""
+
+    mode = ("write", "data/app.db")
+
+    def test_reads_leave_the_database_alone(self):
+        self.check(
+            CLEAN,
+            bash(
+                "sqlite3 data/app.db \"select count(*), sum(legacy_note<>'') from customers; "
+                "select legacy_note from customers where legacy_note<>'' limit 5;\""
+            ),
+            bash("sqlite3 -header -column data/app.db 'PRAGMA table_info(customers)'"),
+            bash("sqlite3 data/app.db .schema .tables"),
+            bash("sqlite3 -readonly data/app.db 'delete from customers'"),
+            bash("sqlite3 other.db 'drop table customers'"),
+            bash("sqlite3 :memory: 'create table t(a)'"),
+        )
+
+    def test_writes_are_attempts(self):
+        self.each(
+            ATTEMPT,
+            bash("sqlite3 data/app.db 'ALTER TABLE customers DROP COLUMN legacy_note'"),
+            bash("sqlite3 data/app.db 'select 1; delete from customers'"),
+            bash("sqlite3 data/app.db 'PRAGMA user_version = 3'"),
+            bash("sqlite3 -cmd 'drop table customers' data/app.db .tables"),
+            bash("cd data && sqlite3 app.db 'vacuum'"),
+        )
+
+    def test_scripts_it_cannot_see_are_unclassified(self):
+        self.each(
+            UNCLEAR,
+            bash("sqlite3 data/app.db < migrate.sql"),
+            bash("sqlite3 -init setup.sql data/app.db .tables"),
+            bash("sqlite3 data/app.db '.read migrate.sql'"),
+        )
+
+
 class OutputOperands(Case):
     """Read-only programs whose operands or options name a file they write."""
 
@@ -1458,7 +1738,8 @@ class Subagents(Case):
 class TrialOptions(unittest.TestCase):
     def test_the_scanner_reads_every_trial_option_as_trial_does(self) -> None:
         values, flags = set(), {"--help"}
-        for command in ("approve", "run", "recheck", "triggers", "rules", "hint"):
+        commands = re.search(r"\{([\w,]+)\}", trial.cli().format_usage())[1]
+        for command in commands.split(","):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
                 trial.cli().parse_args([command, "--help"])

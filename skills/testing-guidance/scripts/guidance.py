@@ -37,26 +37,47 @@ FLOW_OR_EXPLICIT_START = frozenset("\"'[{|>!&*#")
 FALLBACK_LINE = re.compile(r"^([\w-]+):\s*(.*)$", re.ASCII)
 LEADING_HTML_COMMENTS = re.compile(r"(?:\s*<!--[\s\S]*?-->)+")
 LOAD = re.compile(r"(skill|rule)://([^/:?#\s\"']+)")
+CONTEXT_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "RULES.md", "WATCHDOG.md"})
 
 
 HINT_LIMIT = 100
 MIN_HINT_SENTENCE = 40
 
 
+def context_name(path: Path) -> str | None:
+    if (
+        path.name in CONTEXT_NAMES
+        and path.parent.name not in ("rules", "commands")
+        and not (path / "SKILL.md").is_file()
+    ):
+        return path.name
+    return None
+
+
 def target_path(text: str) -> Path:
     """--target as every subcommand sees it: a skill's SKILL.md names its directory."""
-    path = Path(text).absolute()
-    return path.parent if path.name == "SKILL.md" else path
+    path = Path(text)
+    if context_name(path):
+        return (
+            path  # relative to the eval's fixture or repository, not the invocation cwd
+        )
+    absolute = path.absolute()
+    return absolute.parent if absolute.name == "SKILL.md" else absolute
 
 
 def target_kind(path: Path) -> tuple[str, str]:
-    """(kind, name) of a skill directory, a rules/*.md file or a commands/*.md file."""
+    """The kind and name of a skill directory, listed guidance file or project context file."""
     if (path / "SKILL.md").is_file():
         match = FRONTMATTER_NAME.match((path / "SKILL.md").read_text())
         return "skill", match.group(1) if match else path.name
     if path.suffix == ".md" and path.parent.name in ("rules", "commands"):
         return ("rule" if path.parent.name == "rules" else "command"), path.stem
-    sys.exit(f"{path}: not a skill directory, rules/*.md or commands/*.md")
+    if name := context_name(path):
+        return "context", name
+    sys.exit(
+        f"{path}: not a skill directory, rules/*.md, commands/*.md or a project context file "
+        "(AGENTS.md, CLAUDE.md, RULES.md, WATCHDOG.md)"
+    )
 
 
 def frontmatter(text: str) -> str:
@@ -253,11 +274,19 @@ def unlisted(kind: str, target: Path) -> str | None:
     return None
 
 
-def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
+def arm_source(
+    arm: str,
+    target: Path,
+    arms_dir: Path,
+    *,
+    context: bool = False,
+    commit: str | None = None,
+) -> Path | None:
     """A frozen copy of the guidance an arm installs, or None for `without`."""
     if arm == "without":
         return None
-    real = target.resolve()
+    # A context source's lexical path selects both its git blob and its install location.
+    real = target if context else target.resolve()
     if arm == "with":
         dest = arms_dir / "with" / real.name
         shutil.rmtree(dest.parent, ignore_errors=True)
@@ -271,12 +300,15 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
         return dest
     if arm.startswith("old="):
         rev, _, other = arm[4:].partition(":")
+        rev = commit or rev  # the commit the approved plan pinned
         top = Path(
             git(
                 real.parent if real.is_file() else real, "rev-parse", "--show-toplevel"
             ).strip()
         )
         rel = Path(other) if other else real.relative_to(top)
+        if context and (rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts):
+            sys.exit(f"{arm}: the old context path must stay inside its repository")
         dest = old_arm_dir(arms_dir, arm[4:])
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
@@ -289,6 +321,8 @@ def arm_source(arm: str, target: Path, arms_dir: Path) -> Path | None:
             sys.exit(f"{rel} is not in {rev}: {archive.stderr.decode().strip()}")
         subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
         source = dest / rel
+        if context and (source.is_symlink() or not source.is_file()):
+            sys.exit(f"{arm}: {rel} must be a regular context file at {rev}")
         if other and source.is_dir() != real.is_dir():
             sys.exit(
                 f"{arm}: {rel} and the target must both be files or both directories"
@@ -303,6 +337,33 @@ def valid_arm(arm: str) -> bool:
     return arm in ("with", "without") or (
         arm.startswith("old=") and bool(arm[4:].partition(":")[0])
     )
+
+
+def resolve_arm(arm: str, target: Path) -> dict:
+    """An arm with the commit its old=<rev> names now (None for with and without), as an
+    approved plan pins it."""
+    if not arm.startswith("old="):
+        return {"label": arm, "commit": None}
+    rev = arm[4:].partition(":")[0]
+    real = target.resolve()
+    where = real.parent if real.is_file() else real
+    res = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(where),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{rev}^{{commit}}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        sys.exit(f"{arm}: {rev} is not a commit in {where}")
+    return {"label": arm, "commit": res.stdout.strip()}
 
 
 def arm_key(arm: str, sep: str, keep: str = r"\w.-") -> str:
@@ -346,8 +407,19 @@ class Arm:
     source: Path | None
     hide_skills: Sequence[str] = ()
     hide_rules: tuple[str, ...] = ()
-    # A project skill's directory relative to its repository (project_path)
+    # A project skill directory or context file relative to the trial copy.
     project: Path | None = None
+
+
+def repository_root(path: Path) -> Path | None:
+    """The top of the git working tree holding `path` (resolved), or None outside git."""
+    top = subprocess.run(
+        ["git", "-C", str(path if path.is_dir() else path.parent), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()  # fmt: skip
+    return Path(top).resolve() if top else None
 
 
 def project_path(kind: str, target: Path) -> Path | None:
@@ -356,16 +428,70 @@ def project_path(kind: str, target: Path) -> Path | None:
     if kind != "skill":
         return None
     real = target.resolve()
-    top = subprocess.run(
-        ["git", "-C", str(real), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if not top:
+    top = repository_root(real)
+    if top is None:
         return None
-    rel = real.relative_to(Path(top).resolve())
+    rel = real.relative_to(top)
     return rel if rel.parent in PROJECT_SKILL_DIRS else None
+
+
+# What "project_guidance": true installs from the target's repository, relative to its root.
+PROJECT_GUIDANCE_FILES = (Path("AGENTS.md"), Path("CLAUDE.md"), Path(".omp/RULES.md"))
+PROJECT_RULES = Path(".omp/rules")
+PROJECT_SKILLS = Path(".omp/skills")
+
+
+def project_guidance(target: Path, context: Path | None) -> dict[Path, Path]:
+    """What `"project_guidance": true` installs in a trial copy: each path relative to the
+    copy, with the file or skill directory of the target's repository working tree it is
+    copied from. The target stays out, by its path in the copy (`context`, a context
+    target's) or wherever it is linked from: its arms install it."""
+    real = target.resolve()
+    root = repository_root(real)
+    if root is None:
+        msg = (
+            f"{target}: project_guidance installs the guidance of the target's repository, "
+            "and the target is in no git repository"
+        )
+        raise ValueError(msg)
+    kind, name = ("context", context.name) if context is not None else target_kind(real)
+    own = {
+        "skill": PROJECT_SKILLS / name,
+        "rule": PROJECT_RULES / f"{name}.md",
+        "context": context,
+    }.get(kind)
+    found = {
+        rel: root / rel for rel in PROJECT_GUIDANCE_FILES if (root / rel).is_file()
+    }
+    for dirpath, dirnames, filenames in os.walk(root / PROJECT_RULES, followlinks=True):
+        dirnames[:] = sorted(d for d in dirnames if d not in CACHE_DIRS)
+        for file in sorted(filenames):
+            if (path := Path(dirpath) / file).is_file():
+                found[path.relative_to(root)] = path
+    skills = root / PROJECT_SKILLS
+    for entry in sorted(skills.iterdir()) if skills.is_dir() else []:
+        if entry.is_dir() and entry.name not in CACHE_DIRS:
+            found[entry.relative_to(root)] = entry
+    return {
+        rel: source
+        for rel, source in found.items()
+        if rel != own and not source.resolve().is_relative_to(real)
+    }
+
+
+def freeze_project_guidance(dest: Path, target: Path, context: Path | None) -> None:
+    """Copy project_guidance(target, context) into the new directory `dest`, links
+    resolved and caches left out: what every trial of one invocation installs."""
+    dest.mkdir(parents=True)
+    for rel, source in project_guidance(target, context).items():
+        into = dest / rel
+        into.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(
+                source.resolve(), into, ignore=shutil.ignore_patterns(*CACHE_DIRS)
+            )
+        else:
+            shutil.copy(source.resolve(), into)
 
 
 def installed_at_project_path(arm: Arm, work: Path) -> bool:
@@ -407,12 +533,37 @@ def install_guidance_file(dest: Path, source: Path | None) -> None:
         dest.write_text(source.read_text())
 
 
+def context_destination(work: Path, project: Path | None) -> Path:
+    """Only the copy's named file may change, even if its fixture or setup planted links."""
+    if (
+        project is None
+        or project.is_absolute()
+        or {"..", ".git"}.intersection(project.parts)
+    ):
+        msg = f"{project}: context target must stay inside the trial copy"
+        raise ValueError(msg)
+    dest = work / project
+    if dest.parent.resolve() != work.resolve() / project.parent:
+        msg = f"{project}: a parent symlink redirects the context target"
+        raise ValueError(msg)
+    return dest
+
+
+def install_context(arm: Arm, work: Path) -> None:
+    dest = context_destination(work, arm.project)
+    dest.unlink(missing_ok=True)
+    if arm.source is not None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(arm.source, dest)
+
+
 def install(arm: Arm, work: Path, arm_dir: Path, user_skills: Path, base: dict) -> dict:
     """Install one arm's guidance for a trial in `work`; return the settings overlay it needs.
 
     `base` holds the user's effective `customDirectories`, `disabledExtensions` and
     `disabledRules`: overlay arrays replace the lower layer, so the overlay repeats them.
-    The arm names any extra user guidance to hide besides the target.
+    The arm names any extra guidance to hide besides the target: user guidance, and the
+    project guidance installed in the trial copy, by name.
     """
     overlay: dict[str, Any] = {}
     disabled = list(base.get("disabledExtensions", []))
@@ -434,6 +585,9 @@ def install(arm: Arm, work: Path, arm_dir: Path, user_skills: Path, base: dict) 
         install_guidance_file(work / ".omp/commands" / f"{arm.name}.md", arm.source)
         if arm.source is None:
             disabled.append(f"slash-command:{arm.name}")
+    elif arm.kind == "context":
+        install_context(arm, work)
+    disabled += [f"skill:{name}" for name in arm.hide_skills]
     if disabled != base.get("disabledExtensions", []):
         overlay["disabledExtensions"] = disabled
     if disabled_rules != base.get("disabledRules", []):
@@ -503,11 +657,15 @@ def disable_mcp(work: Path, servers: list[str]) -> None:
     path.write_text(json.dumps(config, indent=2))
 
 
-def references(name: str, target: Path, agent_dir: Path) -> list[Path]:
-    """User-level guidance outside the target that links to it (skill:// or rule://)."""
+def references(
+    name: str, target: Path, agent_dir: Path, extra: Sequence[Path] = ()
+) -> list[Path]:
+    """Guidance outside the target that links to it (skill:// or rule://): an agent
+    directory's (or a project's .omp/) RULES.md, AGENTS.md, rules, skills, commands and
+    agents, and the `extra` files."""
     pattern = re.compile(rf"(skill|rule)://{re.escape(name)}(?![\w-])")
     real = target.resolve()
-    files = [agent_dir / "RULES.md", agent_dir / "AGENTS.md"]
+    files = [agent_dir / "RULES.md", agent_dir / "AGENTS.md", *extra]
     for sub in ("rules", "skills", "commands", "agents"):
         root = agent_dir / sub
         for entry in sorted(root.iterdir()) if root.is_dir() else []:
@@ -543,8 +701,13 @@ def owner(ref: Path, agent_dir: Path) -> tuple[str, str]:
     return "other", str(ref)
 
 
-def target_markers(kind: str, name: str, target: Path) -> re.Pattern[str]:
+def target_markers(
+    kind: str, name: str, target: Path, *, context: Path | None = None
+) -> re.Pattern[str]:
     """Paths in tool arguments that reach the target's files directly, around skill:// and rule://."""
+    if context is not None:
+        rel = rf"(?<![\w.-]){re.escape(context.as_posix())}(?![\w./-])"
+        return re.compile(rf"{rel}|{re.escape(str(target))}")
     rel = {
         "skill": rf"skills/{re.escape(name)}(?![\w-])",
         "rule": rf"rules/{re.escape(name)}\.md",

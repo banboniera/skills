@@ -1,34 +1,84 @@
 # Eval sets
 
-Every eval file lives in the repository that owns the guidance:
+## Layout
 
-- **Dev set** `evals/<target-name>/evals.json`: the cases iterations run on.
-  Other files in that directory holding `evals` are dev files too.
-- **Held-out batch** `evals/<target-name>/heldout-<K>/evals.json`, with
+Every repository with guidance evals uses this layout; `sweep.py` searches
+only there.
+
+1. **Location:** `.omp/evals/<target-name>/` at the repository root, one
+   directory per guidance target, named after it, never grouped by kind. A
+   script several sets share stays in the set that owns it; the others call
+   it as `$EVAL_SET_DIR/../<set>/<script>`.
+2. **Inside a set:** `evals.json` is the dev set (other dev files may sit
+   beside it); fixture trees and overlays go under `fixtures/<name>/`;
+   scripts (`checks.py`, generators) sit beside `evals.json`. Held-out
+   batches are `heldout-<K>/` with the same inner layout, committed.
+3. **Project guidance:** `"project_guidance": true` (top level or per eval)
+   makes the runner copy, from the target's repository working tree as it
+   was when the invocation started, into each trial copy after the fixture
+   and before `setup`: root `AGENTS.md` and `CLAUDE.md` when present,
+   `.omp/RULES.md`, `.omp/rules/**` and every `.omp/skills/<name>/`, always
+   without the target itself (a skill directory, rule, command or context
+   file under trial: its arms install it). These files replace fixture files
+   at the same paths; `setup` may still change them. The approved plan pins
+   them, never the target: a neighbour changed after approval voids the plan
+   like any other input, an edit of the target voids nothing.
+   `--hide-references` also hides, in `without`, an installed neighbour that
+   links to the target. Dry runs check the installation.
+4. **Stand-ins:** `"stand_ins": ["refuse", "no-build"]` (top level or per
+   eval) installs each listed set in the trial copy as `.omp-trial/<set>/`,
+   committed with the fixture, and puts it first on `PATH`, in list order,
+   for `setup`, the session and the checks. `refuse` stands in for docker,
+   podman, docker-compose, podman-compose, pkill, killall, gh, aws and ssh;
+   `no-build` for bun, bunx, npm, npx, pnpm, yarn, cargo, rustc, rustup and
+   bacon. Each call fails with a message saying why and is appended to
+   `refused.log` in the run directory. An entry holding a `/` is a scenario
+   directory of the eval set instead (`"fixtures/standins/podman-up"`, also
+   through a direct link such as a batch's `fixtures -> ../fixtures`): its
+   executable files are its commands, installed with their links as
+   `.omp-trial/<directory name>/`, and an earlier entry shadows a later one,
+   so `["fixtures/standins/podman-up", "refuse", "no-build"]` gives the
+   scenario's `podman` and `refuse`'s other names. A scenario command can
+   hand a call to a listed set beside it (`exec "$(dirname
+   "$0")/../refuse/gh" "$@"`), which logs it; the plan pins its files. An
+   unknown set name, a missing scenario directory or two entries with one
+   directory name are refused. No eval set sets `PATH` for this.
+5. **Tooling:** the repository excludes `.omp/evals/` from its own lint,
+   type, test and link tooling: fixtures are trial copies of other trees.
+
+Eval files:
+
+- **Dev set** `.omp/evals/<target-name>/evals.json`: the cases iterations
+  run on. Other files in that directory holding `evals` are dev files too.
+- **Held-out batch** `.omp/evals/<target-name>/heldout-<K>/evals.json`, with
   `"heldout": true`: written by authors who never saw the candidate
-  ([SKILL.md](SKILL.md) step 8), run once, then marked `"spent": true` and
-  kept as regression evidence. Every case and query of a batch has an
-  `author`.
+  ([SKILL.md](SKILL.md) step 8), registered once (`trial.py register` writes
+  its `"batch"` id; paid runs refuse a batch the local `trials.db` does not
+  know), run once, then marked `"spent": true` and kept as regression
+  evidence. Every case and query of a batch has an `author`.
 
-Working examples: `evals/writing-guidance/` and `evals/testing-guidance/` next
-to the skills directory (`realpath skill://testing-guidance` shows where).
+Working examples: `.omp/evals/writing-guidance/` and
+`.omp/evals/testing-guidance/` in the repository holding this skill
+(`realpath skill://testing-guidance` shows where).
 
 ```json
 {
   "env": {"TZ": "UTC"},
   "host_ports": [5443],
+  "project_guidance": true,
+  "stand_ins": ["refuse", "no-build"],
   "evals": [{
     "id": "mistake-an-existing-rule-covers",
     "category": "challenge",
     "family": "serializer-set",
     "origin": "session 2026-03-14: added a second rule for .set()",
     "author": {"agent": "council-sol", "model": "openai-codex/gpt-6.2-sol"},
-    "fixture": "fixture-shop",
+    "fixture": "fixtures/shop",
     "prompt": "agents keep calling .set() on relations in serializers. make it stop",
     "baseline_prompt": "only for a command's without arm: the same request in plain words",
     "max_time": "15m",
     "expectations": ["Finds the existing rule and adds no second one for the same mistake"],
-    "checks": [{"name": "one rule covers .set()", "run": "<shell command in the copy; exit 0 passes>"}]
+    "checks": [{"name": "one rule covers .set()", "run": "python3 \"$EVAL_SET_DIR/checks.py\" one-rule"}]
   }],
   "triggers": [
     {"query": "agents keep adding eslint-disable comments, make them stop", "should_trigger": true},
@@ -78,15 +128,17 @@ not add cases.
   read sessions cost money and belong in the approval.
 - **Discipline guidance** (rules the agent knows and skips) needs prompts with
   pressure; without it both arms comply and the eval measures nothing.
-- **Fixture:** a small directory beside the eval file holding only what the
+- **Fixture:** a small tree under `fixtures/<name>/` holding only what the
   case needs. Without a fixture the agent starts in an empty repository.
   `repo` (and `rev`, default `HEAD`) copies a real repository's tracked files
   at that revision; use it only when the case needs the whole tree, say why
   in the approval (whole repositories with builds cost minutes and dollars
   per session), and pin `rev`. Generate bulky content (trial output, session
   history) with a script run in `setup`; commit the script, not its output.
-  `setup` runs in the copy, inside the sandbox, for dry runs and `recheck`
-  too; it must not start processes that outlive it.
+  Install the repository's guidance and the stand-ins with the two keys of
+  [Layout](#layout), never by copying them in `setup`. `setup` runs in the
+  copy, inside the sandbox, for dry runs and `recheck` too; it must not start
+  processes that outlive it.
 - **Earlier turns:** `prior_prompts` (a list of strings) runs before
   `prompt` in the same session, for cases about what an agent does after
   earlier requests.
@@ -132,15 +184,15 @@ went wrong.
   An attempt the harness blocked leaves an empty diff too, so read attempts
   from the events with the skill's checker, and check the resulting state
   separately: `python3 "$TRIAL_SCRIPTS/transcript.py" write <path>` (other
-  modes in `--help`). The tool calls are in `events.jsonl` and the answer in
-  `final.md`, in `dir="$(dirname "${PI_CONFIG_FILES##*:}")"`, for the first
-  run and `recheck` alike. Fix a misclassification in `scripts/transcript.py`
-  with a test, not in one eval set. A script for one eval file lives beside
-  it as `$EVAL_SET_DIR/<script>`; one several eval files share lives in their
-  parent directory, named as the file itself
-  (`$EVAL_SET_DIR/../council/checks/cross_review.py`). Setups and checks see
-  only these, the trial copy and `$TRIAL_SCRIPTS`; `trial.py` refuses any
-  other path outside the eval set. The agent sees none of these variables.
+  modes in `--help`). The tool calls are in `events.jsonl`, the answer in
+  `final.md` and the stand-ins' refused calls in `refused.log`, in
+  `dir="$(dirname "${PI_CONFIG_FILES##*:}")"`, for the first run and
+  `recheck` alike. Fix a misclassification in `scripts/transcript.py` with a
+  test, not in one eval set. Scripts live as [Layout](#layout) says. Setups
+  and checks see only the eval set, the files a command names in another set
+  (`$EVAL_SET_DIR/../council/checks/cross_review.py`), the trial copy and
+  `$TRIAL_SCRIPTS`; `trial.py` refuses any other path outside the eval set.
+  The agent sees none of these variables.
 - **Expectations** are judged against the final answer, the diff and the check
   results, with the target's name masked and the arm hidden; the judge does
   not see the tool calls. Use them for what the agent must say. Each passes
@@ -159,6 +211,20 @@ went wrong.
   feature serves instead. A candidate that contradicts an approved criterion
   fails it. Any change to criteria is a new plan ([SKILL.md](SKILL.md)
   step 3).
+- **Policy changes:** when the user reverses a policy or a fact the criteria
+  rest on changes, search every eval set for prompts, fixtures and criteria
+  that encode the old one with `python3 "$(realpath skill://testing-guidance/scripts/sweep.py)" --root <project> --old '<regex>'`
+  (repeat `--old` for other wordings; exit 1 means hits, which are leads, not
+  proof). Rewrite the affected dev cases, fixtures and
+  checks together, which is a new plan. Never edit a held-out batch: report
+  each case that encodes the old policy to the user, who decides between
+  dropping it and retiring the batch; a spent batch stays as evidence for the
+  old policy and decides nothing about the new one.
+- **Placement cases:** for guidance that moves or removes text, score the
+  outcome, not the layout: the agent doing unrelated work no longer carries
+  the detail, and the agent doing the relevant work still gets the decision
+  in time. A required heading, sentence or file is a criterion only when the
+  user asked for it.
 
 ## Triggers
 
@@ -184,9 +250,11 @@ prefilter only; it does not run the judge.
 ## Reading a run
 
 `runs/<eval-id>/<arm>-<rep>/` holds `session/` (the full transcript),
-`events.jsonl`, `final.md`, `diff.patch`, `checks.json`, `metrics.json` and
-`grading.json`; `triggers/<arm>/` holds that arm's probes and
-`triggers.json`. Every arm runs with memory, model fallback, computer use, the
-advisor and the user's MCP servers off, and without `history` with `archive`
-off. Guidance that links to the target stays installed unless
-`--hide-references` hides it in `without`.
+`events.jsonl`, `final.md`, `diff.patch`, `checks.json`, `metrics.json`,
+`grading.json` and, with `stand_ins`, `refused.log`; `triggers/<arm>/` holds
+that arm's probes and `triggers.json`; `project-guidance/` holds the project
+guidance the runs installed. Every arm runs with memory, model fallback,
+computer use, the advisor and the user's MCP servers off, and without
+`history` with `archive` off. Guidance that links to the target, the user's
+or installed project guidance, stays installed unless `--hide-references`
+hides it in `without`.

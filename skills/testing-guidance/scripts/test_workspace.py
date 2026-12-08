@@ -1,4 +1,4 @@
-"""Tests for workspace.py."""
+from __future__ import annotations
 
 import argparse
 import json
@@ -9,14 +9,27 @@ import types
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import evalfile
+import guidance
 import sandbox
 import workspace
 from common import SCRIPTS, git
-from runner import Journal, Runner
+from test_runner import paid_runner
 from test_support import fixture_copy, write
+
+if TYPE_CHECKING:
+    from runner import Runner
+
+
+class TrialEnv(unittest.TestCase):
+    def test_a_trial_never_reaches_the_users_trials_db(self) -> None:
+        overlay = Path("/work/trial/home/overlay.json")
+        with patch.dict(os.environ, {"XDG_STATE_HOME": "/home/me/.local/state"}):
+            env = workspace.trial_env(overlay)
+        self.assertEqual(env["XDG_STATE_HOME"], "/work/trial/home/state")
 
 
 class Diff(unittest.TestCase):
@@ -171,11 +184,11 @@ class SandboxGuard(unittest.TestCase):
         workspace.commit_all(self.repo, "base")
 
     def runner(self) -> Runner:
-        return Runner(
+        return paid_runner(
             argparse.Namespace(target=self.target, max_cost=1.0, jobs=1),
             self.root / "out/iteration-1",
-            Journal(self.root / "journal/spend.db"),
-            Decimal(10),
+            self.root / "state/trials.db",
+            10,
         )
 
     def run_once(self, runner: Runner) -> None:
@@ -270,6 +283,92 @@ class Setup(unittest.TestCase):
                 str(failed.exception), "setup failed (two): exit 9: broken"
             )
             self.assertFalse((failing / ".git").exists(), "no fixture commit")
+
+
+class ProjectGuidance(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.repo = self.root / "repo"
+        for rel in (
+            "AGENTS.md", "CLAUDE.md", ".omp/RULES.md", ".omp/rules/style.md",
+            ".omp/rules/nested/deep.md", ".omp/rules/no-any.md",
+            ".omp/skills/neighbour/SKILL.md", ".omp/skills/example/SKILL.md",
+        ):  # fmt: skip
+            write(self.repo / rel, f"repo {rel}\n")
+        write(self.repo / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n")
+        (self.repo / ".omp/skills/pdf").symlink_to(self.repo / "skills/pdf")
+        write(self.repo / ".omp/commands/ship.md", "ship")
+        git(self.repo, "init", "-q")
+        self.every = {
+            "AGENTS.md", "CLAUDE.md", ".omp/RULES.md", ".omp/rules/style.md",
+            ".omp/rules/nested/deep.md", ".omp/rules/no-any.md",
+            ".omp/skills/neighbour", ".omp/skills/example", ".omp/skills/pdf",
+        }  # fmt: skip
+
+    def installed(self, target: Path, context: Path | None = None) -> set[str]:
+        return {str(rel) for rel in guidance.project_guidance(target, context)}
+
+    def test_every_kind_of_target_is_left_to_its_arms(self) -> None:
+        cases = {
+            "skill at its project path": (self.repo / ".omp/skills/example", None, {".omp/skills/example"}),
+            "skill linked into .omp/skills": (self.repo / "skills/pdf", None, {".omp/skills/pdf"}),
+            "rule": (self.repo / ".omp/rules/no-any.md", None, {".omp/rules/no-any.md"}),
+            "context file": (self.repo / "AGENTS.md", Path("AGENTS.md"), {"AGENTS.md"}),
+            "project RULES.md": (self.repo / ".omp/RULES.md", Path(".omp/RULES.md"), {".omp/RULES.md"}),
+            "command": (self.repo / ".omp/commands/ship.md", None, set()),
+        }  # fmt: skip
+        for label, (target, context, left_out) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.installed(target, context), self.every - left_out)
+
+    def test_neighbours_overwrite_the_fixture_before_setup_and_join_the_fixture_commit(
+        self,
+    ) -> None:
+        frozen = self.root / "frozen"
+        guidance.freeze_project_guidance(
+            frozen, self.repo / ".omp/skills/example", None
+        )
+        work = write(self.root / "work/project/AGENTS.md", "fixture rules\n").parent
+        write(work / "keep.md", "fixture only\n")
+        box = workspace.Box(sandbox.View(dict(os.environ), work))
+        case = {"id": "one", "project_guidance": True, "setup": "cat AGENTS.md > seen"}
+        workspace.setup_work(box, case, self.root, frozen)
+        self.assertEqual((work / "seen").read_text(), "repo AGENTS.md\n")
+        self.assertEqual(git(work, "show", "HEAD:AGENTS.md"), "repo AGENTS.md\n")
+        self.assertEqual(
+            (work / ".omp/skills/pdf/SKILL.md").read_text(), "---\nname: pdf\n---\n"
+        )
+        self.assertFalse((work / ".omp/skills/pdf").is_symlink(), "links resolved")
+        self.assertFalse((work / ".omp/skills/example").exists())
+        self.assertEqual((work / "keep.md").read_text(), "fixture only\n")
+
+    def test_a_fixture_link_on_the_way_is_refused_and_nothing_lands_outside(
+        self,
+    ) -> None:
+        frozen = self.root / "frozen"
+        guidance.freeze_project_guidance(
+            frozen, self.repo / ".omp/skills/example", None
+        )
+        outside = self.root / "outside"
+        outside.mkdir()
+        work = self.root / "work/project"
+        work.mkdir(parents=True)
+        (work / ".omp").symlink_to(outside, target_is_directory=True)
+        box = workspace.Box(sandbox.View(dict(os.environ), work))
+        with self.assertRaisesRegex(
+            workspace.SetupError, r"\.omp: the fixture holds a link"
+        ):
+            workspace.setup_work(
+                box, {"id": "one", "project_guidance": True}, self.root, frozen
+            )
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_target_outside_git_cannot_install_project_guidance(self) -> None:
+        rule = write(self.root / "loose/rules/no-any.md", "rule")
+        with self.assertRaisesRegex(ValueError, "in no git repository"):
+            guidance.project_guidance(rule, None)
 
 
 if __name__ == "__main__":

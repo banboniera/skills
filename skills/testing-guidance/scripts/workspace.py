@@ -17,7 +17,17 @@ from typing import TYPE_CHECKING
 
 import common
 import sandbox
-from common import CACHE_DIRS, eval_env_hash, expand_env, git, require_default_profile
+from common import (
+    CACHE_DIRS,
+    STAND_IN_ROOT,
+    STAND_IN_SOURCES,
+    STAND_INS,
+    eval_env_hash,
+    expand_env,
+    git,
+    require_default_profile,
+    stand_in_name,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -101,13 +111,15 @@ class Box:
 
 def trial_env(overlay: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for omp and checks, with the isolation overlay and trial marker enforced.
-    Python writes no bytecode unless the eval sets it: a stray `__pycache__` reads as an edit."""
+    Python writes no bytecode unless the eval sets it: a stray `__pycache__` reads as an edit.
+    State lives beside the overlay, so nothing in a trial writes the user's trials.db."""
     env = {"PYTHONDONTWRITEBYTECODE": "1", **os.environ, **(extra or {})}
     env.update(
         PI_CONFIG_FILES=os.pathsep.join(
             filter(None, [env.get("PI_CONFIG_FILES"), str(overlay)])
         ),
         OMP_TRIAL="1",
+        XDG_STATE_HOME=str(overlay.parent / "state"),
     )
     return env
 
@@ -218,6 +230,15 @@ def nested_git(work: Path) -> str | None:
     return None
 
 
+def source_root(case: dict, eval_dir: Path) -> Path | None:
+    """The host directory a case's repo or fixture is copied from."""
+    if (repo := case.get("repo")) is not None:
+        return Path(repo).expanduser()
+    if fixture := case.get("fixture"):
+        return eval_dir / fixture
+    return None
+
+
 def prepare_work(case: dict, root: Path) -> Path:
     """A throwaway directory outside $HOME holding the case's fixture (relative to `root`);
     setup_work runs its setup and makes it a git repository.
@@ -228,20 +249,21 @@ def prepare_work(case: dict, root: Path) -> Path:
     scratch = Path(tempfile.mkdtemp(prefix="omp-trial-", dir="/tmp"))
     work = scratch / "project"
     try:
-        if (repo := case.get("repo")) is not None:
+        source = source_root(case, root)
+        if case.get("repo") is not None:
             work.mkdir()
             rev = case.get("rev") or "HEAD"
             archive = subprocess.run(
-                ["git", "-C", str(Path(repo).expanduser()), "archive", rev],
+                ["git", "-C", str(source), "archive", rev],
                 capture_output=True,
                 check=True,
             )
             subprocess.run(
                 ["tar", "-x", "-C", str(work)], input=archive.stdout, check=True
             )
-        elif fixture := case.get("fixture"):
+        elif source is not None:
             shutil.copytree(
-                root / fixture,
+                source,
                 work,
                 symlinks=True,
                 ignore=shutil.ignore_patterns(".git"),
@@ -263,11 +285,15 @@ def case_label(case: dict) -> str:
     return case.get("id") or f"query {case.get('query', '')[:60]!r}"
 
 
-def setup_work(box: Box, case: dict, eval_set: Path) -> None:
-    """Run the case's setup in the trial copy (the box's directory) where its checks run:
-    in the sandbox with their view, environment and host_ports, on the host under
-    --no-sandbox. Then commit the copy as the fixture, before any arm is installed."""
+def setup_work(
+    box: Box, case: dict, eval_set: Path, project_guidance: Path | None = None
+) -> None:
+    """Install what the case asks of the harness (install_for_case), then run its setup in
+    the trial copy (the box's directory) where its checks run: in the sandbox with their
+    view, environment and host_ports, on the host under --no-sandbox. Then commit the copy
+    as the fixture, before any arm is installed."""
     work = box.view.cwd
+    install_for_case(work, case, eval_set, project_guidance)
     if setup := case.get("setup"):
         # evals.json setup is an author-provided shell command, as with shell=True.
         res = script_box(box, eval_set, setup).run(["/bin/sh", "-c", setup])
@@ -288,6 +314,99 @@ def setup_work(box: Box, case: dict, eval_set: Path) -> None:
         msg = f"setup built an unsafe .git ({case_label(case)}): {error}"
         raise SetupError(msg) from error
     commit_all(work, "fixture")
+
+
+def install_for_case(
+    work: Path, case: dict, eval_set: Path, project_guidance: Path | None
+) -> None:
+    """After the fixture and before the setup: the invocation's frozen project guidance
+    (`project_guidance`) over the fixture's files at the same paths when the case sets
+    "project_guidance", and each stand-in it lists: a named set, or a scenario directory
+    of the eval set (`eval_set`)."""
+    if case.get("project_guidance"):
+        if project_guidance is None or not project_guidance.is_dir():
+            msg = f"no frozen project guidance to install ({case_label(case)})"
+            raise SetupError(msg)
+        install_tree(project_guidance, work)
+    for entry in case.get("stand_ins") or ():
+        if "/" in entry:
+            install_scenario(work, eval_set / entry)
+        else:
+            install_stand_ins(work, entry)
+
+
+def copy_dir(work: Path, rel: Path) -> Path:
+    """The trial copy's directory `rel`, made where missing; a fixture link or file on the
+    way is refused, so nothing installed lands outside the copy."""
+    path = work
+    for part in rel.parts:
+        path /= part
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            msg = f"{path.relative_to(work)}: the fixture holds a link or file where the trial installs a directory"
+            raise SetupError(msg)
+        path.mkdir(exist_ok=True)
+    return path
+
+
+def replaceable(path: Path, work: Path) -> Path:
+    """`path`, cleared for a file the trial installs over what the fixture holds there."""
+    if path.is_dir() and not path.is_symlink():
+        msg = f"{path.relative_to(work)}: the fixture holds a directory where the trial installs a file"
+        raise SetupError(msg)
+    path.unlink(missing_ok=True)
+    return path
+
+
+def install_tree(source: Path, work: Path) -> None:
+    """Copy every file under `source` to its path in the trial copy, then check each
+    arrived as it is in `source`."""
+    files = []
+    for dirpath, _, filenames in os.walk(source):
+        rel = Path(dirpath).relative_to(source)
+        into = copy_dir(work, rel)
+        for name in sorted(filenames):
+            shutil.copy2(Path(dirpath) / name, replaceable(into / name, work))
+            files.append(rel / name)
+    for rel in files:
+        dest = work / rel
+        if dest.is_symlink() or dest.read_bytes() != (source / rel).read_bytes():
+            msg = f"{rel}: the installed project guidance differs from its frozen copy"
+            raise SetupError(msg)
+
+
+def install_stand_ins(work: Path, name: str) -> None:
+    """STAND_IN_ROOT/<name>/ in the trial copy: the set's script, and each of its command
+    names linked to it."""
+    folder = copy_dir(work, STAND_IN_ROOT / name)
+    script = replaceable(folder / name, work)
+    shutil.copyfile(STAND_IN_SOURCES / name, script)
+    script.chmod(0o755)
+    for tool in STAND_INS[name]:
+        replaceable(folder / tool, work).symlink_to(name)
+
+
+def install_scenario(work: Path, source: Path) -> None:
+    """STAND_IN_ROOT/<directory name>/ in the trial copy: a scenario directory's files as
+    they are, links kept, so its commands reach the named sets beside it
+    ($here/../refuse/<tool>)."""
+    folder = copy_dir(work, STAND_IN_ROOT / source.name)
+    for entry in source.iterdir():
+        if entry.is_symlink() or not entry.is_dir():
+            replaceable(folder / entry.name, work)
+    shutil.copytree(source, folder, symlinks=True, dirs_exist_ok=True)
+
+
+def stand_in_dirs(case: dict) -> list[Path]:
+    """The trial copy's stand-in directories of a case, in its PATH order."""
+    return [STAND_IN_ROOT / stand_in_name(e) for e in case.get("stand_ins") or ()]
+
+
+def stand_in_env(env: dict[str, str], work: Path, case: dict) -> dict[str, str]:
+    """`env` with the case's stand-ins first on PATH, in the order it lists them: an
+    earlier entry shadows a later one."""
+    if not (dirs := [str(work / d) for d in stand_in_dirs(case)]):
+        return env
+    return {**env, "PATH": os.pathsep.join([*dirs, env.get("PATH", "")])}
 
 
 def script_box(
@@ -528,19 +647,10 @@ def fixture_profile(work: Path) -> Path:
     link_history adds the fixture's JSONL history once the setup has run."""
     profile = work.parent / "profile"
     profile.mkdir(mode=0o700)
-    for name in (
-        ".env",
-        "config.yml",
-        "models.yml",
-        "auth.json",
-        "mcp.json",
-        "RULES.md",
-        "WATCHDOG.md",
-        "WATCHDOG.yml",
-    ):
+    for name in (*PROFILE_FILES, ".env", "models.yml", "auth.json", "mcp.json"):
         if (src := common.AGENT_DIR / name).is_file():
             shutil.copyfile(src, profile / name)
-    for name in ("skills", "rules", "commands", "agents", "extensions"):
+    for name in PROFILE_DIRS:
         if (src := common.AGENT_DIR / name).is_dir():
             shutil.copytree(
                 src, profile / name, ignore=shutil.ignore_patterns(*CACHE_DIRS)
@@ -690,8 +800,7 @@ def git_snapshot(root: Path, exclude: Sequence[Path]) -> dict[str, str]:
     for rel in git(
         root, "ls-files", "--others", "--exclude-standard", *pathspec
     ).splitlines():
-        st = (root / rel).stat()
-        snap[f"{root}/{rel}"] = f"{st.st_mtime_ns}:{st.st_size}"
+        snap[f"{root}/{rel}"] = fingerprint(root / rel)
     return snap
 
 
@@ -728,7 +837,7 @@ def guard_snapshot(
     def refuse(path: Path) -> None:
         if any(artifact.is_relative_to(path.resolve()) for artifact in artifacts):
             sys.exit(
-                f"--out and the approval's spend journal must be outside guarded paths ({path.resolve()})"
+                f"--out and trials.db must be outside guarded paths ({path.resolve()})"
             )
 
     skip = {p.resolve() for p in exclude}

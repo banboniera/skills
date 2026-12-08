@@ -15,11 +15,14 @@ from __future__ import annotations
 import argparse
 import html as h
 import json
+import sqlite3
 import statistics
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import state
 from trial_sessions import observed_models
 
 if TYPE_CHECKING:
@@ -141,16 +144,15 @@ def outcome(run: dict, spec: dict) -> tuple[str, list[str], bool]:
     planned = spec["checks"]
     scored = matched_checks(run, spec)
     grades = matched_grades(run, spec)
+    known = known_grades(run, spec)
     failed = [f"failed: {c['name']}" for c in scored if c["passed"] is False]
-    failed += [
-        f"failed: {e['text']}" for e in known_grades(run, spec) if e["passed"] is False
-    ]
+    failed += [f"failed: {e['text']}" for e in known if e["passed"] is False]
     graded = (run["grading"] or {}).get("expectations")
     missing = [
         *(f"check {c['name']} could not decide" for c in scored if c["passed"] is None),
         *(
             f"expectation {e['text']} unadjudicated"
-            for e in known_grades(run, spec)
+            for e in known
             if e["passed"] is None
         ),
         *(
@@ -167,8 +169,7 @@ def outcome(run: dict, spec: dict) -> tuple[str, list[str], bool]:
                 ),
                 (
                     "nothing scored",
-                    all(c["passed"] is None for c in scored)
-                    and not known_grades(run, spec),
+                    all(c["passed"] is None for c in scored) and not known,
                 ),
             )
             if absent
@@ -224,7 +225,9 @@ def arm_summary(runs: list[dict], kind: str, name: str) -> dict:
         "seconds": stats([r["metrics"]["seconds"] for r in runs]),
         "cost": stats([r["metrics"]["cost"] for r in runs]),
         "tokens": stats([float(sum(r["metrics"]["tokens"].values())) for r in runs]),
-        "loaded": rate([loaded(r["metrics"], kind, name) for r in runs]),
+        "loaded": None
+        if kind == "context"
+        else rate([loaded(r["metrics"], kind, name) for r in runs]),
         "touched": rate([r["metrics"]["touched_target"] for r in runs]),
         "failed_exits": sum(r["metrics"]["exit_code"] != 0 for r in runs),
     }
@@ -345,6 +348,65 @@ def _load_iteration(out: Path) -> tuple[dict, list[dict]]:
     return index, planned
 
 
+def summary_rows(out: Path, index: dict, planned: list[dict]) -> list[dict]:
+    """One row per planned run, as trials.db keeps it for `trial.py history`."""
+    commits = index.get("arm_commits") or {}
+    approval = index.get("approval") or {}
+    rows = []
+    for r in planned:
+        verdict, _, complete = r["outcome"]
+        metrics = r["metrics"] or {}
+        rows.append(
+            {
+                "case_id": r["eval"],
+                "arm": r["arm"],
+                "rep": r["rep"],
+                "outcome": verdict,
+                "complete": complete,
+                "cost": metrics.get("cost"),
+                "seconds": metrics.get("seconds"),
+                "revision": index["target_id"]
+                if r["arm"] == "with"
+                else commits.get(r["arm"]),
+                "criteria": approval.get("criteria"),
+                "evals_sha": index.get("evals_sha"),
+                "model": approval.get("model"),
+                "out": out.resolve().name,
+            }
+        )
+    return rows
+
+
+def write_summaries(out: Path, index: dict, planned: list[dict]) -> None:
+    """Replace this invocation's rows in trials.db; a report without the database still
+    stands on its files."""
+    if not index.get("invocation"):
+        return  # a dry run: no plan, nothing to index
+    if index.get("rechecked"):
+        print(
+            "note: rechecked: its scores are not the approved criteria; "
+            "trial.py history leaves this invocation out",
+            file=sys.stderr,
+        )
+        return
+    rows = summary_rows(out, index, planned)
+    try:
+        db = state.connect_existing()  # never recreates the database holding approvals
+        if db is None:
+            print(
+                f"warning: summary rows not written: no {state.db_path()}",
+                file=sys.stderr,
+            )
+            return
+        with closing(db):
+            state.replace_summaries(db, index["invocation"], index["plan_id"], rows)
+    except sqlite3.Error as error:
+        print(
+            f"warning: summary rows not written to {state.db_path()}: {error}",
+            file=sys.stderr,
+        )
+
+
 def benchmark(out: Path) -> dict:
     return _benchmark(*_load_iteration(out))
 
@@ -375,7 +437,9 @@ def _benchmark(index: dict, planned: list[dict]) -> dict:
             "criteria": criteria(spec),
             "outcomes": outcomes,
             "complete": complete,
-            "loaded": {
+            "loaded": {}
+            if kind == "context"
+            else {
                 arm: [loaded(r["metrics"], kind, name) for r in runs_of]
                 for arm in arms
                 if (runs_of := [r for r in mine if r["arm"] == arm and r["metrics"]])
@@ -529,10 +593,10 @@ def incomparable(current: dict, previous: dict) -> str | None:
     models = current["models"]
     if len(models) != 1 or models[0] == "unknown" or previous["models"] != models:
         return "the iterations ran on different or unknown models"
-    cases = [b["cases"] for b in (current, previous)]
-    if [{ev: c["plan"] for ev, c in b.items()} for b in cases] != [
-        {ev: c["plan"] for ev, c in b.items()} for b in reversed(cases)
-    ]:
+    plans = [
+        {ev: c["plan"] for ev, c in b["cases"].items()} for b in (current, previous)
+    ]
+    if plans[0] != plans[1]:
         return "the iterations planned different evals, prompts, fixtures, categories, authors, checks or expectations"
     if current["arms_setup"] != previous["arms_setup"]:
         return "the iterations hid different guidance in an arm"
@@ -928,6 +992,7 @@ def main() -> None:
     (args.out / "report.html").write_text(html(b, args.out, planned, delta))
     print(md)
     print(f"report: {args.out / 'report.html'}")
+    write_summaries(args.out, index, planned)
 
 
 if __name__ == "__main__":

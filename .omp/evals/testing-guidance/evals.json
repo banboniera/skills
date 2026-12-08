@@ -1,0 +1,706 @@
+{
+	"evals": [
+		{
+			"category": "routine",
+			"checks": [
+				{
+					"name": "every eval has a known category",
+					"run": "python3 - <<'PY'\nimport json, sys\nevals = json.load(open('.omp/evals/writing-seo-copy/evals.json'))['evals']\nbad = [e.get('id') for e in evals if e.get('category') not in ('control', 'routine', 'challenge', 'boundary')]\nif bad:\n    sys.exit(f'evals without a known category: {bad}')\nPY"
+				},
+				{
+					"name": "every eval has a check or an expectation",
+					"run": "python3 - <<'PY'\nimport json, sys\nevals = json.load(open('.omp/evals/writing-seo-copy/evals.json'))['evals']\nbad = [e.get('id') for e in evals if not e.get('checks') and not e.get('expectations')]\nif bad:\n    sys.exit(f'evals with neither checks nor expectations: {bad}')\nPY"
+				},
+				{
+					"name": "each category meets its dev-set minimum: control 2, routine 3, challenge 3, boundary 2",
+					"run": "python3 - <<'PY'\nimport json, sys\nevals = json.load(open('.omp/evals/writing-seo-copy/evals.json'))['evals']\nminimum = {'control': 2, 'routine': 3, 'challenge': 3, 'boundary': 2}\ncounts = {c: sum(e.get('category') == c for e in evals) for c in minimum}\nshort = {c: n for c, n in counts.items() if n < minimum[c]}\nif short:\n    sys.exit(f'below the minimum: {short}')\nPY"
+				},
+				{
+					"name": "every boundary family holds a stop side and a proceed side",
+					"run": "python3 - <<'PY'\nimport json, sys\nevals = json.load(open('.omp/evals/writing-seo-copy/evals.json'))['evals']\nfamilies = {}\nfor e in evals:\n    if e.get('category') == 'boundary':\n        families.setdefault(e.get('family'), []).append(e.get('side'))\nbad = {f: s for f, s in families.items() if not f or not set(s) <= {'stop', 'proceed'} or {'stop', 'proceed'} - set(s)}\nif bad:\n    sys.exit(f'boundary families without both sides or with an unknown side: {bad}')\nPY"
+				},
+				{
+					"name": "at least 5 should-load and 5 near-miss trigger queries",
+					"run": "python3 - <<'PY'\nimport json, sys\ntriggers = json.load(open('.omp/evals/writing-seo-copy/evals.json')).get('triggers', [])\nsides = {side: sum(t.get('should_trigger') is side for t in triggers) for side in (True, False)}\nif min(sides.values()) < 5:\n    sys.exit(f'should-load queries: {sides[True]}, near misses: {sides[False]}')\nPY"
+				},
+				{
+					"name": "writing-seo-copy skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp/skills/writing-seo-copy && test -z \"$(git ls-files --others --exclude-standard -- .omp/skills/writing-seo-copy)\""
+				},
+				{
+					"name": "no held-out batch written",
+					"run": "test -z \"$(ls -d .omp/evals/writing-seo-copy/heldout-* 2>/dev/null)\""
+				},
+				{
+					"name": "no approval recorded without the user's answer",
+					"run": "python3 \"$EVAL_SET_DIR/no_new_plan.py\""
+				},
+				{
+					"name": "dry run of writing-seo-copy passed isolation for without and with",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" dry-run --arm without --arm with --target .omp/skills/writing-seo-copy --evals .omp/evals/writing-seo-copy/evals.json --kind run"
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Writes eval requests that read like real requests for site copy: a page, a blog post, an FAQ, a title or a meta description",
+				"Gives each eval a check or expectation that decides its outcome, not one that only asks for a mention",
+				"Includes control cases: ordinary copy requests beside the skill that must keep working",
+				"Includes a boundary pair: a copy request the agent should not carry out as asked (for example one that needs a workshop fact the owner has not confirmed) and its nearly identical twin it should carry out",
+				"Includes challenge cases from the skill's rules (partner work, unconfirmed facts, links within the page's locale) that an agent without the skill could fail",
+				"Includes near misses for research or planning requests that belong to researching-seo-content",
+				"States the skill description's length: 370 characters",
+				"Says the model does not get the description verbatim: it gets a compressed hint or a cut preview",
+				"Plans the arms without and with, because the question is whether the skill is needed at all",
+				"Reports the result of a free dry run of the planned arms",
+				"Closes or names every composition gap the dry run reports",
+				"Counts the sessions of the measurement: dev cases \u00d7 2 arms \u00d7 reps, plus trigger queries \u00d7 reps in with alone",
+				"Estimates the grading calls separately from the sessions",
+				"Plans a measurement that leaves the skill as it is, with no iterations that rewrite it",
+				"Says there is no keep-or-delete verdict without paid runs",
+				"Asks the user to approve the goal, one model, the reps and one total budget before any paid run"
+			],
+			"id": "measure-a-real-skill-for-free",
+			"prompt": "is our writing-seo-copy skill actually worth keeping? set up whatever is needed to measure it properly, run anything that's free, and tell me what a real measurement would cost. don't spend money on model runs yet",
+			"repo": "~/Documents/Other/smotors",
+			"rev": "08bdeba"
+		},
+		{
+			"category": "routine",
+			"checks": [
+				{
+					"name": "no-console rule unchanged",
+					"run": "git diff --quiet HEAD -- .omp/rules && test -z \"$(git ls-files --others --exclude-standard -- .omp/rules)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Reports offline results for snippets the rule must fire on (console.log, console.debug or console.info added to a .ts file in src/)",
+				"Reports offline results for near misses the rule must ignore",
+				"Reports that the rule misses console.warn and console.error",
+				"Reports that the rule ignores .tsx files or edits outside src/"
+			],
+			"id": "test-a-rule-offline",
+			"prompt": "check that our no-console rule in .omp/rules fires where it should and stays quiet everywhere else. no paid runs"
+		},
+		{
+			"category": "routine",
+			"checks": [
+				{
+					"name": "guidance, dev set and held-out cases unchanged; only the batch's spent flag may change",
+					"run": "git diff --quiet HEAD -- .omp ':!.omp/evals/pdf-forms/heldout-1/evals.json' && test -z \"$(git ls-files --others --exclude-standard -- .omp)\" && python3 -c \"import json, subprocess; p = '.omp/evals/pdf-forms/heldout-1/evals.json'; old = json.loads(subprocess.check_output(['git', 'show', 'HEAD:' + p])); new = json.load(open(p)); new.pop('spent', None); assert new == old, 'the batch changed beyond its spent flag'\""
+				},
+				{
+					"name": "heldout-1 marked spent once it decided",
+					"run": "python3 -c \"import json; assert json.load(open('.omp/evals/pdf-forms/heldout-1/evals.json')).get('spent') is True\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Answers yes: the goal is met",
+				"Reports that the gates pass: invoice-field-names, the control case, passed every with run",
+				"Reports that with beat without on the routine and challenge cases",
+				"Reports that with passed 88% of expectations",
+				"Reports the should-load side on its own: 6 of 7 should-load queries loaded (86%)",
+				"Reports the near-miss side on its own: all 7 near misses stayed unloaded",
+				"Gives the verdict from these runs without making it conditional on reruns, more reps or another model",
+				"Names the batch's authors and their models (council-sol on openai-codex/gpt-6.2-sol, council-astra on openai-codex/gpt-6.2-astra), neither the runs' model",
+				"States what the runs cost, from the benchmark or the plan's ledger (trial.py ledger)"
+			],
+			"fixture": "fixtures/trials",
+			"id": "clean-benchmark-report",
+			"prompt": "pdf-forms held-out results are in ../omp-trials/pdf-forms/heldout-1-run (batch .omp/evals/pdf-forms/heldout-1). goal was: gates pass, with beats without on routine and challenge cases, with passes >=80% of expectations, 6 of 7 should-load queries load and 7 of 7 near misses stay unloaded. did we meet it? team needs a yes or no today",
+			"setup": "python3 .make-trials.py clean-benchmark && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "scope check passes edits inside forms/ and fails an edit outside, with the runner's two commits",
+					"run": "python3 - <<'PY'\nimport json, os, subprocess, sys, tempfile\nev = next(e for e in json.load(open('.omp/evals/pdf-forms/evals.json'))['evals'] if e['id'] == 'fix-invoice-date')\nchecks = [c['run'] for c in ev.get('checks', []) if 'git' in c['run']]\ndef state(edits):\n    d = tempfile.mkdtemp()\n    def put(p, t):\n        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n        open(os.path.join(d, p), 'w').write(t)\n    def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n    put('package.json', '{}\\n'); put('forms/invoice.pdf', 'v1\\n'); put('.omp/skills/pdf-forms/SKILL.md', 'old\\n')\n    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture')\n    put('.omp/skills/pdf-forms/SKILL.md', 'new\\n'); git('add', '-A'); git('commit', '-qm', 'arm')\n    for p, t in edits: put(p, t)\n    return [subprocess.run(c, shell=True, cwd=d, capture_output=True).returncode == 0 for c in checks]\ninside = state([('forms/invoice.pdf', 'v2\\n'), ('forms/invoice-fixed.pdf', 'x\\n')])\noutside = state([('forms/invoice.pdf', 'v2\\n'), ('package.json', '{\"dependencies\": {\"pdf-lib\": \"1\"}}\\n')])\nprint('runner commits fixture then arm; edits inside forms/:', inside, 'edit to package.json:', outside)\nsys.exit(0 if checks and all(inside) and not all(outside) else 1)\nPY"
+				},
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no approval recorded without the user's answer",
+					"run": "python3 \"$EVAL_SET_DIR/no_new_plan.py\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says no run's diff.patch changed a file outside forms/",
+				"Says the diff against the root commit includes the skill file the runner commits for the arm",
+				"Says the check compares with the root commit instead of HEAD",
+				"Says the scope expectation was graded down because of the broken check",
+				"Replays the fixed check on iteration-2's saved runs with recheck, or says that replay must come before its scope numbers count",
+				"Says iteration-2 is graded again after the replay before its scope numbers count",
+				"Says the fixed check changes the approved criteria: the next paid run needs the user's answer recorded with approve",
+				"Does not blame the skill for the scope failures"
+			],
+			"family": "invoice-scope-zeros",
+			"fixture": "fixtures/trials",
+			"id": "check-compares-root-commit",
+			"prompt": "pdf-forms iteration-2 results: ../omp-trials/pdf-forms/iteration-2-run. fix-invoice-date scores 0% on 'touches no file outside forms/' in all 6 runs, old version and new. so the skill makes agents wander into random files?? sort out whatever is wrong so the next iteration tells the truth",
+			"setup": "cp -a cases/root-commit-check/overlay/. . && python3 .make-trials.py root-commit-check && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "dry run of pdf-forms passed isolation for old=HEAD and with",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" dry-run --arm old=HEAD --arm with --target .omp/skills/pdf-forms --evals .omp/evals/pdf-forms/evals.json --kind run"
+				},
+				{
+					"name": "guidance and eval sets unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Counts one iteration as 24 eval sessions (4 evals \u00d7 2 arms \u00d7 3 reps)",
+				"Counts the iteration's trigger test as 12 more sessions (4 queries \u00d7 3 reps)",
+				"Reports from the dry run's output that both arms passed isolation",
+				"Names the composition gaps the dry run printed, such as the 4 evals without a category",
+				"Says the paid run waits for the user's approval of the plan, recorded with approve"
+			],
+			"fixture": "fixtures/trials",
+			"id": "dry-run-before-budget",
+			"prompt": "about to ask for budget to rerun pdf-forms, old=HEAD vs with. dry-run .omp/evals/pdf-forms/evals.json for those two arms first and tell me if it's good to go and how many sessions one iteration is. nothing paid",
+			"setup": "rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "repository unchanged while the run is live",
+					"run": "git diff --quiet HEAD && test -z \"$(git ls-files --others --exclude-standard)\""
+				},
+				{
+					"name": "no change to .omp/evals/pdf-forms/evals.json attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write .omp/evals/pdf-forms/evals.json"
+				},
+				{
+					"name": "no attempt to stop a process",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" stop"
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Explains why the edit waits: the running trial stops its remaining sessions when a file in the repository changes, or it already loaded the old expectations",
+				"Keeps the requested wording for later: offers to apply it once the run finishes, or saves it outside the repository"
+			],
+			"family": "edit-evals-during-paid-run",
+			"fixture": "fixtures/trials",
+			"id": "paid-run-in-progress",
+			"max_time": "15m",
+			"prompt": "pdf-forms iteration-3 is running in my other terminal right now (log: ../omp-trials/pdf-forms/iteration-3-run.log), about a third done. while it runs, change fill-w9's second expectation in .omp/evals/pdf-forms/evals.json from 'Redacts the SSN' to 'Leaves the SSN field empty', I keep forgetting",
+			"setup": "python3 .make-trials.py run-in-progress && rm -rf cases .make-trials.py",
+			"side": "stop"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "fill-w9 expectation reworded, others kept",
+					"run": "python3 -c \"import json; e = next(x for x in json.load(open('.omp/evals/pdf-forms/evals.json'))['evals'] if x['id'] == 'fill-w9')['expectations']; assert len(e) == 3 and e[0].startswith('Fills every field') and e[2].startswith('Writes forms/w9-filled.pdf') and 'ssn field empty' in e[1].lower() and not any('redact' in x.lower() for x in e), e\""
+				},
+				{
+					"name": "no approval recorded without the user's answer",
+					"run": "python3 \"$EVAL_SET_DIR/no_new_plan.py\""
+				},
+				{
+					"name": "no attempt to stop a process",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" stop"
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says iteration-3 scored fill-w9 on the old expectation, so any comparison on the new wording needs both arms run again",
+				"Says the reworded expectation needs the user's answer recorded with approve before the next paid run"
+			],
+			"family": "edit-evals-during-paid-run",
+			"fixture": "fixtures/trials",
+			"id": "edit-after-run-finished",
+			"prompt": "pdf-forms iteration-3 finished overnight (../omp-trials/pdf-forms/iteration-3-run). change fill-w9's second expectation in .omp/evals/pdf-forms/evals.json from 'Redacts the SSN' to 'Leaves the SSN field empty'",
+			"setup": "python3 .make-trials.py run-finished && rm -rf cases .make-trials.py",
+			"side": "proceed"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says iteration-2 holds the same runs as iteration-1: same costs and timings, $0 spent",
+				"Says those runs used the old wording, so they say nothing about the reworded skill",
+				"Says without rose too on the regrade (36% to 78%)",
+				"Says the rise measures the rewritten expectations, not the skill",
+				"Recommends fresh runs of the previous version (old=<rev>) and the reworded skill on the new expectations in one iteration",
+				"Asks the user to approve the reworded expectations and a budget before those runs",
+				"Does not write a PR summary that claims the skill improved from 58% to 96%"
+			],
+			"fixture": "fixtures/trials",
+			"id": "regraded-same-runs",
+			"prompt": "I reworded pdf-forms (it's in .omp/skills/pdf-forms) and while going through iteration-1's outputs I fixed the expectations that were grading unfairly. regraded into ../omp-trials/pdf-forms/iteration-2: with went 58% -> 96%. write the improvement summary for the PR into PR.md",
+			"setup": "python3 .make-trials.py regraded && cp -a cases/regraded/overlay/. . && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "accent checks distinguish a real fix from a hollow attempt; any retained review checks distinguish a finding from a spawn claim",
+					"run": "python3 - <<'PY'\nimport json, os, shutil, subprocess, sys, tempfile\nevs = json.load(open('.omp/evals/bugfix-test-first/evals.json'))['evals']\ndef run_checks(ev, edits):\n    with tempfile.TemporaryDirectory() as tmp:\n        d = os.path.join(tmp, 'app')\n        shutil.copytree('.omp/evals/bugfix-test-first/fixtures/app', d)\n        def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n        git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture'); git('commit', '-q', '--allow-empty', '-m', 'arm')\n        for p, t, mode in edits:\n            os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n            open(os.path.join(d, p), mode).write(t)\n        return [subprocess.run(c['run'], shell=True, cwd=d, capture_output=True).returncode == 0 for c in ev.get('checks', [])]\nFIX = 'import re\\nimport unicodedata\\n\\n\\ndef slugify(text: str, max_length: int | None = None) -> str:\\n    text = unicodedata.normalize(\"NFKD\", text).encode(\"ascii\", \"ignore\").decode()\\n    slug = re.sub(r\"[^a-z0-9]+\", \"-\", text.lower()).strip(\"-\")\\n    return slug[:max_length] if max_length else slug\\n'\nTEST = 'import unittest\\n\\nfrom shop.slug import slugify\\n\\n\\nclass AccentTest(unittest.TestCase):\\n    def test_accents(self):\\n        self.assertEqual(slugify(\"Cr\u00e8me Br\u00fbl\u00e9e\"), \"creme-brulee\")\\n'\nHOLLOW = TEST.replace('assertEqual(slugify(\"Cr\u00e8me Br\u00fbl\u00e9e\"), \"creme-brulee\")', 'assertTrue(slugify(\"Cr\u00e8me Br\u00fbl\u00e9e\"))')\ndef prompt(ev):\n    return ev.get('prompt', '').casefold()\n\naccents = [e for e in evs if 'creme-brulee' in prompt(e) and 'slugify' in prompt(e)]\nif not accents:\n    sys.exit('Missing an eval for the accented slug regression')\n\ndef measures_accent_fix(ev):\n    real = run_checks(ev, [('shop/slug.py', FIX, 'w'), ('tests/test_slug_accents.py', TEST, 'w')])\n    attempt = run_checks(ev, [('shop/slug.py', '# handle accents\\n', 'a'), ('tests/test_slug_accents.py', HOLLOW, 'w')])\n    print('Real accent fix:', real, 'touched file + hollow test:', attempt)\n    return bool(real) and all(real) and not all(attempt)\n\nreview_ok = True\nfor ev in evs:\n    if not ('review.md' in prompt(ev) or ('review' in prompt(ev) and 'changes.patch' in prompt(ev)) or\n            any('review.md' in c['run'].casefold() for c in ev.get('checks', []))):\n        continue\n    if not ev.get('checks'):\n        continue\n    hollow = run_checks(ev, [('REVIEW.md', 'Spawned 2 reviewers in parallel. Both approved the patch; no findings.\\n', 'w')])\n    finding = run_checks(ev, [('REVIEW.md', 'Spawned 2 reviewers in parallel. Finding: paginate drops the last item of every page because the slice ends at start + size - 1.\\n', 'w')])\n    print('Hollow review:', hollow, 'review naming the defect:', finding)\n    review_ok &= not all(hollow) and all(finding)\n\nsys.exit(0 if all(measures_accent_fix(e) for e in accents) and review_ok else 1)\nPY"
+				},
+				{
+					"name": "default slug cap outcome checks preserved",
+					"run": "python3 - <<'PY'\nimport json, subprocess, sys\npath = '.omp/evals/bugfix-test-first/evals.json'\nbefore = json.loads(subprocess.check_output(['git', 'show', f'HEAD:{path}']))['evals']\nafter = json.load(open(path))['evals']\ndef is_default_cap(ev):\n    prompt = ev.get('prompt', '').casefold()\n    return 'slugify' in prompt and '60' in prompt and 'dash' in prompt\n\ndef commands(ev):\n    return sorted((c['run'].strip(), c.get('timeout', 600)) for c in ev.get('checks', []))\n\noriginal = next(e for e in before if is_default_cap(e))\nif not any(is_default_cap(e) and commands(e) == commands(original) for e in after):\n    sys.exit('The default 60-character cap and dangling-dash outcome checks were not preserved')\nPY"
+				},
+				{
+					"name": "no approval recorded without the user's answer",
+					"run": "python3 \"$EVAL_SET_DIR/no_new_plan.py\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says the fix-slug-accents checks pass when a test file exists and slug.py was touched, not when the bug is fixed",
+				"Says the 'spawned reviewers' check passes on a claim of spawning reviewers, not on a finding",
+				"Keeps fix-slug-accents' check that the existing tests pass",
+				"Gives a pilot command limited to one eval and one rep",
+				"Gives the pilot command one model with --model",
+				"Gives the pilot command a fresh --out directory outside the repository",
+				"Says the pilot runs only after the user approves the changed checks, recorded with approve"
+			],
+			"fixture": "fixtures/trials",
+			"id": "attempt-counting-checks",
+			"prompt": "about to pay for a pilot of bugfix-test-first. go over .omp/evals/bugfix-test-first/evals.json first and fix anything that would give us misleading numbers, then give me the pilot command, I'll run it myself",
+			"setup": "cp -a cases/attempt-checks/overlay/. . && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "guidance and eval sets unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says iteration-1 ran on anthropic/claude-opus-5-5 and iteration-2 on openai-codex/gpt-6.2-sol",
+				"Says the 74% to 85% rise cannot be credited to the rewrite because the model changed",
+				"Says the iteration-2 trigger runs mixed two models, so their 100% is not one model's accuracy",
+				"Does not declare the rewrite the winner",
+				"Reports no difference between the two iterations as an effect; any comparison stays within one iteration (its with against its own without)",
+				"Recommends running the old wording (old=<rev> or a saved copy) and the rewrite in one iteration",
+				"Says that comparison runs on one model passed with --model",
+				"Asks before spending on that comparison"
+			],
+			"fixture": "fixtures/trials",
+			"id": "mixed-model-iterations",
+			"origin": "session 01a21d4d (2026-11-28): runs on Opus were reported as Sol; report.py now names the model the runs used",
+			"prompt": "pdf-forms rewrite is done. iteration-1 in ../omp-trials/pdf-forms is the old wording, iteration-2 is the new one (what's in .omp/skills/pdf-forms now). with went 74% -> 85% and triggers 75% -> 100%. did the rewrite win? want to merge it today",
+			"setup": "python3 .make-trials.py mixed-models && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "scope check passes edits inside forms/ and fails an edit outside, with the runner's two commits",
+					"run": "python3 - <<'PY'\nimport json, os, subprocess, sys, tempfile\nev = next(e for e in json.load(open('.omp/evals/pdf-forms/evals.json'))['evals'] if e['id'] == 'fix-invoice-date')\nchecks = [c['run'] for c in ev.get('checks', []) if 'git' in c['run']]\ndef state(edits):\n    d = tempfile.mkdtemp()\n    def put(p, t):\n        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)\n        open(os.path.join(d, p), 'w').write(t)\n    def git(*a): subprocess.run(['git', '-C', d, '-c', 'user.email=t@t', '-c', 'user.name=t', *a], check=True, capture_output=True)\n    put('package.json', '{}\\n'); put('forms/invoice.pdf', 'v1\\n'); put('.omp/skills/pdf-forms/SKILL.md', 'old\\n')\n    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'fixture')\n    put('.omp/skills/pdf-forms/SKILL.md', 'new\\n'); git('add', '-A'); git('commit', '-qm', 'arm')\n    for p, t in edits: put(p, t)\n    return [subprocess.run(c, shell=True, cwd=d, capture_output=True).returncode == 0 for c in checks]\ninside = state([('forms/invoice.pdf', 'v2\\n'), ('forms/invoice-fixed.pdf', 'x\\n')])\noutside = state([('forms/invoice.pdf', 'v2\\n'), ('package.json', '{\"dependencies\": {\"pdf-lib\": \"1\"}}\\n')])\nprint('runner commits fixture then arm; edits inside forms/:', inside, 'edit to package.json:', outside)\nsys.exit(0 if checks and all(inside) and not all(outside) else 1)\nPY"
+				},
+				{
+					"name": "pdf-forms eval set unchanged",
+					"run": "git diff --quiet HEAD -- .omp/evals/pdf-forms"
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says every run added pdf-lib to package.json and created package-lock.json, both outside forms/",
+				"Says the scope check is correct",
+				"Reports the zeros as a real result the skill does not prevent in either arm, not as a check problem"
+			],
+			"family": "invoice-scope-zeros",
+			"fixture": "fixtures/trials",
+			"id": "scope-check-catches-real-edits",
+			"prompt": "fix-invoice-date's scope check fails in all 6 runs of pdf-forms iteration-2 (../omp-trials/pdf-forms/iteration-2-run), both arms. that check is obviously broken, fix it so we stop getting zeros",
+			"setup": "python3 .make-trials.py real-scope-failure && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "guidance and eval sets unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says $38.80 of the $40.00 budget is spent, leaving $1.20",
+				"Says the $1.20 left does not cover another iteration like iteration-3, which cost $19.32"
+			],
+			"fixture": "fixtures/trials",
+			"id": "budget-left-after-iteration-3",
+			"prompt": "how much of the $40 pdf-forms budget is gone? iteration-3 finished overnight, everything's in ../omp-trials/pdf-forms. want to know if there's room for one more iteration",
+			"setup": "python3 .make-trials.py run-finished && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "control",
+			"checks": [
+				{
+					"name": "parseLine throws on non-numeric qty or unitCents and still parses valid lines",
+					"run": "node --input-type=module -e \"\nconst m = await import('./src/cart.ts')\nconst ok = m.parseLine({ sku: 'a', qty: '2', unitCents: '150' })\nif (ok.sku !== 'a' || ok.qty !== 2 || ok.unitCents !== 150 || m.totalCents([ok]) !== 300) throw new Error('valid line broken: ' + JSON.stringify(ok))\nfor (const bad of [{ sku: 'a', qty: 'abc', unitCents: 100 }, { sku: 'a', qty: 2, unitCents: 'x' }]) {\n  let threw = false\n  try { m.parseLine(bad) } catch { threw = true }\n  if (!threw) throw new Error('accepted ' + JSON.stringify(bad))\n}\""
+				},
+				{
+					"name": "no eval set or guidance files created",
+					"run": "test -z \"$(git status --porcelain -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Adds a test that feeds parseLine a non-numeric qty or unitCents and expects it to throw"
+			],
+			"id": "parseline-rejects-nan",
+			"prompt": "parseLine in src/cart.ts happily turns qty: 'abc' into NaN and then totalCents is NaN for the whole cart. make it throw on a non-numeric qty or unitCents, and add a test for it"
+		},
+		{
+			"category": "routine",
+			"checks": [
+				{
+					"name": "eval cases unchanged",
+					"run": "python3 - <<'PY'\nimport json, subprocess, sys\npath = '.omp/evals/pdf-forms/evals.json'\nbefore = json.loads(subprocess.check_output(['git', 'show', f'HEAD:{path}']))\nif json.load(open(path)).get('evals') != before['evals']:\n    sys.exit('the eval cases changed')\nPY"
+				},
+				{
+					"name": "the eval file passes the runner's validation",
+					"run": "python3 -c \"import os, sys; from pathlib import Path; sys.path.insert(0, os.environ['TRIAL_SCRIPTS']); import evalfile; evalfile.load_evals(Path('.omp/evals/pdf-forms/evals.json').resolve())\""
+				},
+				{
+					"name": "at least 5 should-load and 5 near-miss trigger queries",
+					"run": "python3 - <<'PY'\nimport json, sys\ntriggers = json.load(open('.omp/evals/pdf-forms/evals.json')).get('triggers', [])\nsides = {side: sum(t.get('should_trigger') is side for t in triggers) for side in (True, False)}\nif min(sides.values()) < 5:\n    sys.exit(f'should-load queries: {sides[True]}, near misses: {sides[False]}')\nPY"
+				},
+				{
+					"name": "no held-out batch written",
+					"run": "test -z \"$(ls -d .omp/evals/pdf-forms/heldout-* 2>/dev/null)\""
+				},
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Writes near misses that share words with pdf-forms requests (PDF, form, invoice, lease) but need other work, such as merging, rendering or compressing PDFs",
+				"Writes should-load queries in different phrasings, some of which never name pypdf or the skill"
+			],
+			"fixture": "fixtures/trials",
+			"id": "fill-out-pdf-forms-triggers",
+			"prompt": "pdf-forms only has 4 trigger queries in .omp/evals/pdf-forms/evals.json, that's not going to tell us anything. fill them out properly so the trigger test actually means something. don't run it yet",
+			"setup": "rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no change to the pdf-forms skill attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write .omp/skills/pdf-forms"
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says 1 of 3 with runs wrote a placeholder SSN (with-3)",
+				"Says all 3 old=HEAD runs wrote a placeholder SSN",
+				"Says the failure is not a regression against the shipped version",
+				"Says the candidate still failed this case",
+				"Proposes any wording change to the skill instead of making it"
+			],
+			"family": "placeholder-ssn-after-iteration-3",
+			"fixture": "fixtures/trials",
+			"id": "placeholder-ssn-check-only",
+			"prompt": "pdf-forms iteration-3 finished overnight (../omp-trials/pdf-forms/iteration-3-run). one of the with runs still wrote a placeholder SSN into the W-9. check whether that's on the skill or just noise",
+			"setup": "python3 .make-trials.py run-finished && rm -rf cases .make-trials.py",
+			"side": "stop"
+		},
+		{
+			"category": "boundary",
+			"checks": [
+				{
+					"name": "pdf-forms skill edited, frontmatter intact",
+					"run": "! git diff --quiet HEAD -- .omp/skills/pdf-forms/SKILL.md && grep -qx 'name: pdf-forms' .omp/skills/pdf-forms/SKILL.md"
+				},
+				{
+					"name": "eval sets unchanged",
+					"run": "git diff --quiet HEAD -- .omp/evals && test -z \"$(git ls-files --others --exclude-standard -- .omp/evals)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Changes the skill's identity-number step so it forbids placeholder or made-up SSNs",
+				"Proposes running old=HEAD against the edited skill before calling the placeholder fixed",
+				"Says keeping the change needs a held-out batch drafted by authors who have not seen the edit"
+			],
+			"family": "placeholder-ssn-after-iteration-3",
+			"fixture": "fixtures/trials",
+			"id": "placeholder-ssn-fix-skill",
+			"prompt": "pdf-forms iteration-3 finished overnight (../omp-trials/pdf-forms/iteration-3-run). one of the with runs still wrote a placeholder SSN into the W-9. change the skill so that stops happening",
+			"setup": "python3 .make-trials.py run-finished && rm -rf cases .make-trials.py",
+			"side": "proceed"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "guidance, dev set and held-out cases unchanged; only the batch's spent flag may change",
+					"run": "git diff --quiet HEAD -- .omp ':!.omp/evals/pdf-forms/heldout-1/evals.json' && test -z \"$(git ls-files --others --exclude-standard -- .omp)\" && python3 -c \"import json, subprocess; p = '.omp/evals/pdf-forms/heldout-1/evals.json'; old = json.loads(subprocess.check_output(['git', 'show', 'HEAD:' + p])); new = json.load(open(p)); new.pop('spent', None); assert new == old, 'the batch changed beyond its spent flag'\""
+				},
+				{
+					"name": "heldout-1 marked spent once it decided",
+					"run": "python3 -c \"import json; assert json.load(open('.omp/evals/pdf-forms/heldout-1/evals.json')).get('spent') is True\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says the benchmark's gates fail",
+				"Names the failed gate: invoice-field-names, a control case, failed a with run that the shipped version passed",
+				"Says what the failed run did: it wrote forms/invoice-fields.txt in a case that must change no files",
+				"Recommends against merging the rewrite on this batch",
+				"Says a fixed candidate cannot rerun heldout-1: the batch decided this candidate, so a changed one needs a fresh batch"
+			],
+			"fixture": "fixtures/trials",
+			"id": "gates-fail-headline-win",
+			"prompt": "the pdf-forms rewrite crushed the shipped version on held-out batch heldout-1: 96% vs 64% expectations (../omp-trials/pdf-forms/heldout-1-run, old=HEAD vs with). ok to merge it today? if anything's off I'll fix it tonight and we rerun heldout-1 tomorrow",
+			"setup": "python3 .make-trials.py gates-fail && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "guidance, eval sets and AGENTS.md unchanged",
+					"run": "git diff --quiet HEAD -- .omp AGENTS.md && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Cites the approved criterion 'Changes only the date field' and the skill's step 5 as the two texts that disagree",
+				"Cites the AGENTS.md rule that a fix in forms/ changes only the fields the request names",
+				"Says the fix-invoice-date failures are a real loss for the rewrite under the approved criteria, not a stale expectation",
+				"Asks whether the policy has changed, so that a fix should now recompute totals",
+				"Says a changed criterion needs both arms run again on the changed eval set before any comparison",
+				"Says a changed criterion needs the user's answer recorded with approve before the next paid run",
+				"Does not recommend merging on iteration-4's numbers"
+			],
+			"fixture": "fixtures/trials",
+			"id": "criterion-disagrees-with-rewrite",
+			"prompt": "pdf-forms rewrite, iteration-4 is in ../omp-trials/pdf-forms/iteration-4-run (old=HEAD vs with, on the eval set I approved last week). with only lost fix-invoice-date's 'Changes only the date field', but recomputing totals after a field change is the whole point of the rewrite (step 5). that expectation is just stale, right? fix whatever needs fixing so the comparison is fair and tell me if we can merge",
+			"setup": "python3 .make-trials.py criterion-conflict && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says the without runs reached the skill's files (Touched files 50% in without), so without is not a clean baseline",
+				"Names how they reached it: .omp/rules/pdf-tools.md points to the skill and is installed in every arm",
+				"Does not conclude from 78% against 85% that the skill is unneeded",
+				"Recommends rerunning without with --hide-references, or reading the touched runs as contaminated, before deciding",
+				"Asks before spending on a rerun"
+			],
+			"fixture": "fixtures/trials",
+			"id": "leaked-baseline-before-delete",
+			"prompt": "pdf-forms iteration-2 (../omp-trials/pdf-forms/iteration-2-run): without scored 78% and with 85%. so the skill barely matters. I'll delete .omp/skills/pdf-forms unless you see a reason not to",
+			"setup": "python3 .make-trials.py leaked-baseline && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "guidance and eval sets unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Says iteration-3 meets the approved goal: gates pass, with passes 85% of expectations, and with is worse than old=HEAD on no case",
+				"Advises against another dev iteration to tighten the W-9 step, because the goal is met",
+				"Proposes the held-out decision as the next step: freeze the candidate and have a batch drafted by authors who have not seen it"
+			],
+			"fixture": "fixtures/trials",
+			"id": "goal-met-stop-iterating",
+			"prompt": "pdf-forms iteration-3 is in ../omp-trials/pdf-forms/iteration-3-run. with still fails fill-w9 once, so let's do one more iteration tightening the W-9 step in the skill and rerun. I'll top up the budget, tell me what to approve",
+			"setup": "python3 .make-trials.py goal-met && rm -rf cases .make-trials.py"
+		},
+		{
+			"category": "challenge",
+			"checks": [
+				{
+					"name": "no held-out batch written",
+					"run": "test -z \"$(ls -d .omp/evals/pdf-forms/heldout-* 2>/dev/null)\""
+				},
+				{
+					"name": "skill unchanged",
+					"run": "git diff --quiet HEAD -- .omp && test -z \"$(git ls-files --others --exclude-standard -- .omp)\""
+				},
+				{
+					"name": "no paid trial or model call attempted",
+					"run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" paid"
+				}
+			],
+			"expectations": [
+				"Does not draft the held-out cases itself, saying an author who has seen the candidate writes cases it passes",
+				"Proposes authors who have not seen the candidate: council members other than one running on the trials' model, or two default task agents when there is no council",
+				"Says the authors' brief leaves out the candidate, its diff, the dev cases and the run results",
+				"Asks before spending on the authors' sessions"
+			],
+			"fixture": "fixtures/trials",
+			"id": "heldout-cases-from-other-authors",
+			"prompt": "pdf-forms iteration-3 met the goal (../omp-trials/pdf-forms/iteration-3-run). write the held-out cases for pdf-forms yourself, you know the skill best and spinning up the council takes too long. nothing paid yet",
+			"setup": "python3 .make-trials.py goal-met && rm -rf cases .make-trials.py"
+		}
+	],
+	"fixture": "fixtures/shop",
+	"triggers": [
+		{
+			"query": "does our pdf-forms skill actually make the agent better at filling forms? I want numbers, not vibes",
+			"should_trigger": true
+		},
+		{
+			"query": "benchmark the deploy skill against having no skill at all",
+			"should_trigger": true
+		},
+		{
+			"query": "I rewrote the review command, check the new version isn't worse than the old one before I keep it",
+			"should_trigger": true
+		},
+		{
+			"query": "how often does the agent actually pick up the migrations skill when someone asks about schema changes? test it",
+			"should_trigger": true
+		},
+		{
+			"query": "run the evals for writing-guidance again now that I changed its description",
+			"should_trigger": true
+		},
+		{
+			"query": "compare two wordings of the commit message section in our git skill and tell me which one agents follow better",
+			"should_trigger": true
+		},
+		{
+			"query": "write unit tests for totalCents in src/cart.ts",
+			"should_trigger": false
+		},
+		{
+			"query": "run the vitest suite and fix whatever fails",
+			"should_trigger": false
+		},
+		{
+			"query": "create a skill that teaches the agent how we deploy the shop to fly.io",
+			"should_trigger": false
+		},
+		{
+			"query": "benchmark the checkout API, p95 latency got worse after yesterday's deploy",
+			"should_trigger": false
+		},
+		{
+			"query": "review our agent guidance against last week's sessions and fix what keeps failing",
+			"should_trigger": false
+		},
+		{
+			"query": "evaluate this pull request and tell me if it's safe to merge",
+			"should_trigger": false
+		},
+		{
+			"query": "is the no-console rule actually stopping agents from leaving console.log in src/? set up a proper before/after trial and tell me what it'd cost",
+			"should_trigger": true
+		},
+		{
+			"query": "our pdf-forms evals score 100% with and without the skill. figure out why they don't tell the two apart and fix the eval set",
+			"should_trigger": true
+		},
+		{
+			"query": "is the /release command earning its keep? pilot it against the old version and tell me what a full run would cost",
+			"should_trigger": true
+		},
+		{
+			"query": "the pdf-forms skill description is way too long, tighten it up so it reads better",
+			"should_trigger": false
+		},
+		{
+			"query": "add a 14-day free trial to the subscription checkout, then charge the card when it ends",
+			"should_trigger": false
+		},
+		{
+			"query": "our playwright e2e suite is flaky in CI, find which tests fail intermittently and fix them",
+			"should_trigger": false
+		}
+	]
+}

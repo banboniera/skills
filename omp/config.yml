@@ -102,10 +102,10 @@ modelRoles:
   plan: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:high
   smol: openai-codex/gpt-6.2-sol:medium
-  task: openai-codex/gpt-6.2-sol
+  task: anthropic/claude-opus-5-5
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.1-terra
-  judge: openrouter/perplexity/pplx-decider-v1.3:free
+  judge: openrouter/liquid/d1.3-ultra
   memory: openrouter/nvidia/nemotron-3.5-super-vl:free
   widget: openrouter/nvidia/nemotron-3.5-lightning:free
   web: web/exa
@@ -139,8 +139,8 @@ retry:
     widget:
       - openai-codex/gpt-6.2-sol:low
     judge:
-      - openrouter/liquid/d1.2-ultra
-      - openrouter/typesafe/jev-1.14
+      - openrouter/perplexity/pplx-decider-v1.3:free
+      - openrouter/baseten/bison-1
     advisor:
       - anthropic/claude-opus-5-5:medium
     web:

@@ -1,5 +1,3 @@
-"""Tests for guidance.py."""
-
 import argparse
 import contextlib
 import io
@@ -41,6 +39,18 @@ class TargetKind(unittest.TestCase):
             )
             with self.assertRaises(SystemExit):
                 guidance.target_kind(write(root / "notes/x.md", "x"))
+
+    def test_project_context_names_do_not_change_rule_or_command_targets(self) -> None:
+        for path in ("AGENTS.md", ".claude/CLAUDE.md", ".omp/RULES.md", "WATCHDOG.md"):
+            with self.subTest(path=path):
+                target = Path(path)
+                self.assertEqual(guidance.target_kind(target), ("context", target.name))
+        self.assertEqual(
+            guidance.target_kind(Path(".omp/rules/AGENTS.md")), ("rule", "AGENTS")
+        )
+        self.assertEqual(
+            guidance.target_kind(Path(".omp/commands/RULES.md")), ("command", "RULES")
+        )
 
     def test_triggered_rule(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -172,7 +182,9 @@ class Install(unittest.TestCase):
         self.assertFalse((self.arm_dir / "skills/pdf").exists())
         self.assertFalse((self.arm_dir / "skills/linker").exists())
         self.assertTrue((self.arm_dir / "skills/other").exists())
-        self.assertEqual(overlay["disabledExtensions"], ["skill:old", "skill:pdf"])
+        self.assertEqual(
+            overlay["disabledExtensions"], ["skill:old", "skill:pdf", "skill:linker"]
+        )
         self.assertEqual(overlay["ttsr"], {"disabledRules": ["r0", "points-at-pdf"]})
 
     def test_rule_arms(self) -> None:
@@ -198,6 +210,36 @@ class Install(unittest.TestCase):
         self.assertEqual(
             overlay["disabledExtensions"], ["skill:old", "slash-command:verify"]
         )
+
+    def test_context_install_replaces_and_removes_a_link_not_its_referent(self) -> None:
+        rel = Path(".omp/AGENTS.md")
+        dest = self.work / rel
+        dest.parent.mkdir()
+        original = write(self.work / "shared.md", "keep this")
+        dest.symlink_to(original)
+        source = write(Path(self.tmp.name) / "candidate.md", "candidate")
+        source.write_bytes(b"candidate\r\n")
+        for version in (source, None):
+            with self.subTest(version=version):
+                arm = guidance.Arm("context", rel.name, version, project=rel)
+                guidance.install(
+                    arm, self.work, self.arm_dir, self.user_skills, self.base
+                )
+                self.assertFalse(dest.is_symlink())
+                if version is None:
+                    self.assertFalse(dest.exists())
+                else:
+                    self.assertEqual(dest.read_bytes(), b"candidate\r\n")
+                self.assertEqual(original.read_text(), "keep this")
+
+    def test_context_install_refuses_a_parent_symlink(self) -> None:
+        shared = Path(self.tmp.name) / "shared"
+        original = write(shared / "AGENTS.md", "keep this")
+        (self.work / ".omp").symlink_to(shared, target_is_directory=True)
+        arm = guidance.Arm("context", "AGENTS.md", None, project=Path(".omp/AGENTS.md"))
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            guidance.install(arm, self.work, self.arm_dir, self.user_skills, self.base)
+        self.assertEqual(original.read_text(), "keep this")
 
     def test_every_arm_turns_the_users_mcp_servers_off(self) -> None:
         write(

@@ -1,5 +1,3 @@
-"""Tests for trial_sessions.py."""
-
 import tempfile
 import unittest
 from decimal import Decimal

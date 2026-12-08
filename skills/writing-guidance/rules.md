@@ -19,9 +19,9 @@ project rule replaces the user rule of that name.
   `astCondition` can both stop the call before it runs. A `question` is judged
   after the output, so it cannot prevent the action; it costs a judge call per
   in-scope output, and with `ttsr.judge: auto` it is judged only when the
-  `judge` role resolves to a native judgment API (TypeSafe, OpenRouter, OpenAI
-  or Google Decisions): check `omp config get modelRoles`, or use a
-  `condition`. Prefilter a `question` with `condition` and `scope`.
+  `judge` role resolves to an eligible native judge: check the effective
+  `ttsr.judge` and `omp config get modelRoles` for the installed version, or
+  use a `condition`. Prefilter a `question` with `condition` and `scope`.
 - `scope`: `text`, `thinking`, `tool` or `tool:<name>(<glob>)`, comma-separated;
   without it the rule watches prose and all tool arguments. A `condition` that
   looks like a glob becomes an edit/write scope, so write scopes explicitly.

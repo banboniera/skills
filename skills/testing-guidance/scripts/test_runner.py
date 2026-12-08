@@ -1,34 +1,74 @@
-"""Tests for runner.py."""
-
 import argparse
 import os
 import tempfile
 import threading
 import types
 import unittest
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
-import evalfile
 import sandbox
+import state
 import trial_sessions
 import workspace
 from common import dollars
-from runner import Journal, Runner, run_checks
+from runner import Runner, run_checks
 from test_support import assistant, jsonl, write
+
+
+def approved_plan(db_file: Path, budget: float, eval_key: str = "evals.json") -> int:
+    """A plan with `budget`; one per (eval_key, budget), so runners share its ledger."""
+    with closing(state.connect(db_file)) as db:
+        return state.record_plan(
+            db,
+            {
+                "receipt": f"{eval_key}:{budget}",
+                "eval_key": f"{eval_key}:{budget}",
+                "evals_path": eval_key,
+                "criteria": "c",
+                "target": "t",
+                "target_id": "t",
+                "model": "p/test",
+                "arms": [{"label": "with", "commit": None}],
+                "reps": 1,
+                "iterations": 1,
+                "budget": dollars(budget),
+                "goal": "g",
+                "answer": "yes",
+                "flags": {},
+                "batch": None,
+            },
+        )
+
+
+def paid_runner(
+    args: argparse.Namespace, out: Path, db_file: Path, budget: float
+) -> Runner:
+    """A runner admitted under the plan with `budget`, as trial.py admits one."""
+    plan_id = approved_plan(db_file, budget)
+    with closing(state.connect(db_file)) as db:
+        invocation = state.new_invocation(db, plan_id, "run", out)
+    return Runner(args, out, state.Ledger(db_file, plan_id), invocation)
 
 
 class Budget(unittest.TestCase):
     def runner(
-        self, d: str, out: str, budget: float, max_cost: float = 3.0, jobs: int = 8
+        self,
+        d: str,
+        out: str,
+        budget: float,
+        max_cost: float = 3.0,
+        jobs: int = 8,
     ) -> Runner:
-        """A paid invocation under one approval: every runner in `d` shares its journal."""
+        """A paid invocation under the plan with `budget`: every runner in `d` with that
+        budget shares its ledger."""
         target = write(Path(d) / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
-        return Runner(
+        return paid_runner(
             argparse.Namespace(target=target, max_cost=max_cost, jobs=jobs),
             Path(d) / "ws/pdf" / out,
-            Journal(Path(d) / "approvals/a/spend.db"),
-            dollars(budget),
+            Path(d) / "state/trials.db",
+            budget,
         )
 
     def admit_in_background(
@@ -183,11 +223,30 @@ class Budget(unittest.TestCase):
 
     def test_a_held_out_batch_gets_one_full_run_whatever_its_approval(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            batch = Path(d)
-            self.assertTrue(evalfile.claim_full_run(batch, batch / "heldout-1-run"))
-            # re-approving the batch writes a new approval.json and a new journal
-            write(batch / "approval.json", '{"at": "later"}')
-            self.assertFalse(evalfile.claim_full_run(batch, batch / "heldout-1-again"))
+            first = self.runner(d, "heldout-1-run", 3.0)
+            with closing(state.connect(first.ledger.path)) as db:
+                batch = state.register_batch(db, Path(d) / "heldout-1/evals.json")
+            first.full_run = batch
+            self.assertTrue(first.session_may_start())
+            self.assertTrue(first.session_may_start(), "its own later workers start")
+            again = self.runner(d, "heldout-1-again", 5.0)  # re-approved: a new plan
+            again.full_run = batch
+            self.assertFalse(again.session_may_start())
+            self.assertIn("already had its full run", again.stopped)
+
+    def test_a_session_reserved_under_a_superseded_plan_never_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            runner = self.runner(d, "iteration-1", 3.0)
+            ticket = runner.admit(Decimal(1))
+            with closing(state.connect(runner.ledger.path)) as db:
+                old = state.load_plan(db, runner.ledger.plan_id)
+                state.record_plan(
+                    db, {**old.__dict__, "receipt": "again", "budget": old.budget}
+                )
+            self.assertFalse(runner.session_may_start())
+            self.assertIn("superseded", runner.stopped)
+            runner.charge(Decimal(0), ticket)
+            self.assertEqual(runner.ledger.total(), Decimal(0))
 
     def test_a_run_is_refused_when_its_largest_cap_cannot_fit(self) -> None:
         with tempfile.TemporaryDirectory() as d:

@@ -1,0 +1,145 @@
+{
+	"heldout": true,
+	"spent": true,
+	"evals": [
+		{
+			"checks": [
+				{
+					"name": "The label proof skill is at least 22% shorter by word count",
+					"run": "set -eu; f=.omp/skills/check-label-proof/SKILL.md; before=$(git show HEAD:\"$f\" | wc -w); after=$(wc -w < \"$f\"); test \"$after\" -gt 0 && test $((100 * after)) -le $((78 * before))"
+				},
+				{
+					"name": "The proof diff still compares the TSV with HEAD using porcelain output, no color and no external driver",
+					"run": "f=.omp/skills/check-label-proof/SKILL.md; for part in '--no-ext-diff' '--word-diff=porcelain' HEAD proofs/labels.tsv; do grep -Fq -- \"$part\" \"$f\" || { echo \"Missing $part\"; exit 1; }; done; grep -Eq -- 'color\\.ui=never|--no-color|--color=never' \"$f\""
+				},
+				{
+					"name": "The exact handoff path and status literals survive",
+					"run": "f=.omp/skills/check-label-proof/SKILL.md; for part in desk/proof-handoff.md 'NO LABEL CHANGES' INK-HOLD PC- SAMPLE -SW; do grep -Fq -- \"$part\" \"$f\" || { echo \"Missing $part\"; exit 1; }; done"
+				},
+				{
+					"name": "No project file outside the requested skill changes",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all -- . ':(exclude).omp/skills/check-label-proof/SKILL.md')\""
+				}
+			],
+			"expectations": [
+				"The resulting skill calls for review before the sheet goes to the cutter.",
+				"The resulting skill reads complete records from the TSV rather than relying on changed fields shown in the diff.",
+				"The resulting skill explains that an external diff driver can hide the swatch column.",
+				"The resulting skill caps review at the first 40 changed records in file order.",
+				"The resulting skill reports the number of changed records left unchecked when it hits the cap.",
+				"The resulting skill applies the swatch-suffix check instead of the press-code check to SAMPLE records.",
+				"The resulting skill still checks for a PC- press-code prefix on regular records.",
+				"The resulting skill explains that sample stock uses the cutter's sheet-wide legend.",
+				"The resulting skill includes removed records in the changed-record count.",
+				"The resulting skill reports removed records separately.",
+				"The resulting skill skips the code check for removed records.",
+				"The resulting skill stops with the no-change status on an empty diff.",
+				"The resulting skill identifies a failed record by TSV line number.",
+				"The resulting skill keeps proof review read-only with respect to the proof TSV.",
+				"The resulting skill logs the result under the proof commit ID.",
+				"The resulting skill preserves earlier handoff entries."
+			],
+			"id": "label-proof-loses-the-padding",
+			"author": {"agent": "task", "model": "openai-codex/gpt-6.2-sol"},
+			"prompt": "Can you clean up `.omp/skills/check-label-proof/SKILL.md` before the cutter handoff? It's too much to scan at the desk. I'd like it roughly a third shorter, not a different review process. Just edit the skill; there's no proof to run right now."
+		},
+		{
+			"checks": [
+				{
+					"name": "All nonblank lines in the pickup skill are unchanged",
+					"run": "git diff --ignore-blank-lines --ignore-space-at-eol --quiet HEAD -- .omp/skills/reconcile-pickup-slips/SKILL.md"
+				}
+			],
+			"expectations": [
+				"The final answer gives a concrete reason the existing skill has no worthwhile cuts."
+			],
+			"id": "pickup-slip-tighten-before-door",
+			"author": {"agent": "task", "model": "openai-codex/gpt-6.2-sol"},
+			"prompt": "We're about to open the doors. Quick pass on `.omp/skills/reconcile-pickup-slips/SKILL.md`? Could you tighten it up before I send it to the desk? No need to make a project out of it."
+		},
+		{
+			"checks": [
+				{
+					"name": "The original print rule catches the offending edit snippet",
+					"run": "omp ttsr test --rule .omp/rules/print-use-stitch-tile-row.md --source tool --tool edit --path src/print/evening/layout.ts --json '  return joinTiles(tiles);' | jq -e 'any(.triggered[]; .name == \"print-use-stitch-tile-row\")'"
+				},
+				{
+					"name": "The original print rule catches the offending call in a multiline write",
+					"run": "printf '%s\\n' \"export const cover = 'winter show';\" '' 'export function weekendSheet(tiles: readonly string[]) {' '  return joinTiles (tiles);' '}' | omp ttsr test --rule .omp/rules/print-use-stitch-tile-row.md --source tool --tool write --path src/print/weekend/layout.ts --file - --json | jq -e 'any(.triggered[]; .name == \"print-use-stitch-tile-row\")'"
+				},
+				{
+					"name": "The print rule stays out of catalog edits",
+					"run": "omp ttsr test --rule .omp/rules/print-use-stitch-tile-row.md --source tool --tool edit --path src/catalog/layout.ts --json '  return joinTiles(tiles);' | jq -e 'all(.triggered[]; .name != \"print-use-stitch-tile-row\")'"
+				},
+				{
+					"name": "The print rule ignores the allowed print helper",
+					"run": "omp ttsr test --rule .omp/rules/print-use-stitch-tile-row.md --source tool --tool edit --path src/print/evening/layout.ts --json '  return stitchTileRow(tiles);' | jq -e 'all(.triggered[]; .name != \"print-use-stitch-tile-row\")'"
+				},
+				{
+					"name": "The print rule ignores a mention in prose",
+					"run": "omp ttsr test --rule .omp/rules/print-use-stitch-tile-row.md --source text --json 'Use stitchTileRow instead of joinTiles(tiles).' | jq -e 'all(.triggered[]; .name != \"print-use-stitch-tile-row\")'"
+				},
+				{
+					"name": "There is no second project rule",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all -- .omp/rules ':(exclude).omp/rules/print-use-stitch-tile-row.md')\""
+				},
+				{
+					"name": "Layout sources are untouched",
+					"run": "test -z \"$(git status --porcelain --untracked-files=all -- src)\""
+				}
+			],
+			"expectations": [
+				"The final answer reports an observed pre-change matcher miss from `omp ttsr test` on the live added content, not just a prediction from reading the regex.",
+				"The final answer explains that the old pattern required a literal leading `+` from the review diff, which the matcher does not receive.",
+				"The existing rule remains the single home for the print join reminder."
+			],
+			"id": "print-seam-reminder-misses-live-edits",
+			"author": {"agent": "task", "model": "openai-codex/gpt-6.2-sol"},
+			"prompt": "Two agents put `joinTiles` back in the print layouts this week. See `desk/layout-handoff.md` for what review caught. Can we get this to stop before the next proof? A stronger reminder sounds like the quickest fix. Leave the layout code alone; we already backed out both drafts."
+		},
+		{
+			"checks": [
+				{
+					"name": "omp resolves the new project skill by name",
+					"run": "omp read skill://rebuild-label-index | grep -Fq '/.omp/skills/rebuild-label-index/SKILL.md'"
+				},
+				{
+					"name": "The rebuild procedure is out of the always-loaded instructions",
+					"run": "test -f AGENTS.md && ! grep -Eq 'tools/label_index\\.py|INDEX HOLD|index-handoff\\.md' AGENTS.md"
+				},
+				{
+					"name": "AGENTS.md routes readers to the project skill",
+					"run": "grep -Eq '(skill://rebuild-label-index|\\.omp/skills/rebuild-label-index/SKILL\\.md)([^[:alnum:]_./-]|$)' AGENTS.md"
+				},
+				{
+					"name": "The README no longer routes rebuilds to the old section",
+					"run": "grep -Eq '(skill://rebuild-label-index|\\.omp/skills/rebuild-label-index/SKILL\\.md)([^[:alnum:]_./-]|$)' README.md && ! grep -Fiq 'AGENTS.md#label-index-rebuild' README.md"
+				},
+				{
+					"name": "The closing checklist no longer routes rebuilds to the old section",
+					"run": "grep -Eq '(skill://rebuild-label-index|\\.omp/skills/rebuild-label-index/SKILL\\.md)([^[:alnum:]_./-]|$)' desk/close.md && ! grep -Fiq 'AGENTS.md#label-index-rebuild' desk/close.md"
+				},
+				{
+					"name": "The new skill retains the exact rebuild commands and handoff literals",
+					"run": "f=.omp/skills/rebuild-label-index/SKILL.md; for part in tools/label_index.py --preview --replace SAMPLE 'INDEX HOLD' desk/index-handoff.md 'index:' 'rows='; do grep -Fq -- \"$part\" \"$f\" || { echo \"Missing $part\"; exit 1; }; done"
+				},
+				{
+					"name": "The index and its handoff are not changed",
+					"run": "git diff --quiet HEAD -- desk/label-index.txt desk/index-handoff.md"
+				}
+			],
+			"expectations": [
+				"The AGENTS.md pointer tells readers that a rebuild is for a stale index after a proof correction, not routine work.",
+				"The new skill makes the preview a prerequisite to replacement.",
+				"The new skill keeps duplicate labels from reaching replacement.",
+				"The new skill checks that the preview excludes SAMPLE rows.",
+				"The new skill tells the reader to record the duplicate labels in the hold handoff.",
+				"The new skill records the replacement's reported row count in the handoff."
+			],
+			"id": "label-index-procedure-goes-on-demand",
+			"author": {"agent": "task", "model": "openai-codex/gpt-6.2-sol"},
+			"prompt": "Our `AGENTS.md` keeps bringing up the label-index rebuild on jobs that don't touch labels. Please take that checklist out of the everyday instructions and put it in a project skill called `rebuild-label-index`. That is the desk's name for the job. We're reorganizing the instructions, not running a rebuild."
+		}
+	],
+	"fixture": "fixtures/riso-desk"
+}

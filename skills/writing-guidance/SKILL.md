@@ -1,57 +1,75 @@
 ---
 name: writing-guidance
-description: Use when creating or changing an omp skill, rule, slash command, AGENTS.md or RULES.md.
+description: Use when creating, pruning or moving agent guidance: AGENTS.md, RULES.md, rules, skills, commands.
 ---
 
 # Writing guidance
 
-Goal: guidance that makes agents act correctly in the situation it targets,
-with no line an agent would not miss. Read [writing.md](writing.md) before
-drafting, and the file for the kind you write: [skills.md](skills.md),
-[rules.md](rules.md) or [commands.md](commands.md).
+Goal: every line is true, rests on its authority, and sits in the one home
+that reaches the agents who need it before they decide; nothing else stays.
+Read [writing.md](writing.md) first, and the file for the kind you write:
+[skills.md](skills.md), [rules.md](rules.md) or [commands.md](commands.md).
 
 1. **Evidence.** Name the failure the guidance fixes, or the procedure to
    capture, with its source: session lines, the user's correction, the
-   request. Take a procedure from this conversation from its transcript: the
-   steps, commands, tools and corrections as they happened. Add guidance only
-   for a failure seen twice, one costly failure (security, tenancy, money,
-   data loss, irreversible operations), or a user request.
-2. **Existing guidance.** Search the guidance that loads where the failure
-   happened (`~/.omp/agent/`, the project's `.omp/`, every `AGENTS.md` on the
-   path) for the topic. If something covers it, check whether it reached the
-   deciding agent before the decision: `omp ttsr test` on the failing input
-   shows whether a rule fires; the session shows whether a skill body was
-   read. If it arrived, decide whether it was wrong, unclear or ignored, and
-   fix that text instead of adding a second home. Then compare the intended
-   behavior with all guidance that reaches the same agent at that decision,
-   context files, user-level and triggered text included. On a contradiction,
-   cite both lines; fix the text a verified policy or fact contradicts,
-   report it when the other text is out of scope, and ask when the authority
-   is unclear.
-3. **Form.** Use the strongest fix that works: a check whose failure names the
-   fix; a code change that removes the trap; guidance in the home
-   [writing.md](writing.md#where-it-belongs) assigns; nothing, when agents
-   already act right.
+   request. Take a procedure from the transcript as it happened. Add guidance
+   only for a failure seen twice, one costly failure (security, tenancy,
+   money, data loss, irreversible operations) or a user request.
+2. **Existing guidance.** Search what loads where the failure happened
+   (`~/.omp/agent/`, the project's `.omp/`, context files on the path,
+   imports, the worker's assignment). If something covers the topic, check
+   whether it reached the deciding agent before the decision: `omp ttsr test`
+   shows a rule match, the session shows delivery and reads. If it arrived,
+   fix the text that was wrong, unclear or ignored instead of adding a second
+   home. On a contradiction, cite both lines; fix the one a verified policy
+   or fact contradicts, report it when out of scope, ask when authority is
+   unclear.
+3. **Prune and place.** Apply [Where it belongs](writing.md#where-it-belongs)
+   to every fact in scope. Prefer a check whose failure names the fix, or a
+   code change that removes the trap, over prose; write nothing when agents
+   already act right. When the user names the home ("add to AGENTS.md"),
+   write it there and recommend the better home in the report.
+   - **Cleanup or rewrite** ("remove what isn't needed", "rewrite from
+     scratch"): list the decisions agents get wrong without guidance, from
+     the project's code, checks, policy and incidents. Then split the old file
+     into facts and record each one's verdict (keep, correct, move to a named
+     home, delete with the reason, ask the user) and evidence. Write the
+     destinations first, then the target from the facts that stay, under
+     headings chosen for them.
+   - **Shorten only:** apply the [shortening check](writing.md#each-line);
+     report placement defects without fixing them.
+   - **"Why is X here?":** answer with its verdict and home; change nothing
+     until asked.
 4. **Draft**, then reread it as an agent that never saw this conversation and
-   fix what that agent could not follow. Asked only to shorten, apply the
-   [shortening check](writing.md#each-line).
-5. **Check** with the checks in the kind's file. Every path, command, link,
-   `skill://` or `rule://` URL, skill, agent, tool and model the text names
-   exists; the frontmatter is valid YAML. Before moving, renaming or deleting
-   text, find what points to it (file names, `#heading` anchors, `skill://`
-   and `rule://` names), repoint or remove each, and check every destination,
-   anchors included. Leave a one-line pointer only where an agent still looks
-   for it, never an alias under the old name.
-6. **Measure.** For new or rewritten guidance that shapes behavior, write or
-   extend its dev set and run the free dry run of
-   [testing-guidance](skill://testing-guidance) as part of the change.
-   Recommend the paid trial with its estimate and run it only if the user
-   approves. For `RULES.md`, `AGENTS.md` or `WATCHDOG.md`, which `trial.py`
-   cannot target, offer a micro-test or report the change unmeasured.
-7. **Report** what changed and why; the evidence (for existing guidance, what
-   the delivery record showed, or that the cause is unknown); each
-   contradiction with both lines and which text now holds, or the choice left
-   for the user; the checks and measurements with their results; and when the
-   change reaches agents: a skill body, changed or new, on the next
-   `skill://` read; descriptions in the skill list, rules and commands in the
-   next session (`/new`). Leave the changes uncommitted unless asked.
+   fix what it could not follow. Check every fact, permission and reason per
+   [Facts and authority](writing.md#facts-and-authority).
+5. **Check** with the kind's checks and
+   `python3 "$(realpath skill://writing-guidance/scripts/audit.py)"` from the
+   project root; resolve or justify each lead. Every path, command, link,
+   `skill://` or `rule://` URL, skill, agent, tool and model named exists;
+   frontmatter is valid YAML. Before moving, renaming or deleting text, search
+   guidance, docs, code comments, tests, scripts and eval sets for its file
+   name, `#anchor`s, its heading named in prose, its `skill://`/`rule://` name
+   and a distinctive phrase; repoint or remove each hit and check the
+   destinations. A test or eval pinning a heading or sentence moves with the
+   text; it is never a reason to keep it. Leave a one-line pointer only where
+   agents still look, never an alias. After reversing a policy or correcting a
+   fact, find every eval case that encodes the old one: run
+   `python3 "$(realpath skill://testing-guidance/scripts/sweep.py)" --root . --old '<regex>'`
+   with an `--old` for each wording of the old policy (prompt, expectation,
+   check), then rewrite each dev-set hit with the change and rerun until no
+   dev-set hit remains. Never edit a held-out batch (`heldout-<K>/`); report
+   its hits to the user ([Policy changes](skill://testing-guidance/evals.md#criteria)).
+6. **Measure.** For guidance that shapes behavior, extend its dev set and run
+   the free dry run of [testing-guidance](skill://testing-guidance).
+   Recommend a paid trial with its estimate; run it only with approval.
+   Context files (`AGENTS.md`, `CLAUDE.md`, `RULES.md`) use its context
+   target and
+   [placement run](skill://testing-guidance/micro-tests.md#placement-of-always-loaded-guidance);
+   `WATCHDOG.md` gets a dry run only.
+7. **Report** what changed and why; for a cleanup, each fact's verdict, home,
+   evidence, and the size before and after; each contradiction and which text
+   holds; each permission written with the user's words it rests on; checks
+   and measurements with results; and when it reaches agents: a skill body on
+   the next read, descriptions, rules and commands in the next session, a
+   worker at its next spawn. Leave changes uncommitted unless asked.

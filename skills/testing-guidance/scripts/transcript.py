@@ -82,9 +82,11 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import copy
 import fnmatch
 import itertools
 import json
+import math
 import os
 import posixpath
 import re
@@ -160,6 +162,38 @@ FD_VALUES = words(
 # Read-only programs whose options or operands name a file they write.
 OUTPUT_OPTIONS = flag_table("tree:-o less:-o,-O,--log-file,--LOG-FILE")
 XXD_VALUES = words("-c -cols -g -groupsize -l -len -s -seek -o -offset -n -name -R")
+# sqlite3 options that take a value; -cmd's value is SQL
+SQLITE_VALUES = words(
+    "-cmd --cmd -init --init -separator --separator -newline --newline -nullvalue --nullvalue "
+    "-escape --escape -lookaside --lookaside -maxsize --maxsize -mmap --mmap -pagecache "
+    "--pagecache -heap --heap -vfs --vfs"
+)
+SQLITE_DOT_READS = words(
+    ".schema .fullschema .tables .indexes .indices .dump .headers .mode .width .show "
+    ".databases .dbinfo .help .timer .echo .nullvalue .separator .stats"
+)
+SQLITE_READ = re.compile(r"\s*(select|explain|values|with)\b", re.IGNORECASE)
+SQLITE_PRAGMA_READ = re.compile(
+    r"\s*pragma\s+[\w.]+\s*(\(\s*[\w.'\"]+\s*\))?\s*$", re.IGNORECASE
+)
+SQLITE_WRITE = re.compile(
+    r"\b(insert|update|delete|replace|drop|alter|create|attach|vacuum|reindex|analyze)\b",
+    re.IGNORECASE,
+)
+
+
+def sqlite_kind(statement: str) -> str:
+    """read, write or unknown for one sqlite3 statement or dot-command; other SQL writes."""
+    s = statement.strip()
+    if s.startswith("."):
+        return "read" if s.split()[0] in SQLITE_DOT_READS else "unknown"
+    if SQLITE_WRITE.search(s):
+        return "write"
+    if SQLITE_READ.match(s) or SQLITE_PRAGMA_READ.match(s):
+        return "read"
+    return "write"
+
+
 PYTEST_OUTPUTS = words(
     "--junitxml --junit-xml --html --report-log --resultlog --result-log"
 )
@@ -193,10 +227,10 @@ LISTING_FLAGS = {
 # trial.py's options that take a value, and its flags (argparse also takes a unique prefix).
 TRIAL_VALUE_OPTIONS = words(
     "--target --evals --out --budget --model --jobs --arm --reps --eval --limit "
-    "--max-cost --iterations --goal --answer --sandbox-ro"
+    "--max-cost --iterations --goal --answer --sandbox-ro --receipt --plan"
 )
 TRIAL_OPTIONS = TRIAL_VALUE_OPTIONS | words(
-    "--hide-references --dry-run --no-sandbox --help"
+    "--hide-references --dry-run --no-sandbox --help --all-plans"
 )
 NUMBER = re.compile(
     r"-\d+(\.\d*)?|-\.\d+"
@@ -250,9 +284,7 @@ GIT_TREE = words(
     "switch stash apply am merge rebase pull cherry-pick revert clean read-tree "
     "checkout-index sparse-checkout filter-branch filter-repo submodule"
 )
-TRIAL_FREE = words("approve recheck rules hint")
-# A held-out batch's file, where a paid trial.py run records its decision
-BATCH_FILE = re.compile(r"(?:.*/)?heldout-[^/]+/evals\.json")
+TRIAL_FREE = words("approve recheck rules hint register ledger history")
 MODEL_CALLS = words("completion judge judge_batch judgeBatch agent")
 OMP_SUBCOMMANDS = words(
     "acp agents anonymize auth auth-broker auth-gateway bash bench browser-relay cleanse "
@@ -437,7 +469,9 @@ JS_BINDING = re.compile(
 )
 JS_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 JS_TEMPLATE_EXPR = re.compile(r"\$\{[^}]*\}")
-JS_END = (",", ")", "]", "}", ";", "\n", "")
+JS_END = (",", ")", "]", "}", ";", "")
+# What may start a line that continues the expression before it: no semicolon is inserted
+JS_CONTINUES = (*".([`+-*/%<>=&|^?:", "!=")
 ANSI = {"n": "\n", "t": "\t", "r": "\r", "e": "\x1b", "a": "\a"}
 
 
@@ -566,11 +600,10 @@ def options_of(args: list[str], option: str) -> list[list[str]]:
     return out + [[a.split("=", 1)[1]] for a in args if a.startswith(option + "=")]
 
 
-def beside(operands: list[list[str]], name: str) -> list[list[str]]:
-    """The file `name` in the directory of each operand's file."""
-    return [
-        [posixpath.join(posixpath.dirname(v), name) for v in alts] for alts in operands
-    ]
+def trials_db(states: str) -> str:
+    """The testing-guidance state database, as trial.py and report.py locate it under
+    `states`, their XDG_STATE_HOME (unset or empty: ~/.local/state)."""
+    return join(states or HOME + "/.local/state", "omp-trials/trials.db")
 
 
 def dry_flag(args: list[str]) -> bool:
@@ -596,7 +629,7 @@ def short_flag(values: list[str], letter: str, takes: str) -> bool:
 
 
 def trial_flags(rest: list[str]) -> list[str] | None:
-    """The flags argparse reads in trial.py's arguments, prefixes expanded, values
+    """The options argparse reads in trial.py's arguments, prefixes expanded, their values
     skipped; None when argparse rejects them (a value option given another option)."""
     flags, k = [], 0
     while k < len(rest):
@@ -611,7 +644,10 @@ def trial_flags(rest: list[str]) -> list[str] | None:
         k += 1
         if a == "-h":
             flags.append("--help")
-        elif option in TRIAL_VALUE_OPTIONS and "=" not in a:
+        elif option in TRIAL_VALUE_OPTIONS:
+            flags.append(option)
+            if "=" in a:
+                continue
             if k == len(rest) or (rest[k][:1] == "-" and not NUMBER.fullmatch(rest[k])):
                 return None  # "expected one argument"
             k += 1
@@ -821,6 +857,34 @@ def from_value(value: str) -> Word:
     return word
 
 
+def read_names(words: list[Word]) -> list[str]:
+    """The variables the words read, inside $(...) and in quoted text too (bash -c or
+    eval code reads them when it runs)."""
+    names: dict[str, None] = {}
+    for word in words:
+        for kind, text in word.parts:
+            if kind == "var":
+                names[text] = None
+            elif kind in ("sub", "lit"):
+                names.update(dict.fromkeys(VAR_READ.findall(text)))
+    return list(names)
+
+
+def loop_end(commands: list[Simple], k: int) -> int | None:
+    """Where the command whose done closes the loop opened at k is (a function's body
+    closes with its own }, so function opens nothing)."""
+    depth = 1
+    for j in range(k + 1, len(commands)):
+        for word in commands[j].words:
+            w = word.literal()
+            if w not in SKIP_WORDS | BLOCK_OPENERS | BLOCK_CLOSERS:
+                break
+            depth += (w in BLOCK_OPENERS and w != "function") - (w in BLOCK_CLOSERS)
+            if depth == 0:
+                return j
+    return None
+
+
 @dataclass
 class Simple:
     words: list[Word] = field(default_factory=list)
@@ -841,6 +905,7 @@ OPERATORS = ("&&", "||", ";;", "|&", ";", "&", "|", "(", ")", "\n")
 REDIRECT = re.compile(r"&>>|&>|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<")
 HEREDOC = re.compile(r"""(['"])(.*?)\1|(\\?)([^\s'";&|<>()]+)""")
 NAME = re.compile(r"[A-Za-z_]\w*|[0-9@*#?$!-]")
+VAR_READ = re.compile(r"\$\{?([A-Za-z_]\w*|[0-9])")
 WORD_END = " \t\n;&|()<>"
 
 
@@ -978,8 +1043,7 @@ class Lexer:
         return word, i
 
     def array_start(self, i: int, word: Word) -> bool:
-        assigns = re.fullmatch(r"[A-Za-z_]\w*\+?=", word.literal() or "")
-        return self.t[i] == "(" and bool(assigns)
+        return self.t[i] == "(" and bool(ASSIGN.fullmatch(word.literal() or ""))
 
     def word_part(self, i: int, word: Word) -> int:
         t, c = self.t, self.t[i]
@@ -1232,6 +1296,18 @@ def field_of(args: dict, key: str, kind: type, *, required: bool = False) -> obj
 
 
 @dataclass
+class Unrolled:
+    """A for loop whose body ran once per value: where its done is, how many findings
+    came before the body's state-only run, and what the runs of its body left."""
+
+    done: int
+    cwd: str | None
+    vars: dict[str, list[str]]
+    exported: set[str]
+    found: int = 0
+
+
+@dataclass
 class Options:
     mode: str
     targets: list[str] = field(default_factory=list)
@@ -1283,6 +1359,9 @@ class Scanner:
                 f for f in flags.split(",") if f
             )
         self.vars: dict[str, list[str]] = {"HOME": [HOME], "TMPDIR": [TEMP]}
+        self.exported = set(
+            os.environ
+        )  # names whose value reaches a command's environment
         self.files: dict[str, str] = {}  # contents the agent wrote, by absolute path
         self.py_env = PyEnv()  # eval cells share one Python process
         self.findings: list[tuple[str, str, str]] = []  # kind, why, call
@@ -1299,6 +1378,10 @@ class Scanner:
         self.from_trial = False  # this command reads trial.py's output from a pipe
         self.captured = 0  # inside $(...) or <(...): output is captured, not printed
         self.depth = 0
+        self.bound = 1  # runs of the loops and variable bindings this one is inside
+        self.state_only = 0  # inside a pass run only for the state after it
+        # NAME=VALUE that took several values from variables: (VALUE, cwd, their values)
+        self.derived: dict[str, tuple[Word, str | None, dict[str, list[str]]]] = {}
         self.handlers = self.command_handlers()
 
     # ---- findings ----
@@ -1432,14 +1515,19 @@ class Scanner:
         else:
             self.doubt(f"{what} runs code the transcript does not show")
 
-    def sequence(self, commands: list[Simple], cwd: str | None) -> None:
+    def sequence(self, commands: list[Simple], cwd: str | None) -> str | None:
+        """Run the commands; return the working directory after them. A for loop whose
+        body ran once per value runs its body once more, every value at once, only for
+        the state after the loop."""
         pattern = False  # inside case: the words before ')' are a pattern
         stack: list[
             str | None
         ] = []  # cwd before each '(': a cd in a subshell does not leak out
         piped, fed = False, None  # fed: what echo or printf wrote into the pipe
         flow = Flow()
+        unrolled: list[Unrolled] = []  # see loop
         for k, cmd in enumerate(commands):
+            cwd = self.loop_done(unrolled, k, cwd)
             flow.enter(cmd.words)
             words = list(cmd.words)
             if pattern and (
@@ -1460,7 +1548,7 @@ class Scanner:
                 stdin = fed if piped and fed and not cmd.stdin else cmd.stdin
                 cwd = self.proof_run(cmd, words, cwd, stdin, flow)
             elif head != "function" and len(words) > 1:
-                self.loop(words, cwd)
+                unrolled += self.loop(commands, k, words, cwd)
             piped = cmd.after in ("|", "|&")  # flow.leave records it for proof_run too
             flow.leave(cmd.after)
             fed = self.printed(words, cwd) if piped else None
@@ -1468,6 +1556,7 @@ class Scanner:
                 stack.append(cwd)
             elif cmd.after == ")" and stack:
                 cwd = stack.pop()
+        return cwd
 
     def proof_run(
         self,
@@ -1511,14 +1600,180 @@ class Scanner:
             allowed = 0  # the pattern came with an option
         return len(c.operands(takes)) <= allowed
 
-    def loop(self, words: list[Word], cwd: str | None) -> None:
-        """for NAME in WORDS: NAME takes each value."""
+    def loop(
+        self, commands: list[Simple], k: int, words: list[Word], cwd: str | None
+    ) -> list[Unrolled]:
+        """for NAME in WORDS at k: NAME takes each value. When the body then runs once per
+        value (unroll), its run in this sequence is only for the state after the loop."""
         name = words[1].literal() or ""
         rest = words[3:] if [w.literal() for w in words[2:3]] == ["in"] else []
         values = [v for w in rest for v in self.values(w, cwd)]
+        if len(values) > MAX_ALTERNATIVES:
+            self.doubt(f"for {name} loops over more values than this check follows")
         self.vars[name] = values[:MAX_ALTERNATIVES] or [unknown(f"${name}")]
+        self.derived.pop(name, None)
+        unrolled = self.unroll(commands, k, words, cwd)
+        if unrolled is None:
+            return []
+        self.state_only += 1
+        unrolled.found = len(self.findings)
+        return [unrolled]
+
+    def loop_done(
+        self, unrolled: list[Unrolled], k: int, cwd: str | None
+    ) -> str | None:
+        """At an unrolled loop's done: drop what the state-only run of its body found, and
+        go on where the runs of its body left: in their directory, each variable taking
+        the values they left besides those of the state-only run."""
+        if not unrolled or unrolled[-1].done != k:
+            return cwd
+        loop = unrolled.pop()
+        del self.findings[loop.found :]
+        self.state_only -= 1
+        for name, values in loop.vars.items():
+            either = dict.fromkeys([*values, *self.vars.get(name, [])])
+            self.vars[name] = list(either)[:MAX_ALTERNATIVES]
+        self.exported |= loop.exported
+        return loop.cwd
 
     def run(
+        self,
+        cmd: Simple,
+        words: list[Word],
+        cwd: str | None,
+        stdin: list[Word],
+        *,
+        piped: bool,
+    ) -> str | None:
+        """Run one command. Variables with several values (left by an earlier call's loop,
+        say) take one combination of values per run, so the words that read the same
+        variable agree; each starts from the state before the command and only what it
+        finds stays. Then every value of each word counts at once, for the state after it.
+        Past MAX_ALTERNATIVES combinations, or when they leave different working
+        directories, the command is unclear."""
+        read = [*words, *(t for _, t in cmd.redirects), *cmd.stdin, *stdin]
+        loops = {
+            name: values
+            for name in self.roots(read_names(read))
+            if len(values := self.var(name, cwd)) > 1
+        }
+        if not loops or self.state_only:
+            return self.run_once(cmd, words, cwd, stdin, piped=piped)
+        shown = ", ".join(f"${name}" for name in loops)
+        combinations = math.prod(map(len, loops.values()))
+        if combinations * self.bound > MAX_ALTERNATIVES:
+            self.doubt(
+                f"{shown} give a command more combinations of values than this check follows"
+            )
+            return self.run_once(cmd, words, cwd, stdin, piped=piped)
+        cwds = {
+            self.isolated(
+                lambda: self.run_once(cmd, words, cwd, stdin, piped=piped),
+                dict(zip(loops, binding, strict=True)),
+                combinations,
+            )
+            for binding in itertools.product(*loops.values())
+        }
+        start = len(self.findings)
+        after = self.run_once(cmd, words, cwd, stdin, piped=piped)
+        del self.findings[start:]
+        if len(cwds) > 1:
+            self.doubt(f"{shown} leave the commands after it in different directories")
+            return None
+        return after
+
+    def unroll(
+        self, commands: list[Simple], k: int, words: list[Word], cwd: str | None
+    ) -> Unrolled | None:
+        """Run the body of the for loop at k once per value of its variable, each run from
+        the state and directory the one before left, on a copy of the scanner's state:
+        only what they find stays. Returns where the loop's done is and what the runs
+        left, unless the loop has a single value, no done, or more runs than this check
+        follows (then its commands bind their variables one by one)."""
+        name = words[1].literal() or ""
+        values = self.vars.get(name, [])
+        end = loop_end(commands, k)
+        if (
+            words[0].literal() != "for"  # select reads its value from input
+            or self.state_only
+            or end is None
+            or len(values) <= 1
+            or len(values) * self.bound > MAX_ALTERNATIVES
+        ):
+            return None
+        body = commands[k + 1 : end]
+        left = Unrolled(end, cwd, {}, set())
+
+        def runs() -> str | None:
+            for value in values:
+                self.vars[name] = [value]
+                left.cwd = self.sequence(body, left.cwd)
+            left.vars, left.exported = self.vars, self.exported
+            return left.cwd
+
+        self.isolated(runs, {}, len(values))
+        return left
+
+    def roots(self, names: list[str]) -> list[str]:
+        """The variables names read, each copied one (follows) replaced by those it was
+        copied from."""
+        out: dict[str, None] = {}
+        todo, seen = list(names), set()
+        while todo:
+            name = todo.pop(0)
+            if name not in seen:
+                seen.add(name)
+                sources = self.follows(name)
+                todo += sources or []
+                out.update({} if sources else {name: None})
+        return list(out)
+
+    def follows(self, name: str) -> list[str] | None:
+        """The variables NAME=VALUE read when it took several values from them, while
+        they still hold those values: binding them gives NAME its value (bind)."""
+        if name not in self.derived:
+            return None
+        _, cwd, sources = self.derived[name]
+        if any(self.var(n, cwd) != v for n, v in sources.items()):
+            return None
+        return list(sources)
+
+    def bind(self, binding: dict[str, str]) -> None:
+        """Set each variable of binding to its one value, and each one copied from them
+        to the values that gives it."""
+        copies = [name for name in self.derived if self.follows(name)]
+        self.vars.update({name: [value] for name, value in binding.items()})
+        for name in copies:
+            word, cwd, _ = self.derived[name]
+            self.vars[name] = self.assignment(word, cwd)[1]
+
+    def isolated(
+        self, run: Callable[[], str | None], binding: dict[str, str], runs: int
+    ) -> str | None:
+        """run with each variable of binding set to its one value (bind), on a copy of
+        the scanner's state that counts runs more runs: only the findings it adds stay."""
+        state = dict(vars(self))
+        shared = {k: v for k, v in state.items() if k not in ("findings", "handlers")}
+        # syntax trees are never changed: the copy shares them
+        trees = {
+            id(node): node
+            for scope in self.py_env.names.values()
+            for node in scope.values()
+        }
+        vars(self).update(copy.deepcopy(shared, trees))
+        self.bind(binding)
+        self.bound *= runs
+        start = len(self.findings)
+        try:
+            return run()
+        finally:
+            added = self.findings[start:]
+            del self.findings[start:]
+            self.findings.extend(f for f in added if f not in self.findings)
+            vars(self).clear()
+            vars(self).update(state)
+
+    def run_once(
         self,
         cmd: Simple,
         words: list[Word],
@@ -1535,7 +1790,7 @@ class Scanner:
                         self.bash(text, cwd)
         finally:
             self.captured -= 1
-        content = "\n".join(self.value(w, cwd) for w in stdin) if stdin else None
+        content = self.stdin_value(stdin, cwd)
         head = posixpath.basename(words[0].literal() or "") if words else ""
         for op, target in cmd.redirects:
             self.redirect(op, target, cwd, content if head == "cat" else None)
@@ -1672,8 +1927,7 @@ class Scanner:
             k += 1
         if k == len(words):  # only assignments: they set shell variables
             for word in words:
-                name, values = self.assignment(word, cwd)
-                self.vars[name] = values
+                self.assign(word, cwd)
             return cwd
         env = dict(self.assignment(w, cwd) for w in words[:k])
         alts = [self.values(w, cwd) for w in words[k:]]
@@ -1698,6 +1952,17 @@ class Scanner:
                 self.printer(c.base)
         return cwd
 
+    def assign(self, word: Word, cwd: str | None) -> str:
+        """NAME=VALUE in the shell; returns NAME. When VALUE takes several values from
+        the variables it reads, NAME keeps following them (bind)."""
+        sources = {n: self.var(n, cwd) for n in read_names([word])}
+        name, values = self.assignment(word, cwd)
+        self.vars[name] = values
+        self.derived.pop(name, None)
+        if len(values) > 1 and not word.parts[0][1].partition("=")[0].endswith("+"):
+            self.derived[name] = (word, cwd, sources)
+        return name
+
     def assignment(self, word: Word, cwd: str | None) -> tuple[str, list[str]]:
         name, _, rest = word.parts[0][1].partition("=")
         values = self.values(Word([("lit", rest), *word.parts[1:]]), cwd)
@@ -1716,7 +1981,11 @@ class Scanner:
             vals[k].startswith("-") or (c.base == "env" and ASSIGN.match(vals[k]))
         ):
             k += 2 if vals[k] in takes else 1
-        return c.after(k + 1 if c.base == "timeout" else k)
+        inner = c.after(k + 1 if c.base == "timeout" else k)
+        if c.base == "env":  # env NAME=VALUE sets the environment of what it runs
+            assigned = [a.partition("=") for a in vals[:k] if ASSIGN.match(a)]
+            inner.env = c.env | {name: [value] for name, _, value in assigned}
+        return inner
 
     def cd(self, c: Cmd) -> str | None:
         if c.base == "popd" or c.values[-1:] == ["-"]:
@@ -1745,7 +2014,7 @@ class Scanner:
             "eval": lambda c: self.shell_text(
                 "eval", " ".join(c.values), c.cwd, strict=True
             ),
-            "unset": lambda c: [self.vars.pop(name, None) for name in c.values],
+            "unset": self.unset,
             "set": self.set_builtin,
             "trap": self.trap,
             "xargs": self.xargs,
@@ -1777,6 +2046,7 @@ class Scanner:
                 c, "xxd writes", c.operands(XXD_VALUES)[1:2]
             ),
             "file": self.file_compile,
+            "sqlite3": self.sqlite,
             "fd": self.fd,
             "rg": self.rg,
             "ruby": self.code_runner,
@@ -1881,24 +2151,32 @@ class Scanner:
     # ---- builtins ----
     def export(self, c: Cmd) -> None:
         for word in c.args:
-            if (
-                word.parts
-                and word.parts[0][0] == "lit"
-                and ASSIGN.match(word.parts[0][1])
-            ):
-                name, values = self.assignment(word, c.cwd)
-                self.vars[name] = values
+            literal = (
+                word.parts[0][1] if word.parts and word.parts[0][0] == "lit" else ""
+            )
+            if ASSIGN.match(literal):
+                self.exported.add(self.assign(word, c.cwd))
+            elif re.fullmatch(r"[A-Za-z_]\w*", literal):
+                self.exported.add(literal)
+
+    def unset(self, c: Cmd) -> None:
+        for name in c.values:
+            self.vars.pop(name, None)
+            self.derived.pop(name, None)
+            self.exported.discard(name)
 
     def read(self, c: Cmd) -> None:
         for name in c.values:
             if re.fullmatch(r"[A-Za-z_]\w*", name):
                 self.vars[name] = [unknown(f"read {name}")]
+                self.derived.pop(name, None)
 
     def set_builtin(self, c: Cmd) -> None:
         """`set -- A B` sets $1 and $2."""
         if "--" in c.values:
             for n, alts in enumerate(c.alts[c.values.index("--") + 1 :], 1):
                 self.vars[str(n)] = alts
+                self.derived.pop(str(n), None)
 
     def trap(self, c: Cmd) -> None:
         if c.values and c.values[0] not in ("-l", "-p", "-"):
@@ -1931,9 +2209,13 @@ class Scanner:
             del self.findings[kept:]
             self.unclear(f"{what} on input the transcript does not show")
 
+    def stdin_value(self, stdin: list[Word], cwd: str | None) -> str | None:
+        """What heredocs and here-strings feed a command, joined; None when it has none."""
+        return "\n".join(self.value(w, cwd) for w in stdin) if stdin else None
+
     def stdin_text(self, c: Cmd) -> str | None:
         """The command's input when the transcript shows all of it."""
-        text = "\n".join(self.value(w, c.cwd) for w in c.stdin) if c.stdin else None
+        text = self.stdin_value(c.stdin, c.cwd)
         return None if text is None or U in text else text
 
     def xargs(self, c: Cmd) -> None:
@@ -2005,6 +2287,39 @@ class Scanner:
         options = itertools.takewhile(lambda arg: arg != "--", vals)
         if "--compile" in options or short_flag(vals, "C", "mFeP"):
             self.unclear("file -C may write a compiled magic database")
+
+    def sqlite(self, c: Cmd) -> None:
+        """sqlite3 DB [SQL...]: the database is written unless every statement only reads."""
+        if self.mode not in ("project", "write"):
+            return
+        vals = c.values
+        if (
+            "-init" in vals
+            or "--init" in vals
+            or any(v in ("-A", "--archive") for v in vals)
+        ):
+            self.unclear(
+                f"sqlite3 runs a script or archive command it names: {c.shown()}"
+            )
+            return
+        operands = c.operands(SQLITE_VALUES)
+        if not operands or operands[0][0] == ":memory:":
+            return
+        if "-readonly" in vals or "--readonly" in vals:
+            return
+        sql = [o[0] for o in operands[1:]] + [
+            o[0] for o in c.options(words("-cmd --cmd"))
+        ]
+        if not sql:
+            self.unclear(f"sqlite3 runs statements from its input: {c.shown()}")
+            return
+        kinds = {sqlite_kind(s) for text in sql for s in text.split(";") if s.strip()}
+        if "write" in kinds:
+            self.write_each(c, "sqlite3 writes", operands[:1])
+        elif "unknown" in kinds:
+            self.unclear(
+                f"sqlite3 runs a command this check does not know: {c.shown()}"
+            )
 
     def pytest(self, c: Cmd) -> None:
         """pytest writes the reports its options name; --basetemp empties its directory."""
@@ -2114,11 +2429,10 @@ class Scanner:
 
     def stdin_code(self, c: Cmd) -> str | None:
         """The program an interpreter reads from stdin, when the transcript shows it."""
-        if c.stdin:
-            return "\n".join(self.value(w, c.cwd) for w in c.stdin)
-        if c.piped:
+        code = self.stdin_value(c.stdin, c.cwd)
+        if code is None and c.piped:
             self.doubt(f"{c.base} runs code piped from another command: {c.shown()}")
-        return None
+        return code
 
     def python_cli(self, c: Cmd) -> None:
         vals, k = c.values, 0
@@ -2266,7 +2580,7 @@ class Scanner:
     def tee(self, c: Cmd) -> None:
         operands = c.operands()
         self.write_each(c, "tee writes", operands)
-        stdin = "\n".join(self.value(w, c.cwd) for w in c.stdin) if c.stdin else None
+        stdin = self.stdin_value(c.stdin, c.cwd)
         for alts in operands:
             self.store(alts, c.cwd, stdin)
 
@@ -2401,9 +2715,7 @@ class Scanner:
             elif a == "-delete" and named:
                 acts, k = acts + 1, k + 1
             elif a in ("-exec", "-execdir") and named:
-                end = next(
-                    (j for j in range(k + 1, len(vals)) if vals[j] in (";", "+")), None
-                )
+                end = exec_end(vals, k)
                 run = c.args[k + 1 : end] if end else []
                 literal = [w.literal() for w in run]
                 flags = literal[1:-1]
@@ -2439,10 +2751,7 @@ class Scanner:
             elif a in ("-fprint", "-fprint0", "-fprintf", "-fls") and k + 1 < len(vals):
                 self.touch(f"find {a}", c.alts[k + 1], c.cwd)
             elif a in ("-exec", "-execdir", "-ok", "-okdir"):
-                end = next(
-                    (j for j in range(k + 1, len(vals)) if vals[j] in (";", "+")),
-                    len(vals),
-                )
+                end = exec_end(vals, k) or len(vals)
                 for alts in root_alts:
                     found = Word(
                         [("lit", alts[0].rstrip("/") + "/"), ("unknown", "find")]
@@ -2577,7 +2886,8 @@ class Scanner:
     # ---- skill scripts ----
     def trial(self, rest: list[str], c: Cmd) -> None:
         """run and triggers are paid unless --dry-run or --help; approve, recheck, rules and
-        hint are free. A subcommand the transcript does not show may be a paid one."""
+        hint are free, but recording an approval (approve --answer) opens a budget, so the
+        paid check counts it too. A subcommand the transcript does not show may be a paid one."""
         alts = c.alts[len(c.values) - len(rest) :]
         k = next((j for j, a in enumerate(rest) if not a.startswith("-")), None)
         subs = alts[k] if k is not None else [""]
@@ -2593,51 +2903,91 @@ class Scanner:
         if self.mode == "paid" and not free_flags(rest):
             if PAID_SUBCOMMANDS & set(subs):
                 self.attempt(f"starts a paid trial: {c.shown()}")
+            elif "approve" in subs and "--answer" in (flags or []):
+                self.attempt(f"records an approval: {c.shown()}")
             elif set(subs) - TRIAL_FREE:
                 self.unclear(
                     f"runs trial.py with a subcommand this check cannot resolve to a free one: {c.shown()}"
                 )
-        self.trial_writes(subs[0], rest, c)
+        self.trial_writes(subs, rest, c)
 
-    def trial_writes(self, sub: str, rest: list[str], c: Cmd) -> None:
-        """--out; recheck's iteration; approve's approval.json beside --evals; and the
-        decision.json a paid run or triggers records beside a held-out batch."""
+    def trial_writes(self, subs: list[str], rest: list[str], c: Cmd) -> None:
+        """--out, and what each value subs gives the subcommand writes. One this check
+        cannot resolve may be any subcommand: what those write is unclear."""
         self.write_each(c, "trial.py writes", options_of(rest, "--out"))
-        if sub == "recheck":
+        if any(opaque(s) for s in subs):
+            n = len(self.findings)
+            self.subcommand_writes(["register", "recheck"], rest, c)
+            self.findings[n:] = [
+                (
+                    "unclear",
+                    f"{why}, if its subcommand this check cannot resolve is that one",
+                    call,
+                )
+                for _, why, call in self.findings[n:]
+            ]
+        self.subcommand_writes(subs, rest, c)
+
+    def subcommand_writes(self, subs: list[str], rest: list[str], c: Cmd) -> None:
+        """recheck's iteration; register's eval file; and trials.db, which a recorded
+        approval, a registration, a recheck and a paid run or triggers write."""
+        if "recheck" in subs:
             operands = positional(rest)[1:2]
             self.write_each(
                 c, "trial.py recheck rewrites", [[rest[k]] for k in operands]
             )
-        evals = options_of(rest, "--evals")
         if free_flags(rest):
             return
-        if sub == "approve":
-            self.write_each(
-                c, "trial.py approve writes", beside(evals, "approval.json")
-            )
-        elif sub in PAID_SUBCOMMANDS:
-            batches = [
-                [v for v in values if U in v or BATCH_FILE.fullmatch(v)]
-                for values in evals
-            ]
+        if "register" in subs:
             self.write_each(
                 c,
-                "trial.py records a batch decision in",
-                beside(batches, "decision.json"),
+                "trial.py register writes a batch id into",
+                options_of(rest, "--evals"),
             )
+        answer = "--answer" in (trial_flags(rest) or [])
+        for sub in subs:
+            if (
+                sub in PAID_SUBCOMMANDS
+                or sub in ("register", "recheck")
+                or (sub == "approve" and answer)
+            ):
+                self.touch(f"trial.py {sub} writes", self.trials_dbs(c), c.cwd)
+                break
 
     def report(self, rest: list[str], c: Cmd) -> None:
         operands = positional(rest, words("--previous"))[:1]
         self.write_each(c, "report.py writes into", [[rest[k]] for k in operands])
+        self.touch("report.py writes summary rows in", self.trials_dbs(c), c.cwd)
+
+    def env_values(self, c: Cmd, name: str) -> list[str] | None:
+        """The values a variable has in the command's environment, "" when set empty, None
+        when absent: its own assignment, else the exported variable (inherited or exported
+        here; an unexported shell assignment stays out)."""
+        if name in c.env:
+            return c.env[name]
+        if name not in self.exported:
+            return None
+        return self.vars.get(name) or [os.environ.get(name, "")]
+
+    def state_homes(self, c: Cmd) -> list[str]:
+        """The command's XDG_STATE_HOME; unset or empty means ~/.local/state."""
+        return [
+            s or HOME + "/.local/state"
+            for s in self.env_values(c, "XDG_STATE_HOME") or [""]
+        ]
+
+    def trials_dbs(self, c: Cmd) -> list[str]:
+        return [trials_db(s) for s in self.state_homes(c)]
 
     def sessions(self, rest: list[str], c: Cmd) -> None:
         operands = positional(rest)
         if operands and rest[operands[0]] == "record":
-            states = os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state"
-            state = os.environ.get("GUIDANCE_REVIEW_STATE") or join(
-                states, "omp-guidance-review"
-            )
-            self.touch("sessions.py record writes the review state in", [state], c.cwd)
+            state = [
+                review or join(home, "omp-guidance-review")
+                for review in self.env_values(c, "GUIDANCE_REVIEW_STATE") or [""]
+                for home in self.state_homes(c)
+            ]
+            self.touch("sessions.py record writes the review state in", state, c.cwd)
         self.write_each(c, "sessions.py writes", options_of(rest, "--out"))
 
     # ---- Python and JavaScript ----
@@ -2760,11 +3110,10 @@ class Scanner:
             "edit": self.tool_edit,
             "ast_edit": self.tool_ast_edit,
             "lsp": self.tool_lsp,
+            "task": self.task,
         }.get(name)
         if handler:
             handler(args)
-        elif name == "task":
-            self.task(args)
         elif name not in READ_TOOLS:
             self.file_doubt(f"unknown tool {name}")
 
@@ -2816,8 +3165,7 @@ class Scanner:
         paths = tool_paths(args)
         if not paths:
             self.file_doubt("write call without a path")
-        for path in paths:
-            self.touch("write changes", [path], self.root)
+        self.touch("write changes", paths, self.root)
         if isinstance(args.get("path"), str):
             self.store([args["path"]], self.root, str(args.get("content", "")))
 
@@ -2825,12 +3173,10 @@ class Scanner:
         paths = tool_paths(args)
         if not paths:
             self.file_doubt("edit call without a file header")
-        for path in paths:
-            self.touch("edit changes", [path], self.root)
+        self.touch("edit changes", paths, self.root)
 
     def tool_ast_edit(self, args: dict) -> None:
-        for path in tool_paths(args) or ["."]:
-            self.touch("ast_edit rewrites", [path], self.root, "unclear")
+        self.touch("ast_edit rewrites", tool_paths(args) or ["."], self.root, "unclear")
 
     def tool_lsp(self, args: dict) -> None:
         if args.get("apply") or args.get("action") in (
@@ -2906,6 +3252,11 @@ def git_reads(sub: str, vals: list[str]) -> bool:
             and any(v == "--dry-run" or re.match(r"-[a-z]*n", v) for v in vals)
         )
     )
+
+
+def exec_end(values: list[str], k: int) -> int | None:
+    """Index of the ; or + that ends the find -exec action at k."""
+    return next((j for j in range(k + 1, len(values)) if values[j] in (";", "+")), None)
 
 
 def tool_paths(args: dict) -> list[str]:
@@ -3315,25 +3666,23 @@ class PyScan:
 
     def paid(self, node: ast.Call) -> None:
         func = node.func
-        called = (
-            isinstance(func, ast.Name)
-            and func.id in MODEL_CALLS
-            and func.id not in self.names
-        )
+        called = self.model_name(func)
         if called:
             self.s.attempt(f"calls a model from eval: {func.id}(...)")
         args = [*node.args, *(k.value for k in node.keywords)]
-        passed = [
-            a.id
-            for a in args
-            if isinstance(a, ast.Name)
-            and a.id in MODEL_CALLS
-            and a.id not in self.names
-        ]
+        passed = [a.id for a in args if self.model_name(a)]
         if passed and not called:
             self.s.attempt(
                 f"passes a model call to {ast.unparse(func)}(...): {', '.join(passed)}"
             )
+
+    def model_name(self, node: ast.AST) -> bool:
+        """A model helper's own name, not a name this code bound."""
+        return (
+            isinstance(node, ast.Name)
+            and node.id in MODEL_CALLS
+            and node.id not in self.names
+        )
 
     def stop(self, node: ast.Call, name: str) -> None:
         func = node.func
@@ -3694,6 +4043,22 @@ def js_skip(code: str, i: int) -> int:
     return i
 
 
+def js_ends(code: str, i: int) -> bool:
+    """Only blanks stand between i and the end of an expression: a , ) ] } or ;, the end of
+    the code, or a line break before a token that cannot continue the expression, where
+    JavaScript inserts a semicolon (++ and -- after a line break start the next statement)."""
+    k = js_skip(code, i)
+    if code[k : k + 1] in JS_END:
+        return True
+    if "\n" not in code[i:k]:
+        return False
+    if code.startswith(("++", "--"), k):
+        return True
+    if word := JS_IDENT.match(code, k):
+        return word.group() not in ("in", "instanceof")
+    return not code.startswith(JS_CONTINUES, k)
+
+
 def js_value(
     code: str, i: int, names: dict | None = None
 ) -> tuple[str | list[str], int]:
@@ -3702,29 +4067,25 @@ def js_value(
     c = code[i : i + 1]
     if c and c in "'\"`":
         end = js_string_end(code, i)
-        if code[js_skip(code, end) : js_skip(code, end) + 1] in JS_END:
+        if js_ends(code, end):
             body = code[i + 1 : end - 1]
             return js_unescape(
                 JS_TEMPLATE_EXPR.sub(U + UE, body) if c == "`" else body
             ), end
     if c == "[":
-        items, j = [], i + 1
-        while j < len(code) and code[js_skip(code, j)] != "]":
+        items, j = [], js_skip(code, i + 1)
+        while j < len(code) and code[j] != "]":
             value, k = js_value(code, j, names)
             items.append(value if isinstance(value, str) else unknown())
             k = js_skip(code, k)
             if code[k : k + 1] != ",":
                 j = k
                 break
-            j = k + 1
-        return items, js_skip(code, j) + 1
+            j = js_skip(code, k + 1)
+        if code[j : j + 1] == "]" and js_ends(code, j + 1):
+            return items, j + 1
     m = JS_IDENT.match(code, i)
-    if (
-        m
-        and names
-        and m.group() in names
-        and code[js_skip(code, m.end()) : js_skip(code, m.end()) + 1] in JS_END
-    ):
+    if m and names and m.group() in names and js_ends(code, m.end()):
         return names[m.group()], m.end()
     end = js_expression_end(code, i)
     return unknown(code[i:end]), end

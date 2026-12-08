@@ -1,5 +1,3 @@
-"""Tests for common.py."""
-
 import unittest
 
 from common import duration_seconds

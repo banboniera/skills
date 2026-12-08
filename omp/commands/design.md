@@ -19,13 +19,8 @@ working code, including “decide and then build it,” go directly to the
 
 If the user asks only for a council quote, estimate its scope, cost and time,
 or name what prevents a credible estimate, and stop before design work.
-Before running a required council, show its cost and time estimate unless
-the user already approved this run. Include the roster, Answer and Review,
-allowed retries and follow-ups, and stopping limits. Don't treat “use
-council” or a budget ceiling as approval of an unquoted run. Once approved,
-follow Answer, Review and Decide in [Council](skill://council), not Act.
-Stop at the approved limit. Get a new quote and approval before adding or
-substituting a member or extending the run.
+Otherwise run a required council by Answer, Review and Decide in
+[Council](skill://council), not Act.
 If it cannot run or lacks quorum, report that rather than substituting a
 solo verdict.
 

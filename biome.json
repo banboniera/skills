@@ -24,10 +24,7 @@
 	"files": {
 		"includes": [
 			"**/*.{cjs,js,json,jsonc,ts}",
-			"!evals/**/fixture-*",
-			"!evals/*/gold",
-			"!evals/*/review",
-			"!evals/*/review_spec.ts"
+			"!.omp/evals"
 		]
 	},
 	"javascript": {

@@ -70,6 +70,11 @@ rules), and what the answer must cover.
   choose their own research.
 - Say what the answer must cover, not its wording: an exact phrase or one-line
   format makes members drop their evidence.
+- For a request to rewrite or redesign something that exists, write the brief
+  from the goal and the test that decides what belongs, and hand over the
+  existing version as a source of candidates and dependencies. Never ask for
+  a verdict per part of it: members then audit the old parts and keep its
+  outline.
 
 Spawn one `task` call, one item per member, task `Answer the request.` Keep the
 returned agent IDs and watch them.
@@ -105,7 +110,10 @@ Watch the reviewer IDs the call prints.
 
 Reviews are evidence, not votes. Check each reported error against its answer,
 and verify every disagreement that would change the decision. If every review
-failed, verify the deciding claims yourself.
+failed, verify the deciding claims yourself. Then check what every answer
+shares: a premise all of them took from the brief or the existing artifact
+gets no review, so test it against the goal before merging. Check the merged
+result as a whole; parts that are right alone can lose coverage together.
 
 **Follow-up**, only for a deciding disagreement your own check leaves open
 (conflicting evidence, a source or run you can't reach). A question only the

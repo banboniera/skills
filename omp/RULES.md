@@ -19,11 +19,9 @@
   defects outside its assignment instead.
 - Ask first before breaking an external contract (APIs, routes, schemas,
   persisted formats, events, env vars, config keys), resetting or deleting
-  existing data such as a database, changing a live system or another
-  repository, or starting a run that takes hours or costs money, with its
-  expected time and cost. An approval covers only what you described: anything
-  beyond it (another target, run or contract change, more time or cost) needs
-  its own. A budget cap is a limit, not an approval.
+  existing data such as a database, or changing a live system or another
+  repository. An approval covers only what you described: anything beyond it
+  (another target or contract change) needs its own.
 - Call something unused or absent only with the search that shows it; a failed,
   capped or sampled search proves nothing.
 - Before reporting the user's task done, run every check the user, `AGENTS.md`

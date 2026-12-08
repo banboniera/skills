@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -656,6 +657,170 @@ class SessionsTest(unittest.TestCase):
                 self.digest(out=self.base / "fourth")[0]["sessions_root"],
                 str(self.base / ".omp/agent/sessions"),
             )
+
+    def test_index_records_observed_deliveries_reads_and_edits(self):
+        project_rule = self.project / ".omp/rules/guard.md"
+        project_rule.parent.mkdir(parents=True)
+        project_rule.touch()
+        main = self.transcript(
+            custom(
+                "ttsr-injection",
+                '<system-interrupt rule="guard">Guard</system-interrupt>',
+            ),
+            delivery("guard"),
+            message(
+                "assistant",
+                tool("read", "a", path="rule://guard;skill://sample/SKILL.md"),
+                tool("read", "b", path=".omp/rules/guard.md:1-3"),
+                tool("read", "c", path="skill://sample/missing.md"),
+                tool("read", "d", path="skill://sample/assets"),
+                tool("write", "e", path="AGENTS.md", content="updated guidance"),
+                tool("edit", "f", path=".omp/rules/guard.md", new_string="bad edit"),
+            ),
+            result("read", "a", "Two bodies"),
+            result("read", "b", "A body"),
+            result("read", "c", "Not found", error=True),
+            result("read", "d", "[Directory: /work/skills/sample/assets]\nREADME.md"),
+            result("write", "e"),
+            result("edit", "f", "Bad edit", error=True),
+        )
+        child = self.transcript(
+            delivery("child-rule"),
+            path=main.with_suffix("") / "Scout.jsonl",
+        )
+        db = self.base / "sessions.sqlite"
+        self.cli("index", "--project", self.project, "--db", db, "--since", DAY)
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT session, name, stamp, mode, interrupted "
+                    "FROM rule_deliveries ORDER BY name"
+                ).fetchall(),
+                [
+                    (str(child), "child-rule", f"{DAY}T03:04:01.000000", None, None),
+                    (str(main), "guard", f"{DAY}T03:04:02.000000", "interrupt", 1),
+                ],
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT kind, name, target FROM guidance_reads ORDER BY target"
+                ).fetchall(),
+                [
+                    ("rule", "guard", str(project_rule)),
+                    ("rule", "guard", "rule://guard"),
+                    ("skill", "sample", "skill://sample/SKILL.md"),
+                ],
+            )
+            self.assertEqual(
+                conn.execute("SELECT path, tool FROM guidance_edits").fetchall(),
+                [(str(self.project / "AGENTS.md"), "write")],
+            )
+
+    def test_index_replaces_changed_file_events_and_skips_an_unchanged_file(self):
+        first = self.transcript(delivery("old"))
+        self.transcript(delivery("steady"), name="unchanged.jsonl")
+        db = self.base / "sessions.sqlite"
+        args = ["index", "--project", self.project, "--db", db, "--since", DAY]
+        self.cli(*args)
+        unchanged = self.cli(*args).stdout
+        self.assertIn("0 refreshed, 2 unchanged", unchanged)
+        previous = first.stat().st_mtime_ns
+        self.transcript(delivery("replacement"))
+        os.utime(first, ns=(previous, previous + 1_000_000_000))
+        self.assertIn("1 refreshed, 1 unchanged", self.cli(*args).stdout)
+        report = self.cli("report", "--db", db).stdout
+        self.assertIn("rule | replacement | 1 | 0", report)
+        self.assertIn("rule | steady | 1 | 0", report)
+        self.assertNotIn("rule | old |", report)
+
+    def test_report_counts_window_activity_and_last_seen_and_finds_unused(self):
+        native = self.project / ".omp"
+        for path in (
+            native / "rules/guard.md",
+            native / "rules/quiet.md",
+            native / "skills/sample/SKILL.md",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.transcript(
+            delivery("guard"),
+            message("assistant", tool("read", "a", path=".omp/skills/sample/SKILL.md")),
+            result("read", "a"),
+            day="2026-01-23",
+        )
+        self.transcript(
+            message("user", text("No, please keep both.")),
+            message("user", text("no, please keep both!"), steering=True),
+            message("user", text("This is required again.")),
+            message("user", text("Nope, not a match.")),
+            {"timestamp": f"{AFTER}T00:00:00Z", **delivery("quiet")},
+            name="later.jsonl",
+        )
+        db = self.base / "sessions.sqlite"
+        self.cli("index", "--project", self.project, "--db", db, "--until", AFTER)
+        report = self.cli("report", "--db", db, "--since", DAY).stdout
+        self.assertIn("rule | guard | 0 | 0 | 2026-01-23", report)
+        self.assertIn("skill | sample | 0 | 0 | 2026-01-23", report)
+        self.assertIn("rule | quiet | 0 | 0 | -", report)
+        _, unused = report.split("No observed delivery or read in window", 1)
+        self.assertIn(str(native / "rules/quiet.md"), unused)
+        self.assertIn(str(native / "skills/sample/SKILL.md"), unused)
+        self.assertNotIn("nope", report)
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM corrections").fetchone()[0], 3
+            )
+
+    def test_report_correction_excerpts_require_opt_in(self):
+        first = "00000000-0000-0000-0000-000000000001"
+        second = "00000000-0000-0000-0000-000000000002"
+        self.transcript(message("user", text("No, please keep both.")))
+        self.transcript(
+            message("assistant", text("A reply.")),
+            message("user", text("no, please keep both!"), steering=True),
+            name=f"2026-01-24T05-00-00-000Z_{second}.jsonl",
+        )
+        db = self.base / "sessions.sqlite"
+        self.cli("index", "--project", self.project, "--db", db)
+        default = self.cli("report", "--db", db).stdout
+        self.assertNotIn("please keep both", default.casefold())
+        self.assertIn(f"2 | {first}:L3, {second}:L4", default)
+        showing_phrases = self.cli("report", "--db", db, "--phrases").stdout
+        self.assertIn('2 | "no, please keep both"', showing_phrases)
+
+    def test_index_can_widen_window_without_a_transcript_mtime_change(self):
+        self.transcript(
+            delivery("outside"),
+            {"timestamp": f"{AFTER}T00:00:00Z", **delivery("included-later")},
+        )
+        db = self.base / "sessions.sqlite"
+        args = ["index", "--project", self.project, "--db", db, "--since", DAY]
+        self.cli(*args, "--until", AFTER)
+        self.assertNotIn("included-later", self.cli("report", "--db", db).stdout)
+        self.cli(*args, "--until", "2026-01-26")
+        self.assertIn(
+            "rule | included-later | 1", self.cli("report", "--db", db).stdout
+        )
+
+    def test_database_defaults_to_private_cache_and_rejects_repo_paths(self):
+        self.transcript(delivery("guard"))
+        cache = self.base / "cache"
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache)}):
+            self.cli("index", "--project", self.project)
+            [db] = (cache / "omp-guidance").glob("*.sqlite")
+            self.assertEqual(stat.S_IMODE(db.stat().st_mode), 0o600)
+            self.assertIn("rule | guard | 1", self.cli("report").stdout)
+        self.add_git_worktree(self.base / "worktree")
+        for target in (
+            self.project / "private.sqlite",
+            self.base / "worktree/private.sqlite",
+        ):
+            with self.subTest(target=target):
+                refused = self.cli(
+                    "index", "--project", self.project, "--db", target, ok=False
+                )
+                self.assertEqual(refused.returncode, 2)
+                self.assertFalse(target.exists())
 
     def add_git_worktree(self, worktree):
         def git(*args):

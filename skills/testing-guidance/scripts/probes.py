@@ -87,7 +87,6 @@ def probe_trigger(
     ticket = runner.admit(PROBE_MAX_COST)
     if ticket is None:
         return {**meta, "status": f"skipped: {runner.stopped}"}
-    cap = PROBE_MAX_COST
     args = runner.args
     run_dir = probe_dir(args.out, arm) / f"q{i}-{rep}"
     work = None
@@ -105,7 +104,9 @@ def probe_trigger(
             runner,
             plan,
             arm,
-            Trial(work, query, args.evals.parent, run_dir, cap, read_only=True),
+            Trial(
+                work, query, args.evals.parent, run_dir, PROBE_MAX_COST, read_only=True
+            ),
         )
         if isinstance(started, str):
             return {**meta, "status": f"error: {started}"}
@@ -116,7 +117,7 @@ def probe_trigger(
             [query["query"]],
             box,
             run_dir / "session",
-            OmpLimits(PROBE_MAX_TIME, cap, READ_ONLY_TOOLS),
+            OmpLimits(PROBE_MAX_TIME, PROBE_MAX_COST, READ_ONLY_TOOLS),
         )
         probe = TriggerProbe((plan.kind, plan.name))
         exit_code = probe.listen(proc)
@@ -216,10 +217,9 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
     print(f"Models: {', '.join(models) or 'unknown'}")
     withheld = trigger_withheld(runner, results, rows)
     accuracy = sum(r["correct"] for r in rows) / len(rows)
-    probe_dir(args.out, arm).mkdir(
-        parents=True, exist_ok=True
-    )  # every probe may be skipped
-    (probe_dir(args.out, arm) / "triggers.json").write_text(
+    where = probe_dir(args.out, arm)
+    where.mkdir(parents=True, exist_ok=True)  # every probe may be skipped
+    (where / "triggers.json").write_text(
         json.dumps(
             {
                 "target": name,

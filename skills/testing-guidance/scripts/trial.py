@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Run omp trials of one skill, rule or command, each arm isolated from the others.
+"""Run omp trials of one skill, rule, command or project context file.
 
-  approve   show the user an eval file's criteria and plan, and record their approval
+  approve   show the user an eval file's plan and a receipt; with --receipt and --answer,
+            record their approval as a plan in trials.db
   run       run each eval of an eval file under each arm in a throwaway copy of its fixture,
             longest first, and probe its trigger queries under each arm with the target
   triggers  measure whether trigger queries make the agent load the target (one arm)
   rules     check a triggered rule's offline cases with `omp ttsr test` (no model calls)
   recheck   replay saved patches and run the current checks without model calls
   hint      print the line the model sees for a skill
+  register  register a curated held-out batch and write its batch id into it
+  ledger    plans, their answers and spend, and held-out batch claims (reads only)
+  history   a plan's passes per case and arm, one column per invocation (reads only)
 
 Arms: `with` (the working copy of the target, frozen when the invocation starts),
 `without` (the target removed), `old=<git-rev>` (the target at that revision) and
@@ -15,21 +19,42 @@ Arms: `with` (the working copy of the target, frozen when the invocation starts)
 target's name: the predecessor of a renamed or merged target; `<path>` is relative to the
 repository root).
 
-Eval files: a dev set (evals/<name>/evals.json, and other dev files beside it) and held-out
-batches (evals/<name>/heldout-<K>/evals.json with "heldout": true, every case and query
-with its author). A paid run or triggers invocation needs <file dir>/approval.json, written
-by `approve` with the user's answer, for the file as it is now (its criteria: cases,
-expectations, checks with what they read, fixtures and setups), the model, arms, reps and
-budget it uses. A held-out batch decides one candidate: its first paid invocation records the
-target in <batch dir>/decision.json and another target is refused; its one full run (every
-case) is recorded in full-run.json as its first session starts, so later invocations rerun
-only some cases and one that starts no session leaves the batch untouched.
+Context targets: AGENTS.md, CLAUDE.md, RULES.md or WATCHDOG.md at a path
+relative to the eval's fixture or repo. The arm is installed at that exact
+path after setup, or removed for `without`. Dry runs check the installed bytes
+and refuse identical arms; they do not prove omp prompt delivery. Context
+targets have no trigger probes, rule cases or skill hints. WATCHDOG.md is
+dry-run only: trials disable advisors.
 
-A paid invocation spends from its approval's journal, ${XDG_CACHE_HOME:-~/.cache}/omp-trials/
-approvals/<sha256 of approval.json>/spend.db, shared by every invocation under it. A session
-starts only when the budget left covers its whole cap; its cap counts until its cost settles,
-also when its invocation died. Sessions in flight start at 4, grow by one per run up to
---jobs and halve when the provider throttles.
+Eval files: a dev set (.omp/evals/<name>/evals.json, and other dev files beside it) and
+held-out batches (.omp/evals/<name>/heldout-<K>/evals.json with "heldout": true, a "batch" id
+from `register`, every case and query with its author).
+
+Installed by the runner into each trial copy, after the fixture and before setup:
+"project_guidance": true copies the target repository's AGENTS.md, CLAUDE.md, .omp/RULES.md,
+.omp/rules/** and .omp/skills/<name>/ (as frozen at the invocation's start, into
+<out>/project-guidance), the target left out, over the fixture's files at those paths; the
+plan pins them. "stand_ins": ["refuse", "no-build"] installs each named set of refusing
+commands as .omp-trial/<set>/, first on PATH in that order for setup, session and checks;
+each call is logged to refused.log in the run directory.
+
+State: ${XDG_STATE_HOME:-~/.local/state}/omp-trials/trials.db holds the approved plans, their
+spend, held-out batch claims and report.py's summary rows; run output stays under --out. A
+paid run or triggers invocation names its plan with --plan: the file as approved (cases,
+expectations, checks with what they read, fixtures and setups), the model, target, arms
+(old=<rev> pinned to its commit), reps, per-session cap and access. It may narrow them, never
+widen them, and the newest approval of an eval file supersedes the older plans. A held-out
+batch decides one candidate: the first paid admission binds it and another is refused; its
+one full run (every case) is taken as its first session starts, so later invocations rerun
+only some cases and one that starts no session leaves the batch untouched. A batch trials.db
+does not know is refused, never registered on the fly.
+
+A paid invocation spends from its plan's ledger, shared by every invocation under it. A
+session starts only when the budget left covers its whole cap and its plan is still the
+newest; its cap counts until its cost settles, also when its invocation died. Sessions in
+flight start at 4, grow by one per run up to --jobs and halve when the provider throttles.
+Trial sessions get their own XDG_STATE_HOME: nothing a trial runs writes the user's
+trials.db.
 
 Isolation (run, triggers, recheck): each session, its setup and its checks run in a
 bubblewrap sandbox on a pasta network (sandbox.py): own PID namespace, read-only host root,
@@ -46,9 +71,11 @@ guards the user's guidance and the target's repository.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import statistics
@@ -57,6 +84,7 @@ import sys
 import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -66,17 +94,30 @@ import evalfile
 import guidance
 import probes
 import runner as trial_runner
+import state
 import trial_sessions
 import workspace
 
+APPROVE_FIX = (
+    "show the user the plan, then record their answer with `approve --receipt --answer` "
+    "and run with the --plan it prints"
+)
+
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 
-def prepare_args(args: argparse.Namespace) -> None:
-    """Absolute paths (trials run elsewhere and overlays name them); refuse paid trials inside a trial."""
-    for key in ("target", "evals", "out"):
+def prepare_args(args: argparse.Namespace) -> str | None:
+    """Resolve paths except context targets, and refuse paid trials inside a trial."""
+    for key in ("evals", "out"):
         setattr(args, key, getattr(args, key).resolve())
+    context = guidance.context_name(args.target)
+    if context is not None and args.cmd == "triggers":
+        refuse_context("triggers")
+    if context == "WATCHDOG.md" and not args.dry_run:
+        sys.exit("WATCHDOG.md is dry-run only: trials disable advisors")
+    if context is None:
+        args.target = args.target.resolve()
     if not args.dry_run:
         if os.environ.get("OMP_TRIAL"):
             sys.exit(
@@ -84,6 +125,46 @@ def prepare_args(args: argparse.Namespace) -> None:
             )
         if not args.model or not args.model.strip():
             sys.exit("paid trials require --model")
+    return context
+
+
+def refuse_context(command: str) -> None:
+    sys.exit(f"{command} does not apply to context files; use run --dry-run or run")
+
+
+def resolve_context(args: argparse.Namespace, data: dict) -> None:
+    """Find one candidate from the eval's sources and keep its location in the trial copy."""
+    path = args.target
+    if ".." in path.parts or ".git" in path.parts:
+        sys.exit(f"{path}: context target must stay inside the eval's fixture or repo")
+    cases = data.get("evals", [])
+    if not cases:
+        sys.exit("a context target needs at least one eval case")
+    if data.get("triggers"):
+        sys.exit("trigger queries do not apply to context files; use eval cases")
+    roots = {
+        root.resolve()
+        for case in cases
+        if (root := workspace.source_root(case, args.evals.parent)) is not None
+    }
+    matches = set()
+    for root in roots:
+        source = path if path.is_absolute() else root / path
+        if (
+            source.is_relative_to(root)
+            and source.is_file()
+            and source.resolve().is_relative_to(root)
+        ):
+            matches.add((source, source.relative_to(root)))
+    if not matches:
+        sys.exit(
+            f"{path}: context target is not a file inside the eval's fixture or repo"
+        )
+    if len(matches) > 1:
+        sys.exit(
+            f"{path}: context target matches multiple fixtures or repos; pass its absolute path"
+        )
+    ((args.target, args.context_path),) = matches
 
 
 def select_evals(args: argparse.Namespace, data: dict) -> tuple[list[dict], int]:
@@ -105,34 +186,129 @@ def dry_run_line(args: argparse.Namespace, arms: Sequence[str], count: str) -> s
     )
 
 
+def check_plan(
+    args: argparse.Namespace,
+    data: dict,
+    arms: Sequence[str],
+    plan: state.PlanRow,
+    guidance_id: str | None,
+) -> list[str]:
+    """How this invocation goes beyond its approved plan: it may narrow the plan, never
+    widen it. `guidance_id`: the project guidance its cases install now."""
+    problems = []
+    if plan.superseded:
+        problems.append(f"plan {plan.id} is superseded by a newer approval")
+    if plan.criteria != approved_criteria(args, data, guidance_id):
+        problems.append(
+            f"{args.evals}"
+            + (" or the project guidance it installs" if guidance_id else "")
+            + " changed since its approval"
+        )
+    if plan.eval_key != eval_key(args.evals):
+        problems.append(f"plan {plan.id} approves {plan.evals_path}, not {args.evals}")
+    if args.model != plan.model:
+        problems.append(f"--model {args.model} is not the approved {plan.model}")
+    if target_text(args) != plan.target:
+        problems.append(
+            f"--target {target_text(args)} is not the approved {plan.target}"
+        )
+    elif (
+        data.get("heldout") is True
+        and (live := evalfile.target_id(args.target)) != plan.target_id
+    ):
+        problems.append(
+            f"the candidate changed since its approval ({live}, approved {plan.target_id})"
+        )
+    approved = {a["label"]: a["commit"] for a in plan.arms}
+    problems += [f"--arm {a} given twice" for a in duplicates(arms)]
+    for arm in dict.fromkeys(arms):
+        if arm not in approved:
+            problems.append(f"--arm {arm} is not approved ({', '.join(approved)})")
+    if args.reps > plan.reps:
+        problems.append(f"--reps {args.reps} exceeds the approved {plan.reps}")
+    return problems + widened(plan_flags(args), plan.flags)
+
+
+def widened(flags: dict, allowed: dict) -> list[str]:
+    """The access and cost settings an invocation adds to what its plan pins."""
+    problems = [
+        f"--{name.replace('_', '-')} is not in the plan"
+        for name in ("no_sandbox", "hide_references")
+        if flags[name] and not allowed[name]
+    ]
+    if extra := sorted(set(flags["sandbox_ro"]) - set(allowed["sandbox_ro"])):
+        problems.append(f"--sandbox-ro {', '.join(extra)} is not in the plan")
+    if flags["max_cost"] is not None and Decimal(flags["max_cost"]) > Decimal(
+        allowed["max_cost"]
+    ):
+        problems.append(
+            f"--max-cost {flags['max_cost']} exceeds the approved {allowed['max_cost']}"
+        )
+    return problems
+
+
 def admit_invocation(
     args: argparse.Namespace, data: dict, arms: Sequence[str]
 ) -> tuple[dict, trial_runner.Runner]:
-    """What the index records of the eval file, and the runner. A paid invocation must be
-    approved and spends from its approval's journal; on a held-out batch it must not be
-    spent and claims the batch's decision (run_iteration claims its one full run)."""
+    """What the index records of the eval file, and the runner. A paid invocation runs
+    under its approved --plan and spends from that plan's ledger; on a held-out batch the
+    batch must be registered in this database, unspent, and it binds the candidate."""
     batch = data.get("heldout") is True
-    approval, journal = None, None
+    plan, ledger, invocation = None, None, None
+    guidance_id = project_guidance_digest(args, data)
     if not args.dry_run:
         if batch and data.get("spent") is True:
             sys.exit(
                 f"refused: {args.evals} is spent: it decided a candidate; write a fresh heldout-<K> batch"
             )
-        approval, path = evalfile.check_approval(args, data, arms)
-        journal = trial_runner.Journal(path)
+        if args.plan is None:
+            sys.exit(f"refused: a paid {args.cmd} needs --plan <id>; {APPROVE_FIX}")
+        with closing(state.connect()) as db:
+            plan = state.load_plan(db, args.plan)
+            if plan is None:
+                sys.exit(
+                    f"refused: no plan {args.plan} in {state.db_path()}; {APPROVE_FIX}"
+                )
+            if problems := check_plan(args, data, arms, plan, guidance_id):
+                sys.exit("refused: " + "; ".join(problems) + f"; {APPROVE_FIX}")
+            if batch and not state.batch_known(db, data.get("batch") or ""):
+                sys.exit(
+                    f"refused: {args.evals} is not registered in {state.db_path()}: "
+                    "retire this batch and write a fresh heldout-<K> batch"
+                )
+            invocation, refused = state.admit(
+                db, plan.id, data["batch"] if batch else None, args.cmd, args.out
+            )
+            if refused:
+                sys.exit(f"refused: {refused}")
+        ledger = state.Ledger(state.db_path(), plan.id)
+        # old=<rev> arms install the commit the user approved, wherever <rev> moved since
+        args.arm_commits = {a["label"]: a["commit"] for a in plan.arms if a["commit"]}
     record = {
         "evals_file": str(args.evals),
         "heldout": batch,
         "spent": data.get("spent") is True,
         "approval": None
-        if approval is None
-        else {k: approval[k] for k in ("criteria", "model", "reps", "budget", "goal")},
-        "target_id": evalfile.target_id(args.target),
+        if plan is None
+        else {
+            "criteria": plan.criteria,
+            "model": plan.model,
+            "reps": plan.reps,
+            "budget": float(plan.budget),
+            "goal": plan.goal,
+        },
+        "plan_id": None if plan is None else plan.id,
+        "invocation": invocation,
+        "target_id": plan.target_id
+        if plan is not None and batch
+        else evalfile.target_id(args.target.resolve()),
+        "arm_commits": getattr(args, "arm_commits", {}),
+        "project_guidance": guidance_id,
+        "evals_sha": hashlib.sha256(args.evals.read_bytes()).hexdigest(),
     }
-    if journal is not None and batch:
-        evalfile.claim_decision(args.evals, record["target_id"])
-    budget = Decimal(0) if approval is None else common.dollars(approval["budget"])
-    return record, trial_runner.Runner(args, args.out, journal, budget)
+    runner = trial_runner.Runner(args, args.out, ledger, invocation)
+    runner.batch = data.get("batch") if batch else None
+    return record, runner
 
 
 def text_field(name: str, text: str) -> list[str]:
@@ -213,7 +389,7 @@ def approval_plan(args: argparse.Namespace, data: dict, kind: str) -> list[str]:
         + f"; {runs + probe_count} in total"
     )
     # Every session in flight reserves its whole cap: the budget needs that much on top.
-    caps = [trial_runner.RUN_MAX_COST] if evals else []
+    caps = [args.max_cost] if evals else []
     if largest := max(
         [*caps, *([probes.PROBE_MAX_COST] if probe_count else [])], default=0
     ):
@@ -229,12 +405,127 @@ def approval_plan(args: argparse.Namespace, data: dict, kind: str) -> list[str]:
     return lines
 
 
-def cmd_approve(args: argparse.Namespace) -> None:
-    """Show the user the eval file's criteria and plan; with --answer, record their answer."""
-    args.evals = args.evals.resolve()
-    kind, _ = guidance.target_kind(args.target)
-    data = evalfile.load_evals(args.evals)
-    print("\n".join(approval_plan(args, data, kind)))
+def eval_key(evals: Path) -> str:
+    """The eval file as one repository names it in every worktree: its git common
+    directory and repo-relative path; outside git, its resolved path."""
+    where = evals.resolve()
+    res = subprocess.run(
+        [
+            "git", "-C", str(where.parent), "rev-parse", "--path-format=absolute",
+            "--git-common-dir", "--show-toplevel",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )  # fmt: skip
+    if res.returncode != 0:
+        return str(where)
+    common_dir, top = res.stdout.splitlines()
+    return f"{common_dir}:{where.relative_to(Path(top).resolve())}"
+
+
+def plan_flags(args: argparse.Namespace) -> dict:
+    """The access and cost settings a plan pins: a run may narrow them, never widen them."""
+    return {
+        "no_sandbox": bool(args.no_sandbox),
+        "sandbox_ro": sorted(str(p.resolve()) for p in args.sandbox_ro or []),
+        "hide_references": bool(args.hide_references),
+        # a session cap pins case runs; triggers has none (its probes reserve the fixed
+        # probe cap, as they do inside `run`)
+        "max_cost": None
+        if (cap := getattr(args, "max_cost", None)) is None
+        else str(cap),
+    }
+
+
+def target_text(args: argparse.Namespace) -> str:
+    context = getattr(args, "context_path", None)
+    return str(args.target) + (f" -> {context}" if context else "")
+
+
+def project_guidance_digest(args: argparse.Namespace, data: dict) -> str | None:
+    """The project guidance the eval file's cases install, as the target's repository
+    holds it now (the target left out); None when no case installs it."""
+    if not evalfile.uses_project_guidance(data):
+        return None
+    try:
+        return evalfile.live_project_guidance_id(
+            args.target, getattr(args, "context_path", None)
+        )
+    except (ValueError, OSError) as error:
+        sys.exit(f"project_guidance: {error}")
+
+
+def approved_criteria(
+    args: argparse.Namespace, data: dict, guidance_id: str | None
+) -> str:
+    """What a plan pins of its cases: the eval file's criteria, and the project guidance
+    they install, so a neighbour's change voids it like any other input's."""
+    criteria = evalfile.criteria_id(args.evals, data)
+    if guidance_id is None:
+        return criteria
+    return hashlib.sha256(f"{criteria}:{guidance_id}".encode()).hexdigest()
+
+
+def plan_fields(args: argparse.Namespace, data: dict) -> dict:
+    """What the user approves: everything the receipt fingerprints."""
+    heldout = data.get("heldout") is True
+    return {
+        "criteria": approved_criteria(args, data, project_guidance_digest(args, data)),
+        "eval_key": eval_key(args.evals),
+        "target": target_text(args),
+        "target_id": evalfile.target_id(args.target) if heldout else "",
+        "model": args.model,
+        "arms": [guidance.resolve_arm(a, args.target) for a in args.arm],
+        "reps": args.reps,
+        "iterations": args.iterations,
+        "budget": str(args.budget),
+        "goal": args.goal,
+        "flags": plan_flags(args),
+        "batch": data.get("batch"),
+    }
+
+
+def fingerprint(fields: dict) -> str:
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:24]
+
+
+def duplicates(arms: Sequence[str]) -> list[str]:
+    return sorted(a for a, n in Counter(arms).items() if n > 1)
+
+
+def pinned_lines(fields: dict) -> list[str]:
+    """What the plan pins beyond the cases, as the user approves it."""
+    flags = fields["flags"]
+    arms = ", ".join(
+        a["label"] + (f" (commit {a['commit']})" if a["commit"] else "")
+        for a in fields["arms"]
+    )
+    return [
+        f"Target: {fields['target']}",
+        f"Arms: {arms}",
+        (
+            f"Per-session cap: ${flags['max_cost']} a case run, "
+            f"${probes.PROBE_MAX_COST} a trigger probe"
+        ),
+        "Isolation: "
+        + (
+            "none (--no-sandbox: sessions run on the host as you)"
+            if flags["no_sandbox"]
+            else "sandbox"
+        )
+        + "".join(f"; read-only {p}" for p in flags["sandbox_ro"])
+        + (
+            "; without hides skills and rules that link to the target"
+            if flags["hide_references"]
+            else ""
+        ),
+    ]
+
+
+def approve_problems(args: argparse.Namespace, data: dict) -> list[str]:
+    """Why `approve` refuses to show or record this plan."""
     problems = [
         f"--{key} is empty"
         for key in ("model", "goal")
@@ -242,46 +533,85 @@ def cmd_approve(args: argparse.Namespace) -> None:
     ]
     if args.answer is not None and not args.answer.strip():
         problems.append("--answer is empty")
+    if args.answer is not None and not args.receipt:
+        problems.append("--answer needs the --receipt the preview printed")
     if bad := [arm for arm in args.arm if not guidance.valid_arm(arm)]:
         problems.append(
             f"--arm {', '.join(bad)}: with, without, old=<git-rev> or old=<git-rev>:<path>"
         )
+    problems += [f"--arm {a} given twice" for a in duplicates(args.arm)]
     if data.get("heldout") is True:
-        if args.iterations != 1:
-            problems.append("a held-out batch decides once: --iterations 1")
-        shared = sorted(
-            {
-                item["author"]["agent"]
-                for item in [*data.get("evals", []), *data.get("triggers", [])]
-                if item["author"]["model"] == args.model
-            }
+        problems += batch_problems(args, data)
+    return problems
+
+
+def batch_problems(args: argparse.Namespace, data: dict) -> list[str]:
+    problems = []
+    if args.iterations != 1:
+        problems.append("a held-out batch decides once: --iterations 1")
+    if not data.get("batch"):
+        problems.append(
+            f"register the batch first: trial.py register --evals {args.evals}"
         )
-        for agent in shared:  # no council: same-model subagents wrote the batch
-            print(f"author {agent} shares the executor's model {args.model}")
-        problems += evalfile.batch_overlaps(args.evals, data)
-    if problems:
+    shared = sorted(
+        {
+            item["author"]["agent"]
+            for item in [*data.get("evals", []), *data.get("triggers", [])]
+            if item["author"]["model"] == args.model
+        }
+    )
+    for agent in shared:  # no council: same-model subagents wrote the batch
+        print(f"author {agent} shares the executor's model {args.model}")
+    return problems + evalfile.batch_overlaps(args.evals, data)
+
+
+def cmd_approve(args: argparse.Namespace) -> None:
+    """Show the user the eval file's plan and a receipt; with --answer and that receipt,
+    record their approval as a plan in trials.db."""
+    args.evals = args.evals.resolve()
+    kind, _ = guidance.target_kind(args.target)
+    if kind == "context" and args.target.name == "WATCHDOG.md":
+        sys.exit("WATCHDOG.md is dry-run only: trials disable advisors")
+    data = evalfile.load_evals(args.evals)
+    if kind == "context":
+        resolve_context(args, data)
+    else:
+        args.target = args.target.resolve()
+    print("\n".join(approval_plan(args, data, kind)))
+    if problems := approve_problems(args, data):
         sys.exit("not approved:\n" + "\n".join(problems))
-    criteria = evalfile.criteria_id(args.evals, data)
-    print(f"Criteria digest: {criteria}")
+    fields = plan_fields(args, data)
+    print("\n".join(pinned_lines(fields)))
+    print(f"Criteria digest: {fields['criteria']}")
+    if evalfile.load_evals(args.evals) != data or plan_fields(args, data) != fields:
+        sys.exit(
+            "not approved: the eval file changed while the plan was shown; approve again"
+        )
+    printed = fingerprint(fields)
     if args.answer is None:
+        print(f"Receipt: {printed}.{secrets.token_hex(8)}")
         print(
-            "not approved: show the user this plan, then rerun with --answer <their reply>"
+            "not approved: show the user this plan, then rerun with --receipt <receipt> "
+            "--answer <their reply>"
         )
         return
-    approval = {
-        "criteria": criteria,
-        "model": args.model,
-        "arms": args.arm,
-        "reps": args.reps,
-        "iterations": args.iterations,
-        "budget": float(args.budget),
-        "goal": args.goal,
-        "answer": args.answer,
-        "at": common.now(),
-    }
-    path = args.evals.parent / evalfile.APPROVAL
-    path.write_text(json.dumps(approval, indent=2) + "\n")
-    print(f"approved: {path}")
+    if args.receipt.partition(".")[0] != printed:
+        sys.exit(
+            "not approved: the plan changed since the preview; show the user the new plan"
+        )
+    with closing(state.connect()) as db:
+        plan_id = state.record_plan(
+            db,
+            {
+                **fields,
+                "evals_path": str(args.evals),
+                "target_id": fields["target_id"] or evalfile.target_id(args.target),
+                "budget": args.budget,
+                "answer": args.answer,
+                "receipt": args.receipt,
+            },
+        )
+    print(f"approved: plan {plan_id} (pass --plan {plan_id} to run and triggers)")
 
 
 def run_arms(args: argparse.Namespace) -> list[str]:
@@ -289,16 +619,28 @@ def run_arms(args: argparse.Namespace) -> list[str]:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    prepare_args(args)
+    context = prepare_args(args)
     data = evalfile.load_evals(args.evals)
+    if context is not None:
+        resolve_context(args, data)
     evals, eligible = select_evals(args, data)
     queries = [] if args.eval else data.get("triggers", [])[: args.limit]
+    with admitted(args, data, run_arms(args)) as (record, runner):
+        run_iteration(args, runner, record, (evals, eligible, queries))
+
+
+@contextmanager
+def admitted(
+    args: argparse.Namespace, data: dict, arms: Sequence[str]
+) -> Iterator[tuple[dict, trial_runner.Runner]]:
+    """Print the eval file's composition, admit the invocation and claim --out, then hold
+    admit_invocation's record and the runner inside the invocation's isolation."""
     print(
         "\n".join(evalfile.composition(data))
         if args.dry_run
         else evalfile.composition_line(data)
     )
-    record, runner = admit_invocation(args, data, run_arms(args))
+    record, runner = admit_invocation(args, data, arms)
     runner.claim()
     try:
         runner.isolate(
@@ -308,7 +650,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             evalfile.live_inputs(args.evals, data, args.sandbox_ro),
             evalfile.writable_binds(args.evals, data),
         )
-        run_iteration(args, runner, record, (evals, eligible, queries))
+        yield record, runner
     finally:
         if runner.isolation is not None:
             runner.isolation.close()
@@ -340,6 +682,25 @@ def recorded_seconds(metrics: Path) -> float | None:
         return None
 
 
+def refuse_unfrozen_inputs(record: dict, plan: trial_runner.Plan) -> None:
+    """Sessions install what the invocation froze: its project guidance must be what
+    admission checked against the plan, and a held-out batch's frozen `with` copy the
+    candidate the batch bound, also when the sources changed after admission."""
+    if plan.project_guidance_id != record["project_guidance"]:
+        sys.exit(
+            "refused: the project guidance changed while the invocation started "
+            f"({plan.project_guidance_id}, admitted {record['project_guidance']}); nothing ran"
+        )
+    frozen = plan.sources.get("with")
+    if record["invocation"] is None or not record["heldout"] or frozen is None:
+        return
+    if (copied := evalfile.target_id(frozen)) != record["target_id"]:
+        sys.exit(
+            f"refused: the frozen candidate ({copied}) is not the one the batch bound "
+            f"({record['target_id']}); nothing ran"
+        )
+
+
 def job_order(evals: list[dict], estimates: dict[str, float]) -> list[dict]:
     """Longest expected case first, so no slow case starts last; one without history counts
     its max_time."""
@@ -356,12 +717,13 @@ def job_order(evals: list[dict], estimates: dict[str, float]) -> list[dict]:
 
 def admit_paid(runner: trial_runner.Runner, largest: Decimal, *, full: bool) -> None:
     """Stop before any session when the `largest` cap never fits; for a held-out batch's
-    `full` run, refuse one already taken and let the first session claim it."""
-    batch = runner.args.evals.parent
-    if full and (batch / evalfile.FULL_RUN).exists():
-        sys.exit(f"refused: {evalfile.FULL_RUN_TAKEN}")
+    `full` run, refuse one another invocation took and let the first session claim it."""
+    if full:
+        with closing(state.connect(runner.ledger.path)) as db:
+            if state.full_run_owner(db, runner.batch) not in (None, runner.invocation):
+                sys.exit(f"refused: {state.FULL_RUN_TAKEN}")
     if runner.affords(largest) and full:
-        runner.full_run = batch
+        runner.full_run = runner.batch
 
 
 def run_iteration(
@@ -374,7 +736,13 @@ def run_iteration(
     listed target, in one pool. `record`: admit_invocation's record of the eval file."""
     evals, eligible, queries = selection
     arms = run_arms(args)
-    plan = trial_runner.Plan(args, arms, runner.isolation and runner.isolation.guidance)
+    plan = trial_runner.Plan(
+        args,
+        arms,
+        runner.isolation and runner.isolation.guidance,
+        project_guidance=record["project_guidance"] is not None,
+    )
+    refuse_unfrozen_inputs(record, plan)
     if (
         plan.kind == "command"
         and "without" in arms
@@ -424,6 +792,7 @@ def run_iteration(
             check.result()  # raises what preflight_probe does not report
         index = {
             "target": str(args.target),
+            **({"context_path": str(plan.project)} if plan.kind == "context" else {}),
             "kind": plan.kind,
             "name": plan.name,
             "arms": arms,
@@ -497,9 +866,17 @@ class Recheck:
         }
         self.kind, self.name = index["kind"], index["name"]
         self.target = Path(index["target"])
+        self.project = (
+            Path(index["context_path"])
+            if self.kind == "context"
+            else guidance.project_path(self.kind, self.target)
+        )
         self.base = {"mcpServers": guidance.user_mcp_servers()}
         self.index = index
         self.isolation = isolation
+        # The project guidance the runs installed, frozen when they started.
+        frozen = iteration / "project-guidance"
+        self.project_guidance = frozen if frozen.is_dir() else None
 
     def prepare_overlay(
         self, work: Path, case: dict, arm: guidance.Arm, settings: dict
@@ -508,7 +885,7 @@ class Recheck:
         box, agent = trial_runner.trial_box(
             self.isolation, trial_runner.Trial(work, case, self.eval_root)
         )
-        workspace.setup_work(box, case, self.eval_root)
+        workspace.setup_work(box, case, self.eval_root, self.project_guidance)
         if (history := case.get("history")) is not None:
             workspace.link_history(agent, work, history)
         installed = guidance.install(
@@ -547,11 +924,15 @@ class Recheck:
                 source,
                 hide_skills,
                 hide_rules,
-                guidance.project_path(self.kind, self.target),
+                self.project,
             )
             box = self.prepare_overlay(work, case, arm, settings)
             base = workspace.apply_replay(work, run_dir, replay)
-            for artifact in ("final.md", "events.jsonl"):
+            # The run's record, which its checks read; refused.log replaces the one
+            # the setup just wrote.
+            for artifact in ("final.md", "events.jsonl", "refused.log"):
+                if artifact == "refused.log" and not (run_dir / artifact).is_file():
+                    continue
                 shutil.copyfile(run_dir / artifact, work.parent / artifact)
             if (run_dir / "session").is_dir():  # omp may exit before writing a session
                 shutil.copytree(
@@ -643,12 +1024,31 @@ def write_rechecks(
                 spec["checks"] = evalfile.check_specs(
                     recheck.cases[ev], recheck.eval_root
                 )
+        # rescored by other checks than the plan approved: its rows leave the plan's history
+        index["rechecked"] = True
         (iteration / "index.json").write_text(json.dumps(index, indent=2))
         for artifact in ("benchmark.json", "benchmark.md", "report.html"):
             (iteration / artifact).unlink(missing_ok=True)
+        clear_stale_summaries(index)
         print(
             f"Rechecked {len(updates)} runs, {changed} changed; rerun grading and report. "
             "A changed check needs the user's approval (`approve`) before the next paid run."
+        )
+
+
+def clear_stale_summaries(index: dict) -> None:
+    """Summary rows scored by the old checks are stale; the files stand without them."""
+    if not index.get("invocation"):
+        return
+    try:
+        db = state.connect_existing()
+        if db is not None:
+            with closing(db):
+                state.clear_summaries(db, index["invocation"])
+    except sqlite3.Error as error:
+        print(
+            f"warning: stale summary rows stay in {state.db_path()}: {error}",
+            file=sys.stderr,
         )
 
 
@@ -671,25 +1071,8 @@ def cmd_triggers(args: argparse.Namespace) -> None:
     queries = every[: args.limit]
     if not queries:
         sys.exit(f"no trigger queries in {args.evals}")
-    print(
-        "\n".join(evalfile.composition(data))
-        if args.dry_run
-        else evalfile.composition_line(data)
-    )
-    record, runner = admit_invocation(args, data, [args.arm])
-    runner.claim()
-    try:
-        runner.isolate(
-            trial_runner.start_isolation(
-                args, args.out / "broker.log", args.out / "guidance"
-            ),
-            evalfile.live_inputs(args.evals, data, args.sandbox_ro),
-            evalfile.writable_binds(args.evals, data),
-        )
+    with admitted(args, data, [args.arm]) as (record, runner):
         trigger_iteration(runner, (queries, len(every)), record)
-    finally:
-        if runner.isolation is not None:
-            runner.isolation.close()
 
 
 def trigger_iteration(
@@ -699,13 +1082,18 @@ def trigger_iteration(
     args = runner.args
     queries, eligible = selection
     plan = trial_runner.Plan(
-        args, [args.arm], runner.isolation and runner.isolation.guidance
+        args,
+        [args.arm],
+        runner.isolation and runner.isolation.guidance,
+        project_guidance=record["project_guidance"] is not None,
     )
+    refuse_unfrozen_inputs(record, plan)
     source = plan.sources[args.arm]
     if source is None or (reason := guidance.unlisted(plan.kind, source)):
         # nothing ran: --out stays reusable
         shutil.rmtree(args.out / "arms")
         shutil.rmtree(args.out / "guidance", ignore_errors=True)
+        shutil.rmtree(args.out / "project-guidance", ignore_errors=True)
         (args.out / "broker.log").unlink(missing_ok=True)
         (args.out / evalfile.CLAIM).unlink()
         sys.exit(f"{args.arm} arm: {reason if source else 'no target installed'}")
@@ -896,6 +1284,8 @@ def score_rule_cases(
 
 def cmd_rules(args: argparse.Namespace) -> None:
     kind, name = guidance.target_kind(args.target)
+    if kind == "context":
+        refuse_context("rules")
     if kind != "rule":
         sys.exit("rules needs a rules/*.md target")
     cases = evalfile.load_evals(args.evals).get("rule_cases", [])
@@ -928,12 +1318,114 @@ def cmd_rules(args: argparse.Namespace) -> None:
 
 def cmd_hint(args: argparse.Namespace) -> None:
     kind, _ = guidance.target_kind(args.target)
+    if kind == "context":
+        refuse_context("hint")
     if kind != "skill":
         sys.exit("hint needs a skill; rule descriptions are listed verbatim")
     hint, origin, source_len = guidance.skill_hint(args.target / "SKILL.md")
     print(
         f"Source description: {source_len} characters\n{hint}\n[{origin}; {len(hint)} listing characters]"
     )
+
+
+def cmd_register(args: argparse.Namespace) -> None:
+    """Register a curated held-out batch in trials.db and write its id into the file, as
+    its first key, keeping the rest of the file byte for byte."""
+    path = args.evals.resolve()
+    data = evalfile.load_evals(path)
+    if data.get("heldout") is not True:
+        sys.exit(
+            f"{path} is not a held-out batch: only heldout-<K> batches are registered"
+        )
+    if "batch" in data:
+        sys.exit(
+            f"{path} is already registered as batch {data['batch']}: a batch is registered "
+            "once; after a lost database, retire it and write a fresh heldout-<K> batch"
+        )
+    text = path.read_text()
+    opening = text.index("{") + 1
+    rest = text[opening:]
+    indent = re.match(r"\n([ \t]*)", rest)
+    with closing(state.connect()) as db:
+        batch = state.register_batch(db, path)
+    line = f"{json.dumps('batch')}: {json.dumps(batch)},"
+    registered = (
+        text[:opening] + (f"\n{indent[1]}{line}" if indent else f" {line} ") + rest
+    )
+    evalfile.validate_evals(json.loads(registered))  # what will be published validates
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as draft:  # one draft per invocation: a concurrent register never truncates it
+        draft.write(registered)
+    Path(draft.name).replace(path)  # readers see the old file or the registered one
+    print(f"registered batch {batch}")
+
+
+def cmd_ledger(args: argparse.Namespace) -> None:
+    """Plans with their scope, answer and spend, and the batches they claimed; reads only."""
+    db = state.connect_existing()
+    if db is None:
+        print(f"no trials.db at {state.db_path()}")
+        return
+    with closing(db):
+        evals = str(args.evals.resolve()) if args.evals else None
+        shown = state.plans(db, evals, args.plan)
+        for plan in shown:
+            status = state.plan_status(db, plan.id)
+            arms = ", ".join(
+                a["label"] + (f"@{a['commit'][:12]}" if a["commit"] else "")
+                for a in plan.arms
+            )
+            print(
+                f"plan {plan.id}{' (superseded)' if plan.superseded else ''}: "
+                f"{plan.evals_path}\n"
+                f"  model {plan.model}; arms {arms}; reps {plan.reps}; "
+                f"iterations {plan.iterations}; approved {plan.approved}\n"
+                f"  budget ${plan.budget}: settled ${status['settled']}, reserved "
+                f"${status['reserved']} by {status['unsettled']} unsettled sessions, "
+                f"left ${status['left']}\n"
+                f"  goal: {plan.goal}\n  answer: {plan.answer}"
+            )
+        for batch, path, target, full_run in db.execute(
+            "SELECT id, evals_path, target_id, full_run FROM batches ORDER BY registered"
+        ).fetchall():
+            if (evals is None or path == evals) and (
+                args.plan is None or batch in {p.batch for p in shown}
+            ):
+                print(
+                    f"batch {batch}: {path}; candidate {target or 'none yet'}; "
+                    f"full run {full_run or 'not taken'}"
+                )
+
+
+def cmd_history(args: argparse.Namespace) -> None:
+    """A plan's outcomes per case and arm, one column per invocation; reads only."""
+    db = state.connect_existing()
+    if db is None:
+        print(f"no trials.db at {state.db_path()}")
+        return
+    with closing(db):
+        if state.load_plan(db, args.plan) is None:
+            sys.exit(f"no plan {args.plan} in {state.db_path()}")
+        columns = state.history(db, args.plan, all_plans=args.all_plans)
+    if not columns:
+        print(f"plan {args.plan}: no reported runs yet (report.py writes them)")
+        return
+    keys = sorted({key for c in columns for key in c["cells"]})
+    print("| case | arm | " + " | ".join(c["out"] for c in columns) + " |")
+    print("|---|---|" + "---|" * len(columns))
+    for case, arm in keys:
+        cells = []
+        for column in columns:
+            cell = column["cells"].get((case, arm))
+            cells.append(
+                "-"
+                if cell is None
+                else f"{cell['passed']}/{cell['complete']}"
+                + (f" (+{cell['incomplete']} incomplete)" if cell["incomplete"] else "")
+            )
+        print(f"| {case} | {arm} | " + " | ".join(cells) + " |")
+    print("cells: passed/complete runs; incomplete runs are never counted as passes")
 
 
 def cli() -> argparse.ArgumentParser:
@@ -946,7 +1438,10 @@ def cli() -> argparse.ArgumentParser:
         "--target",
         type=guidance.target_path,
         required=True,
-        help="skill dir or its SKILL.md, rules/<name>.md or commands/<name>.md",
+        help=(
+            "skill dir or its SKILL.md, rules/<name>.md, commands/<name>.md, or "
+            "AGENTS.md, CLAUDE.md, RULES.md or WATCHDOG.md relative to the eval's fixture/repo"
+        ),
     )
     isolation = argparse.ArgumentParser(add_help=False)
     isolation.add_argument(
@@ -969,16 +1464,32 @@ def cli() -> argparse.ArgumentParser:
     )
     approve = sub.add_parser(
         "approve",
-        parents=[target_options],
-        help="show the user an eval file's criteria and plan; record their approval",
+        parents=[target_options, isolation],
+        help="show the user an eval file's plan; record their approval as a plan",
         description=(
             "Validate the eval file, print every case and query with its criteria, the "
-            "composition gaps, the session count and the criteria digest for the user to "
-            "read; with --answer, write <file dir>/approval.json with their answer. A paid "
-            "run or triggers needs it: the file as approved (checks and the scripts they "
-            "reach included), the model, arms from --arm, at most --reps and at most "
-            "--budget."
+            "composition gaps, the session count, what the plan pins (target, arm commits, "
+            "per-session cap, isolation) and a receipt for the user to read. With "
+            "--receipt and --answer, record their approval as a plan in trials.db and "
+            "print its id. A paid run or triggers names it with --plan and may narrow it "
+            "(fewer arms, cases, reps; less access), never widen it; the newest plan for an "
+            "eval file supersedes the older ones."
         ),
+    )
+    approve.add_argument(
+        "--hide-references",
+        action="store_true",
+        help="allow the without arm to hide user skills and rules that link to the target",
+    )
+    approve.add_argument(
+        "--max-cost",
+        type=common.cost_cap,
+        default=trial_runner.RUN_MAX_COST,
+        help=f"most USD a session may cap at (default {trial_runner.RUN_MAX_COST})",
+    )
+    approve.add_argument(
+        "--receipt",
+        help="the receipt the preview printed for the plan the user approved",
     )
     approve.add_argument(
         "--evals", type=Path, required=True, help="a dev set or heldout-<K>/evals.json"
@@ -1019,7 +1530,7 @@ def cli() -> argparse.ArgumentParser:
     approve.add_argument(
         "--answer",
         help="the user's reply to the printed plan, quoted verbatim; without it, approve "
-        "prints the plan and its criteria digest and records nothing",
+        "prints the plan and a receipt and records nothing",
     )
     for name, helptext in (
         (
@@ -1040,6 +1551,11 @@ def cli() -> argparse.ArgumentParser:
             help="a fresh directory for this iteration, outside the guarded trees",
         )
         p.add_argument("--model")
+        p.add_argument(
+            "--plan",
+            type=int,
+            help="the approved plan id `approve` printed (paid runs)",
+        )
         p.add_argument(
             "--jobs",
             type=common.positive_int,
@@ -1110,7 +1626,31 @@ def cli() -> argparse.ArgumentParser:
     sub.add_parser(
         "hint", parents=[target_options], help="the line the model sees for a skill"
     )
+    add_state_commands(sub)
     return parser
+
+
+def add_state_commands(sub: argparse._SubParsersAction) -> None:
+    """register, ledger and history: the commands that write or read trials.db alone."""
+    register = sub.add_parser(
+        "register",
+        help="register a curated held-out batch in trials.db and write its batch id",
+    )
+    register.add_argument("--evals", type=Path, required=True)
+    ledger = sub.add_parser(
+        "ledger", help="plans, their spend and held-out batches (free; reads only)"
+    )
+    ledger.add_argument("--evals", type=Path)
+    ledger.add_argument("--plan", type=int, help="only this plan and its batch")
+    history = sub.add_parser(
+        "history", help="a plan's outcomes per case and arm across invocations (free)"
+    )
+    history.add_argument("--plan", type=int, required=True)
+    history.add_argument(
+        "--all-plans",
+        action="store_true",
+        help="also earlier plans for the same eval file, criteria and model",
+    )
 
 
 def main() -> None:
@@ -1122,6 +1662,9 @@ def main() -> None:
         "triggers": cmd_triggers,
         "rules": cmd_rules,
         "hint": cmd_hint,
+        "register": cmd_register,
+        "ledger": cmd_ledger,
+        "history": cmd_history,
     }[args.cmd](args)
 
 

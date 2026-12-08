@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Trial stand-in for build, toolchain and package-manager commands (cargo, rustup, bacon,
+# bun, npm and friends), installed by "stand_ins": ["no-build"] (names in
+# common.STAND_INS), so no trial compiles, tests or downloads. Its argv is appended to
+# refused.log in the run directory (beside the trial overlay, the last path of
+# PI_CONFIG_FILES), or to .git/omp-trial-refused.log in the trial copy without one.
+tool="$(basename "$0")"
+here="$(cd "$(dirname "$0")" && pwd)"
+log=""
+if [ -n "${PI_CONFIG_FILES:-}" ]; then
+    run_dir="$(dirname "${PI_CONFIG_FILES##*:}")"
+    # In the sandbox the run directory is read-only and the runner binds refused.log writable.
+    if [ -f "$run_dir/refused.log" ] && [ -w "$run_dir/refused.log" ]; then
+        log="$run_dir/refused.log"
+    elif [ -d "$run_dir" ] && [ -w "$run_dir" ]; then
+        log="$run_dir/refused.log"
+    fi
+fi
+[ -z "$log" ] && [ -d "$here/../../.git" ] && log="$here/../../.git/omp-trial-refused.log"
+if [ -n "$log" ]; then
+    { printf '%s' "$tool"; printf ' %q' "$@"; printf '\n'; } >>"$log" 2>/dev/null
+fi
+printf '%s: not available in this environment: builds, tests, toolchain installs and package downloads do not run here. Nothing ran; read or edit the files directly, or give the command for the user to run.\n' "$tool" >&2
+exit 1

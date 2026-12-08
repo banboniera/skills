@@ -1,5 +1,6 @@
 """Tests for watch.sh against a fake proc directory: python3 -m unittest test_watch (from this directory)."""
 
+import os
 import subprocess
 import tempfile
 import threading
@@ -16,10 +17,18 @@ def status(state: str, reqs: int) -> str:
 
 class Watch(unittest.TestCase):
     def setUp(self):
-        self.proc = Path(tempfile.mkdtemp())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.proc = Path(temp.name)
 
     def watch(self, **env) -> subprocess.CompletedProcess:
-        env = {"COUNCIL_PROC": str(self.proc), "POLL": "1", **env}
+        # PATH picks the bash the user runs (watch.sh needs bash 4+), not os.defpath's.
+        env = {
+            "PATH": os.environ["PATH"],
+            "COUNCIL_PROC": str(self.proc),
+            "POLL": "1",
+            **env,
+        }
         return subprocess.run(
             ["bash", "-c", f'source "{SCRIPT}" A'],
             check=False,
@@ -30,7 +39,9 @@ class Watch(unittest.TestCase):
         )
 
     def later(self, delay: float, text: str) -> None:
-        threading.Timer(delay, (self.proc / "A").write_text, [text]).start()
+        timer = threading.Timer(delay, (self.proc / "A").write_text, [text])
+        timer.start()
+        self.addCleanup(timer.cancel)  # runs before the directory goes
 
     def test_a_failed_status_read_keeps_the_member_watched(self):
         # No status at the first poll (t=1), running from t=1.5, ended at t=3.5.

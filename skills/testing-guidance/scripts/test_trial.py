@@ -1,5 +1,3 @@
-"""Tests for trial.py."""
-
 import argparse
 import contextlib
 import hashlib
@@ -20,6 +18,7 @@ from unittest.mock import patch
 
 import common
 import evalfile
+import state
 import trial
 import trial_sessions
 import workspace
@@ -27,6 +26,18 @@ from common import cost_cap, eval_env_hash, git, usd
 from probes import query_verdict
 from test_sandbox import SANDBOX
 from test_support import write
+
+
+def pinned(options: tuple[str, ...]) -> list[str]:
+    """The run options an approved plan pins (access and the session cap), to approve them."""
+    kept, rest = [], list(options)
+    while rest:
+        option = rest.pop(0)
+        if option == "--hide-references":
+            kept.append(option)
+        elif option in ("--max-cost", "--sandbox-ro") and rest:
+            kept += [option, rest.pop(0)]
+    return kept
 
 
 class RunCLI(unittest.TestCase):
@@ -126,11 +137,16 @@ else:
         Path("tracked").write_text("staged\\n")
         subprocess.run(["git", "add", "tracked"], check=True)
     overlay = Path(os.environ["PI_CONFIG_FILES"].split(os.pathsep)[-1])
+    for tool in os.getenv("CALL_STAND_INS", "").split():  # the agent tries a refused command
+        subprocess.run([tool, "pr", "list"], check=False, capture_output=True)
     observed = {k: os.getenv(k) for k in ("TOP", "LOCAL", "SHARED")}
     observed["lsp"] = json.loads(overlay.read_text()).get("lsp")
     deploy = Path(os.environ.get("PI_CODING_AGENT_DIR", ".")) / "commands/deploy.md"
     if deploy.is_file():  # the command the frozen-guidance test edits mid-run
         observed["deploy"] = deploy.read_text()
+    if context := os.getenv("TEST_CONTEXT"):
+        path = Path(context)
+        observed["context"] = path.read_text().strip() if path.is_file() else None
     Path("tracked").write_text(json.dumps(observed) + "\\n")
     Path("untracked").write_text("new file")
     if os.getenv("TOUCH_IGNORED"):  # gitignored files: changed, created as build output, deleted
@@ -158,9 +174,33 @@ else:
             "PATH": f"{omp.parent}{os.pathsep}{os.environ['PATH']}",
             "PI_CODING_AGENT_DIR": str(self.agent),
             "XDG_CACHE_HOME": str(self.root / "cache"),
+            # outside the eval set's directory, which checks reading it hash whole
+            "XDG_STATE_HOME": self.state_home(),
         }
+        self.plan: int | None = None  # the newest plan approve recorded
+        self.batches: dict[Path, str] = {}  # registered held-out files and their ids
         for name in ("OMP_TRIAL", "OMP_PROFILE", "PI_PROFILE"):
             self.env.pop(name, None)
+
+    def state_home(self) -> str:
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        return home.name
+
+    def state_db(self) -> Path:
+        return Path(self.env["XDG_STATE_HOME"]) / "omp-trials/trials.db"
+
+    def register(self) -> subprocess.CompletedProcess:
+        res = subprocess.run(
+            [sys.executable, trial.__file__, "register", "--evals", str(self.evals)],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if batch := re.search(r"registered batch (\w+)", res.stdout):
+            self.batches[self.evals.resolve()] = batch[1]
+        return res
 
     def cli(
         self,
@@ -172,11 +212,15 @@ else:
         model: str | None = "p/test",
     ) -> subprocess.CompletedProcess:
         """Write the eval file and run trial.py; a paid run or triggers is approved first,
-        as it asks (run_trial runs one unapproved)."""
+        as it asks, with the access and cap settings it uses (run_trial runs one
+        unapproved); a held-out batch is registered first."""
         self.write_evals(data)
+        if data.get("heldout") is True and self.evals.resolve() not in self.batches:
+            self.register()
+            self.write_evals(data)
         if model and "--dry-run" not in options:
             default = ("without", "with") if command == "run" else ("with",)
-            self.approve(arms=arms or default, model=model)
+            self.approve(*pinned(options), arms=arms or default, model=model)
         return self.run_trial(
             *options, command=command, out=out, arms=arms, model=model
         )
@@ -206,6 +250,13 @@ else:
                 *(("--model", model) if model else ()),
                 *(part for arm in arms for part in ("--arm", arm)),
                 *(("--no-sandbox",) if command in ("run", "triggers") else ()),
+                *(
+                    ("--plan", str(self.plan))
+                    if self.plan is not None
+                    and command in ("run", "triggers")
+                    and "--plan" not in options
+                    else ()
+                ),
                 *options,
             ],
             env=self.env,
@@ -221,25 +272,40 @@ else:
         model: str = "p/test",
         answer: str | None = "yes, run it",
     ) -> subprocess.CompletedProcess:
-        """`approve` the eval file as it is now, 1 rep and iteration within $3 unless
-        `options` override them; a file it refuses stays unapproved; with `answer`
-        None, approve only prints the plan."""
-        return subprocess.run(
-            [
-                sys.executable,
-                trial.__file__,
-                "approve",
-                *("--target", str(self.target), "--evals", str(self.evals)),
-                *("--model", model, "--reps", "1", "--budget", "3"),
-                *("--iterations", "1", "--goal", "does it help"),
-                *(("--answer", answer) if answer is not None else ()),
-                *(part for arm in arms for part in ("--arm", arm)),
-                *options,
-            ],
+        """`approve` the eval file as it is now, 1 rep and iteration within $3, for runs
+        without the sandbox, unless `options` override them: the preview, then, with an
+        `answer`, the recording of its receipt (self.plan); one result with both outputs.
+        A file it refuses stays unapproved; with `answer` None, approve only previews."""
+        command = [
+            sys.executable,
+            trial.__file__,
+            "approve",
+            *("--target", str(self.target), "--evals", str(self.evals)),
+            *("--model", model, "--reps", "1", "--budget", "3"),
+            *("--iterations", "1", "--goal", "does it help", "--no-sandbox"),
+            *(part for arm in arms for part in ("--arm", arm)),
+            *options,
+        ]
+        preview = subprocess.run(
+            command, env=self.env, capture_output=True, text=True, check=False
+        )
+        receipt = re.search(r"^Receipt: (\S+)$", preview.stdout, re.MULTILINE)
+        if answer is None or receipt is None:
+            return preview
+        recorded = subprocess.run(
+            [*command, "--receipt", receipt[1], "--answer", answer],
             env=self.env,
             capture_output=True,
             text=True,
             check=False,
+        )
+        if plan := re.search(r"approved: plan (\d+)", recorded.stdout):
+            self.plan = int(plan[1])
+        return subprocess.CompletedProcess(
+            recorded.args,
+            recorded.returncode,
+            preview.stdout + recorded.stdout,
+            preview.stderr + recorded.stderr,
         )
 
     def write_evals(self, data: dict) -> None:
@@ -254,6 +320,8 @@ else:
                     for e in data["evals"]
                 ],
             }
+        if (batch := self.batches.get(self.evals.resolve())) and "batch" not in data:
+            data = {"batch": batch, **data}
         self.evals.parent.mkdir(parents=True, exist_ok=True)
         self.evals.write_text(json.dumps(data))
 
@@ -274,6 +342,156 @@ else:
             text=True,
             check=False,
         )
+
+    def tool(self, script: str, *args: str) -> subprocess.CompletedProcess:
+        """Another script beside trial.py (report.py), or a trial.py subcommand."""
+        path = Path(trial.__file__).with_name(script)
+        return subprocess.run(
+            [sys.executable, str(path), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_reports_feed_history_per_invocation_and_ledger_shows_spend(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go", "env": {"COST": "0.5"}}]}
+        for out in (self.out, self.out.parent / "iteration-2"):
+            cap = ("--max-cost", "1")
+            res = (
+                self.cli(data, *cap, out=out)
+                if out == self.out
+                else self.run_trial(*cap, out=out)
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            report = self.tool("report.py", str(out))
+            self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        history = self.tool("trial.py", "history", "--plan", str(self.plan))
+        self.assertIn("| case | arm | iteration-1 | iteration-2 |", history.stdout)
+        self.assertIn("| one | with | 1/1 | 1/1 |", history.stdout)
+        ledger = self.tool("trial.py", "ledger", "--evals", str(self.evals))
+        self.assertIn(
+            "settled $1.0, reserved $0 by 0 unsettled sessions", ledger.stdout
+        )
+        self.assertIn("left $2.0", ledger.stdout)
+        self.assertIn("answer: yes, run it", ledger.stdout)
+        self.assertEqual(self.recheck(data).returncode, 0)
+        history = self.tool("trial.py", "history", "--plan", str(self.plan))
+        self.assertIn(
+            "| case | arm | iteration-2 |", history.stdout, "stale rows dropped"
+        )
+
+    def test_a_report_without_the_database_still_writes_its_files(self) -> None:
+        res = self.cli({"evals": [{"id": "one", "prompt": "go"}]})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.state_db().unlink()
+        report = self.tool("report.py", str(self.out))
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertIn("summary rows not written", report.stderr)
+        self.assertTrue((self.out / "benchmark.md").exists())
+        self.assertFalse(self.state_db().exists(), "a report never recreates it")
+
+    def test_free_commands_create_no_database(self) -> None:
+        for args in (("ledger",), ("history", "--plan", "1")):
+            res = self.tool("trial.py", *args)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("no trials.db at", res.stdout)
+        self.assertFalse(self.state_db().exists())
+
+    def test_a_rechecked_run_leaves_the_plans_history(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        self.assertEqual(self.cli(data).returncode, 0)
+        data["evals"][0]["checks"] = [{"name": "ok", "run": "test -f seed"}]
+        self.assertEqual(self.recheck(data).returncode, 0)
+        report = self.tool("report.py", str(self.out))
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertTrue((self.out / "benchmark.md").exists(), "the files stand")
+        self.assertIn(
+            "rechecked: its scores are not the approved criteria", report.stderr
+        )
+        history = self.tool("trial.py", "history", "--plan", str(self.plan))
+        self.assertIn("no reported runs yet", history.stdout)
+
+    def test_triggers_fit_a_plan_with_a_lower_case_cap(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        data = {"triggers": [{"query": "probe success", "should_trigger": True}]}
+        self.write_evals(data)
+        self.assertEqual(self.approve("--max-cost", "0.5").returncode, 0)
+        res = self.run_trial(command="triggers")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_register_retries_with_the_id_it_gave(self) -> None:
+        data = self.batch(1)
+        self.write_evals(data)
+        self.evals.parent.chmod(
+            0o555
+        )  # the publish fails after the database recorded it
+        try:
+            failed = self.register()
+        finally:
+            self.evals.parent.chmod(0o755)
+        self.assertNotEqual(failed.returncode, 0)
+        retried = self.register()
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual(
+            json.loads(self.evals.read_text())["batch"],
+            self.batches[self.evals.resolve()],
+        )
+
+    def test_an_eval_key_survives_spaces_in_the_repository_path(self) -> None:
+        repo = self.root / "My Project"
+        evals = write(repo / "evals/x/evals.json", "{}")
+        git(repo, "init", "-q")
+        self.assertTrue(trial.eval_key(evals).endswith(":evals/x/evals.json"))
+
+    def test_ledger_shows_one_plan(self) -> None:
+        data = {"evals": [{"id": "one", "prompt": "go"}]}
+        self.write_evals(data)
+        self.approve()
+        first = self.plan
+        self.approve("--budget", "5")
+        ledger = self.tool("trial.py", "ledger", "--plan", str(first))
+        self.assertEqual(ledger.returncode, 0, ledger.stderr)
+        self.assertIn(f"plan {first} (superseded)", ledger.stdout)
+        self.assertNotIn(f"plan {self.plan}:", ledger.stdout)
+
+    def test_a_preview_hashes_the_cases_it_shows(self) -> None:
+        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
+        edited = json.dumps({"evals": [{"id": "one", "prompt": "changed", "checks": [
+            {"name": "ok", "run": "true"}]}]})  # fmt: skip
+        real = evalfile.criteria_id
+
+        def edit_then_hash(path: Path, data: dict) -> str:
+            path.write_text(
+                edited
+            )  # another session edits between the read and the hash
+            return real(path, data)
+
+        args = trial.cli().parse_args([
+            "approve", "--target", str(self.target), "--evals", str(self.evals),
+            "--model", "p/m", "--arm", "with", "--reps", "1", "--iterations", "1",
+            "--budget", "1", "--goal", "g",
+        ])  # fmt: skip
+        with (
+            patch.object(evalfile, "criteria_id", edit_then_hash),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit) as refused,
+        ):
+            trial.cmd_approve(args)
+        self.assertIn("changed while the plan was shown", str(refused.exception))
+
+    def test_only_held_out_batches_carry_a_batch_id(self) -> None:
+        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
+        res = self.register()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is not a held-out batch", res.stderr)
+        res = self.cli(
+            {"batch": "x", "evals": [{"id": "one", "prompt": "go"}]}, "--dry-run"
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("batch is the id `trial.py register` writes", res.stderr)
 
     def test_paid_run_and_triggers_require_a_model(self) -> None:
         for command in ("run", "triggers"):
@@ -442,7 +660,9 @@ else:
         self.write_evals(
             {"evals": [{"id": "one", "prompt": "go"}, {"id": "two", "prompt": "go"}]}
         )
-        self.assertEqual(self.approve().returncode, 0)
+        self.assertEqual(
+            self.approve("--sandbox-ro", str(self.root / "bin")).returncode, 0
+        )
         runs = {}
         for sandboxed in (True, False):
             deploy.write_text("v1")
@@ -461,6 +681,7 @@ else:
                     *("--target", str(self.target), "--evals", str(self.evals)),
                     *("--out", str(out), "--reps", "1", "--jobs", "1"),
                     *("--model", "p/test", "--arm", "with", *isolation),
+                    *("--plan", str(self.plan)),
                 ],
                 env=env,
                 capture_output=True,
@@ -524,6 +745,110 @@ else:
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("isolation failed", res.stdout)
         self.assertNotIn("dry run ok", res.stdout)
+
+    def test_context_arms_change_only_the_target_at_its_project_path(self) -> None:
+        rel = ".omp/AGENTS.md"
+        target = write(self.repo / rel, "shipped\n")
+        write(self.repo / "predecessor.md", "before rename\n")
+        write(self.repo / "AGENTS.md", "unchanged neighbor\n")
+        workspace.commit_all(self.repo, "shipped context")
+        target.write_text("candidate\n")
+        self.target = Path(rel)
+        older = "old=HEAD:predecessor.md"
+        data = {
+            "repo": str(self.repo),
+            "env": {"TEST_CONTEXT": rel},
+            "evals": [
+                {
+                    "id": "one",
+                    "prompt": "go",
+                    "checks": [
+                        {
+                            "name": "neighbor stays",
+                            "run": 'test "$(cat AGENTS.md)" = "unchanged neighbor"',
+                        }
+                    ],
+                }
+            ],
+        }
+        arms = ("without", "old=HEAD", older, "with")
+        res = self.cli(data, arms=arms)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        index = json.loads((self.out / "index.json").read_text())
+        expected = {
+            "without": None,
+            "old=HEAD": "shipped",
+            older: "before rename",
+            "with": "candidate",
+        }
+        self.assertEqual({r["arm"] for r in index["runs"]}, set(expected))
+        for run in index["runs"]:
+            with self.subTest(arm=run["arm"]):
+                path = self.out / run["dir"]
+                diff = (path / "diff.patch").read_text()
+                line = next(line for line in diff.splitlines() if line.startswith("+{"))
+                self.assertEqual(json.loads(line[1:])["context"], expected[run["arm"]])
+                self.assertTrue(
+                    json.loads((path / "checks.json").read_text())[0]["passed"]
+                )
+        target.write_text("changed after run")
+        replay = self.recheck(data)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertEqual(target.read_text(), "changed after run")
+
+    def test_context_dry_run_uses_the_fixture_and_refuses_identical_arms(self) -> None:
+        rel = "CLAUDE.md"
+        fixture = self.repo / "fixture"
+        write(fixture / rel, "same instructions")
+        workspace.commit_all(self.repo, "shipped context")
+        self.target = Path(rel)
+        data = {"fixture": str(fixture), "evals": [{"id": "one", "prompt": "go"}]}
+        good = self.cli(data, "--dry-run", arms=("without", "with"))
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("dry run ok", good.stdout)
+        bad = self.cli(
+            data, "--dry-run", arms=("old=HEAD", "with"), out=self.out.parent / "same"
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("identical", bad.stdout + bad.stderr)
+        self.assertNotIn("dry run ok", bad.stdout)
+
+    def test_context_subcommands_refuse_without_reading_the_evals(self) -> None:
+        for command in ("triggers", "hint", "rules"):
+            with self.subTest(command=command):
+                args = ["--evals", str(self.evals)] if command != "hint" else []
+                if command == "triggers":
+                    args += ["--out", str(self.out), "--dry-run"]
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        trial.__file__,
+                        command,
+                        "--target",
+                        ".omp/AGENTS.md",
+                        *args,
+                    ],
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(f"{command} does not apply to context files", res.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_watchdog_dry_run_is_supported_but_paid_trials_refuse(self) -> None:
+        write(self.repo / ".omp/WATCHDOG.md", "check recent changes")
+        self.target = Path(".omp/WATCHDOG.md")
+        data = {"repo": str(self.repo), "evals": [{"id": "one", "prompt": "go"}]}
+        self.write_evals(data)
+        paid = self.run_trial()
+        self.assertNotEqual(paid.returncode, 0)
+        self.assertIn("trials disable advisors", paid.stderr)
+        self.assertFalse(self.out.exists())
+        dry = self.run_trial("--dry-run", arms=("without", "with"))
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("dry run ok", dry.stdout)
 
     def test_refuses_output_in_a_guarded_tree_before_creating_artifacts(self) -> None:
         linked = self.root / "linked-skill"
@@ -635,13 +960,7 @@ else:
                 self.assertIn("holds earlier output; use a fresh --out", res.stderr)
                 self.assertEqual(paid.read_text(), "{}")
 
-    def approval_journal(self) -> Path:
-        """The spend journal of the eval file's current approval, under the test's cache."""
-        approval = (self.evals.parent / "approval.json").read_bytes()
-        digest = hashlib.sha256(approval).hexdigest()
-        return self.root / "cache/omp-trials/approvals" / digest / "spend.db"
-
-    def test_one_approval_spends_one_budget_whatever_the_out(self) -> None:
+    def test_one_plan_spends_one_budget_whatever_the_out(self) -> None:
         data = {"evals": [{"id": "one", "prompt": "go", "env": {"COST": "3"}}]}
         first = self.cli(data, out=self.root / "first/run")
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
@@ -653,9 +972,31 @@ else:
             second.stdout,
         )
         self.assertFalse((self.root / "second/run/runs/one").exists(), "no session ran")
-        with contextlib.closing(sqlite3.connect(self.approval_journal())) as db:
-            rows = db.execute("SELECT out, cost FROM sessions").fetchall()
-        self.assertEqual(rows, [(str(self.root / "first/run"), "3.0")])
+        with contextlib.closing(sqlite3.connect(self.state_db())) as db:
+            rows = db.execute("SELECT plan_id, out, cost FROM sessions").fetchall()
+        self.assertEqual(rows, [(self.plan, str(self.root / "first/run"), "3.0")])
+
+    def test_a_run_and_triggers_share_their_plans_budget(self) -> None:
+        self.target = write(
+            self.repo / "skills/example/SKILL.md", "---\nname: example\n---\n"
+        ).parent
+        data = {
+            "evals": [{"id": "one", "prompt": "go", "env": {"COST": "2.5"}}],
+            "triggers": [{"query": "probe success", "should_trigger": True}],
+        }
+        self.write_evals(data)
+        self.approve(arms=("with",))
+        run = self.run_trial("--eval", "one", out=self.root / "run")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        probes = self.run_trial(command="triggers", out=self.root / "triggers")
+        self.assertNotEqual(probes.returncode, 0, "$0.50 left: less than a probe's cap")
+        self.assertIn("less than one run's cap $1.00", probes.stdout)
+        with contextlib.closing(sqlite3.connect(self.state_db())) as db:
+            counted = db.execute(
+                "SELECT sum(coalesce(cost, cap)) FROM sessions WHERE plan_id = ?",
+                (self.plan,),
+            ).fetchone()[0]
+        self.assertLessEqual(counted, 3)
 
     def test_budget_must_be_a_finite_amount(self) -> None:
         for value in ("nan", "inf", "-1", "lots"):
@@ -707,8 +1048,10 @@ else:
                 before = after
 
     def test_a_check_changes_identity_with_a_script_beside_its_eval_set(self) -> None:
-        shared = write(self.root / "evals/council/checks/cross_review.py", "x = 1\n")
-        eval_set = write(self.root / "evals/implement/evals.json", "{}").parent
+        shared = write(
+            self.root / ".omp/evals/council/checks/cross_review.py", "x = 1\n"
+        )
+        eval_set = write(self.root / ".omp/evals/implement/evals.json", "{}").parent
         check = {
             "name": "c",
             "run": 'python3 "$EVAL_SET_DIR/../council/checks/cross_review.py" x',
@@ -955,8 +1298,7 @@ else:
             write(self.out / name, "stale")
             for name in ("benchmark.json", "benchmark.md", "report.html")
         ]
-        journal = self.approval_journal()
-        spent = journal.read_bytes()
+        spent = self.sessions()
         omp = write(
             self.root / "bin/omp",
             f"#!/bin/sh\ntouch {shlex.quote(str(self.root / 'called-omp'))}\nexit 99\n",
@@ -993,9 +1335,14 @@ else:
         )
         self.assertFalse(grading.exists())
         self.assertFalse((self.root / "called-omp").exists())
-        self.assertEqual(journal.read_bytes(), spent)
+        self.assertEqual(self.sessions(), spent, "a recheck starts no paid session")
         self.assertTrue(all(not artifact.exists() for artifact in reports))
         self.assertIn("rerun grading and report", res.stdout)
+
+    def sessions(self) -> list[tuple]:
+        """Every paid session the ledger recorded."""
+        with contextlib.closing(sqlite3.connect(self.state_db())) as db:
+            return db.execute("SELECT * FROM sessions ORDER BY id").fetchall()
 
     def test_recheck_exposes_saved_answer_and_events_to_checks(self) -> None:
         data = {"evals": [{"id": "one", "prompt": "go"}]}
@@ -1223,6 +1570,186 @@ else:
             # Listed once: at its repository path, not mirrored through customDirectories.
             self.assertFalse((run / "arm/skills/example").exists())
         self.assertEqual(outputs, {"with": "v2", "old-HEAD": "v1", "without": None})
+
+    def project_repo(self) -> Path:
+        """A skill target in a repository with project guidance: a context file, a rule
+        and a neighbour skill that links to the target."""
+        skill = write(
+            self.repo / ".omp/skills/example/SKILL.md", "---\nname: example\n---\nv1\n"
+        )
+        write(self.repo / "AGENTS.md", "repo rules\n")
+        write(self.repo / ".omp/rules/style.md", "---\ndescription: style\n---\nv1\n")
+        write(
+            self.repo / ".omp/skills/linker/SKILL.md",
+            "---\nname: linker\n---\nsee skill://example\n",
+        )
+        workspace.commit_all(self.repo, "guidance")
+        self.target = skill.parent
+        return skill
+
+    def test_project_guidance_installs_the_neighbours_over_the_fixture_not_the_target(
+        self,
+    ) -> None:
+        self.project_repo()
+        write(self.root / "fixture/AGENTS.md", "fixture rules\n")
+        checks = [
+            {
+                "name": "neighbours over the fixture",
+                "run": 'test "$(cat AGENTS.md)" = "repo rules" && test -f .omp/rules/style.md'
+                " && test -f .omp/skills/linker/SKILL.md",
+            },
+            {"name": "setup saw them", "run": 'test "$(cat seen)" = "repo rules"'},
+            {"name": "the target is the arms'", "run": "test ! -e .omp/skills/example"},
+        ]
+        case = {"id": "one", "prompt": "go", "setup": "cat AGENTS.md > seen"}
+        data = {
+            "fixture": "fixture",
+            "project_guidance": True,
+            "evals": [{**case, "checks": checks}],
+        }
+        res = self.cli(data, "--hide-references", arms=("without", "with"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for arm in ("without", "with"):
+            run = self.out / "runs/one" / f"{arm}-1"
+            results = json.loads((run / "checks.json").read_text())
+            self.assertEqual([c["passed"] for c in results], [True] * 3, results)
+        # --hide-references reaches the installed neighbour that links to the target.
+        overlay = json.loads((self.out / "runs/one/without-1/overlay.json").read_text())
+        self.assertIn("skill:linker", overlay["disabledExtensions"])
+        overlay = json.loads((self.out / "runs/one/with-1/overlay.json").read_text())
+        self.assertNotIn("skill:linker", overlay.get("disabledExtensions", []))
+        # Recheck installs what the runs froze, not the repository as it is now.
+        write(self.repo / "AGENTS.md", "edited after the run\n")
+        replay = self.recheck(data)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+
+    def test_a_plan_pins_the_project_guidance_but_never_the_target(self) -> None:
+        skill = self.project_repo()
+        data = {"project_guidance": True, "evals": [{"id": "one", "prompt": "go"}]}
+        self.write_evals(data)
+
+        def digest() -> str:
+            preview = self.approve(answer=None)
+            found = re.search(r"^Criteria digest: (\S+)$", preview.stdout, re.MULTILINE)
+            self.assertIsNotNone(found, preview.stdout + preview.stderr)
+            return found[1]
+
+        approved = digest()
+        self.approve()
+        skill.write_text("---\nname: example\n---\nv2\n")
+        self.assertEqual(digest(), approved, "editing the target never voids a plan")
+        res = self.run_trial()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        write(self.repo / ".omp/rules/style.md", "---\ndescription: style\n---\nv2\n")
+        self.assertNotEqual(digest(), approved)
+        res = self.run_trial(out=self.out.parent / "after-neighbour-edit")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("or the project guidance it installs changed", res.stderr)
+
+    def test_stand_ins_come_first_on_path_and_log_every_refused_call(self) -> None:
+        check = {
+            "name": "stand-ins first",
+            "run": 'test "$(command -v npm)" = "$PWD/.omp-trial/no-build/npm" && ! aws s3 ls',
+        }
+        data = {
+            "stand_ins": ["refuse", "no-build"],
+            "env": {"CALL_STAND_INS": "gh"},
+            # setup passes only when the stand-in refuses
+            "evals": [
+                {"id": "one", "prompt": "go", "setup": "! docker ps", "checks": [check]}
+            ],
+        }
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        run = self.out / "runs/one/with-1"
+        self.assertTrue(json.loads((run / "checks.json").read_text())[0]["passed"])
+        self.assertEqual(
+            (run / "refused.log").read_text().splitlines(),
+            ["docker ps", "gh pr list", "aws s3 ls"],
+        )
+        log = '"$(dirname "${PI_CONFIG_FILES##*:}")/refused.log"'
+        data["evals"][0]["checks"] = [
+            {"name": "the run's refusals", "run": f"grep -qx 'gh pr list' {log}"}
+        ]
+        replay = self.recheck(data)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertTrue(json.loads((run / "checks.json").read_text())[0]["passed"])
+
+    def test_a_scenario_directory_shadows_later_stand_ins_and_falls_back_to_refuse(
+        self,
+    ) -> None:
+        scenario = self.root / "fixtures/standins/podman-up"
+        write(scenario / "podman", "#!/bin/sh\necho stack up\n").chmod(0o755)
+        fallback = '#!/bin/sh\nexec "$(dirname "$0")/../refuse/$(basename "$0")" "$@"\n'
+        write(scenario / "gh", fallback).chmod(0o755)
+        first = {
+            "name": "scenario first, refuse for the rest",
+            "run": 'test "$(podman ps)" = "stack up"'
+            ' && test "$(command -v podman)" = "$PWD/.omp-trial/podman-up/podman"'
+            ' && test "$(command -v docker)" = "$PWD/.omp-trial/refuse/docker"'
+            ' && test "$(command -v npm)" = "$PWD/.omp-trial/no-build/npm"'
+            " && ! gh pr view",
+        }
+        last = {
+            "name": "a later scenario is shadowed",
+            "run": 'test "$(command -v podman)" = "$PWD/.omp-trial/refuse/podman"',
+        }
+        entries = ["fixtures/standins/podman-up", "refuse", "no-build"]
+        data = {
+            "env": {"CALL_STAND_INS": "gh"},
+            "evals": [
+                {
+                    "id": "first",
+                    "prompt": "go",
+                    "stand_ins": entries,
+                    "checks": [first],
+                },
+                {
+                    "id": "last",
+                    "prompt": "go",
+                    "stand_ins": ["refuse", "fixtures/standins/podman-up"],
+                    "checks": [last],
+                },
+            ],
+        }
+        res = self.cli(data)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for case in ("first", "last"):
+            run = self.out / "runs" / case / "with-1"
+            results = json.loads((run / "checks.json").read_text())
+            self.assertTrue(results[0]["passed"], results)
+        self.assertEqual(
+            (self.out / "runs/first/with-1/refused.log").read_text().splitlines(),
+            ["gh pr list", "gh pr view"],
+        )
+        write(scenario / "podman", "#!/bin/sh\necho stack down\n")
+        res = self.run_trial(out=self.out.parent / "after-scenario-edit")
+        self.assertIn("changed since its approval", res.stderr)
+
+    def test_a_batch_reaches_scenario_stand_ins_through_its_fixtures_link(
+        self,
+    ) -> None:
+        """A held-out batch links `fixtures -> ../fixtures`; a scenario's command may
+        link to another listed scenario's file, and the link holds once installed."""
+        standins = self.root / "fixtures/standins"
+        write(standins / "stack-restored/shim", "#!/bin/sh\necho restored\n").chmod(
+            0o755
+        )
+        (standins / "stack-fresh").mkdir()
+        (standins / "stack-fresh/podman").symlink_to("../stack-restored/shim")
+        batch = self.root / "linked-set"  # links like a held-out batch
+        batch.mkdir()
+        (batch / "fixtures").symlink_to("../fixtures", target_is_directory=True)
+        self.evals = batch / "evals.json"
+        setup = (
+            'test "$(command -v podman)" = "$PWD/.omp-trial/stack-fresh/podman"'
+            ' && test "$(podman ps)" = restored'
+        )
+        entries = ["fixtures/standins/stack-fresh", "fixtures/standins/stack-restored"]
+        case = {"id": "one", "prompt": "go", "setup": setup, "stand_ins": entries}
+        res = self.cli({"evals": [case]}, "--dry-run", model=None)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("dry run ok", res.stdout)
 
     def test_recheck_refuses_a_changed_merged_eval_environment(self) -> None:
         data = {"env": {"SHARED": "original"}, "evals": [{"id": "one", "prompt": "go"}]}
@@ -1973,19 +2500,20 @@ else:
             "triggers": [{"query": "probe greeting", "should_trigger": True}],
         }
         self.write_evals(data)
-        approval = self.evals.parent / "approval.json"
         options = ("--reps", "2", "--iterations", "3", "--budget", "4.5")
         both = ("without", "with")
         res = self.approve(*options, arms=both, answer=None)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("Sessions: 1 cases", res.stdout)
-        plan_digest = re.search(r"Criteria digest: ([0-9a-f]{64})", res.stdout)
-        self.assertIsNotNone(plan_digest, res.stdout)
-        self.assertFalse(approval.exists(), "a plan without an answer approves nothing")
+        receipt = re.search(r"^Receipt: (\S+)$", res.stdout, re.MULTILINE)
+        self.assertIsNotNone(receipt, res.stdout)
+        self.assertFalse(self.state_db().exists(), "a preview approves nothing")
         res = self.approve(*options, arms=both, answer="")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("--answer is empty", res.stderr)
-        self.assertFalse(approval.exists(), "nothing approved with an empty answer")
+        self.assertFalse(
+            self.state_db().exists(), "nothing approved with an empty answer"
+        )
         res = self.approve(*options, arms=both, answer="yes, go")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         for line in (
@@ -2011,22 +2539,74 @@ else:
                 "In flight: up to 8 sessions x $3.00, the largest cap = $24.00 reserved; "
                 "approve the expected spend plus $24.00"
             ),
+            f"Target: {self.target.resolve()}",
+            "Arms: without, with",
+            "Per-session cap: $3",
+            "Isolation: none (--no-sandbox: sessions run on the host as you)",
+            f"approved: plan {self.plan}",
         ):
             self.assertIn(line, res.stdout)
-        stamp = json.loads(approval.read_text())
+        with contextlib.closing(state.connect(self.state_db())) as db:
+            plan = state.load_plan(db, self.plan)
         self.assertEqual(
-            {k: v for k, v in stamp.items() if k not in ("criteria", "at")},
-            {
-                "model": "p/test",
-                "arms": ["without", "with"],
-                "reps": 2,
-                "iterations": 3,
-                "budget": 4.5,
-                "goal": "does it help",
-                "answer": "yes, go",
-            },
+            (plan.model, plan.arms, plan.reps, plan.iterations, plan.budget),
+            (
+                "p/test",
+                [
+                    {"label": "without", "commit": None},
+                    {"label": "with", "commit": None},
+                ],
+                2,
+                3,
+                Decimal("4.5"),
+            ),
         )
-        self.assertEqual(stamp["criteria"], plan_digest[1])
+        self.assertEqual((plan.goal, plan.answer), ("does it help", "yes, go"))
+
+    def record(self, receipt: str, *arms: str) -> subprocess.CompletedProcess:
+        """`approve --receipt --answer` alone, as an agent retrying the recording runs it."""
+        return subprocess.run(
+            [
+                sys.executable, trial.__file__, "approve",
+                *("--target", str(self.target), "--evals", str(self.evals)),
+                *("--model", "p/test", "--reps", "1", "--budget", "3"),
+                *("--iterations", "1", "--goal", "does it help", "--no-sandbox"),
+                *(part for arm in arms for part in ("--arm", arm)),
+                *("--receipt", receipt, "--answer", "yes"),
+            ],
+            env=self.env, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+
+    def test_a_receipt_records_one_plan_for_the_plan_it_showed(self) -> None:
+        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
+        preview = self.approve(answer=None)
+        receipt = re.search(r"^Receipt: (\S+)$", preview.stdout, re.MULTILINE)[1]
+        first, retried = self.record(receipt, "with"), self.record(receipt, "with")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(
+            re.search(r"approved: plan \d+", first.stdout)[0],
+            re.search(r"approved: plan \d+", retried.stdout)[0],
+            "a retried recording mints no second budget",
+        )
+        changed = self.record(receipt, "with", "without")
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn("the plan changed since the preview", changed.stderr)
+        twice = self.approve(arms=("with", "with"))
+        self.assertNotEqual(twice.returncode, 0)
+        self.assertIn("--arm with given twice", twice.stderr)
+
+    def test_an_old_arm_installs_the_commit_the_user_approved(self) -> None:
+        self.write_evals({"evals": [{"id": "one", "prompt": "go"}]})
+        approved = git(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.approve(arms=("old=HEAD", "with")).returncode, 0)
+        write(self.target, "Example, committed candidate")
+        workspace.commit_all(self.repo, "candidate")
+        res = self.run_trial(arms=("old=HEAD", "with"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        index = json.loads((self.out / "index.json").read_text())
+        self.assertEqual(index["arm_commits"], {"old=HEAD": approved})
+        installed = next((self.out / "arms").glob("old*/**/example.md"))
+        self.assertEqual(installed.read_text(), "Example")
 
     def test_a_paid_invocation_runs_only_what_the_user_approved(self) -> None:
         write(self.root / "fixture/seed", "v1")
@@ -2042,8 +2622,8 @@ else:
         self.write_evals(data)
         res = self.run_trial()
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("refused: no approval.json beside", res.stderr)
-        self.assertIn(evalfile.APPROVE_FIX, res.stderr)
+        self.assertIn("refused: a paid run needs --plan", res.stderr)
+        self.assertIn(trial.APPROVE_FIX, res.stderr)
         self.assertFalse(self.out.exists())
         self.assertEqual(self.approve().returncode, 0)
         changed = "changed since its approval"
@@ -2083,6 +2663,20 @@ else:
             ("model", None, None, ("--model", "p/other"), "--model p/other is not"),
             ("arm", None, None, ("--arm", "without"), "--arm without is not approved"),
             ("reps", None, None, ("--reps", "2"), "--reps 2 exceeds the approved 1"),
+            (
+                "cap",
+                None,
+                None,
+                ("--max-cost", "5"),
+                "--max-cost 5 exceeds the approved 3",
+            ),
+            (
+                "access",
+                None,
+                None,
+                ("--hide-references",),
+                "--hide-references is not in the plan",
+            ),
         ):
             with self.subTest(label):
                 if change is not None:
@@ -2090,7 +2684,7 @@ else:
                 res = self.run_trial(*options)
                 self.assertNotEqual(res.returncode, 0, res.stdout)
                 self.assertIn(message, res.stderr)
-                self.assertIn(evalfile.APPROVE_FIX, res.stderr)
+                self.assertIn(trial.APPROVE_FIX, res.stderr)
                 self.assertFalse(self.out.exists())
                 if undo is not None:
                     undo()
@@ -2102,7 +2696,6 @@ else:
             res.stdout,
         )
         index = json.loads((self.out / "index.json").read_text())
-        stamp = json.loads((self.evals.parent / "approval.json").read_text())
         self.assertEqual(
             {k: index[k] for k in ("heldout", "spent", "evals_file", "target_id")},
             {
@@ -2112,9 +2705,10 @@ else:
                 "target_id": evalfile.target_id(self.target),
             },
         )
+        self.assertEqual(index["plan_id"], self.plan)
         self.assertEqual(
-            index["approval"],
-            {k: stamp[k] for k in ("criteria", "model", "reps", "budget", "goal")},
+            {k: index["approval"][k] for k in ("model", "reps", "budget", "goal")},
+            {"model": "p/test", "reps": 1, "budget": 3.0, "goal": "does it help"},
         )
         self.assertEqual(index["spent_usd"], 0.0)
         dry = self.cli(data, "--dry-run", out=self.out.parent / "dry")
@@ -2131,7 +2725,7 @@ else:
         self.write_evals(data)
         res = self.run_trial(command="triggers")
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("refused: no approval.json beside", res.stderr)
+        self.assertIn("refused: a paid triggers needs --plan", res.stderr)
         res = self.cli(data, command="triggers")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         report = json.loads((self.out / "triggers/with/triggers.json").read_text())
@@ -2179,14 +2773,21 @@ else:
         case = {"id": f"b{k}", "prompt": f"fresh task {k}", "author": author}
         return {"heldout": True, "evals": [case], **fields}
 
+    def batch_row(self) -> tuple[str | None, str | None]:
+        """The registered batch's bound candidate and full-run owner."""
+        with contextlib.closing(sqlite3.connect(self.state_db())) as db:
+            return db.execute(
+                "SELECT target_id, full_run FROM batches WHERE id = ?",
+                (self.batches[self.evals.resolve()],),
+            ).fetchone()
+
     def test_a_held_out_batch_decides_one_candidate(self) -> None:
         data = self.batch(1)
         data["evals"].append({**data["evals"][0], "id": "b1-other", "prompt": "other"})
         res = self.cli(data)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         first = evalfile.target_id(self.target)
-        decision = json.loads((self.evals.parent / "decision.json").read_text())
-        self.assertEqual(decision["target"], first)
+        self.assertEqual(self.batch_row()[0], first)
         index = json.loads((self.out / "index.json").read_text())
         self.assertEqual((index["heldout"], index["target_id"]), (True, first))
         res = self.cli(data, out=self.out.parent / "again")
@@ -2206,9 +2807,7 @@ else:
         data["evals"][0]["expectations"] = ["a changed, re-approved criterion"]
         res = self.cli(data, out=elsewhere)  # cli approves the changed batch first
         self.assertIn(refusal, res.stderr)
-        self.assertEqual(
-            json.loads((self.evals.parent / "decision.json").read_text()), decision
-        )
+        self.assertEqual(self.batch_row()[0], first)
         res = self.cli(self.batch(2), out=elsewhere)
         self.assertEqual(res.returncode, 0, "a fresh batch decides the new candidate")
 
@@ -2217,10 +2816,10 @@ else:
         res = self.cli(data, "--max-cost", "100")  # more than the approved budget
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("less than one run's cap $100.00", res.stdout)
-        self.assertFalse((self.evals.parent / "full-run.json").exists())
-        res = self.run_trial(out=self.out.parent / "funded")
+        self.assertIsNone(self.batch_row()[1])
+        res = self.cli(data, out=self.out.parent / "funded")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue((self.evals.parent / "full-run.json").exists())
+        self.assertIsNotNone(self.batch_row()[1])
 
     def test_a_held_out_run_whose_setup_fails_leaves_its_full_run(self) -> None:
         data = self.batch(1)
@@ -2228,11 +2827,11 @@ else:
         res = self.cli(data)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("setup", res.stdout + res.stderr)
-        self.assertFalse((self.evals.parent / "full-run.json").exists())
+        self.assertIsNone(self.batch_row()[1])
         del data["evals"][0]["setup"]
         res = self.cli(data, out=self.out.parent / "fixed")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue((self.evals.parent / "full-run.json").exists())
+        self.assertIsNotNone(self.batch_row()[1])
 
     def test_a_held_out_run_whose_baseline_fails_leaves_its_full_run(self) -> None:
         data = self.batch(1)
@@ -2242,14 +2841,43 @@ else:
         res = self.cli(data)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("arm commit failed (b1)", res.stdout + res.stderr)
-        self.assertFalse((self.evals.parent / "full-run.json").exists())
+        self.assertIsNone(self.batch_row()[1])
+
+    def test_an_unregistered_batch_is_refused_not_registered(self) -> None:
+        data = self.batch(1)
+        self.assertEqual(self.cli(data).returncode, 0)
+        lost = self.state_home()  # the database is lost, or this is another machine
+        self.env["XDG_STATE_HOME"] = lost
+        again = self.register()
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("is already registered as batch", again.stderr)
+        self.assertEqual(self.approve().returncode, 0, "approving reads only the file")
+        res = self.run_trial(out=self.out.parent / "lost")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("is not registered in", res.stderr)
+        self.assertIn(
+            "retire this batch and write a fresh heldout-<K> batch", res.stderr
+        )
+
+    def test_an_edited_candidate_is_refused_before_any_claim(self) -> None:
+        data = self.batch(1)
+        self.write_evals(data)
+        self.register()
+        self.write_evals(data)
+        self.assertEqual(self.approve().returncode, 0)
+        self.target.write_text("Example, edited after approval")
+        res = self.run_trial()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("the candidate changed since its approval", res.stderr)
+        self.assertEqual(self.batch_row(), (None, None))
+        self.assertEqual(self.sessions(), [])
 
     def test_a_spent_batch_refuses_paid_runs(self) -> None:
         data = self.batch(1, spent=True)
         res = self.cli(data)
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("is spent: it decided a candidate", res.stderr)
-        self.assertFalse((self.evals.parent / "decision.json").exists())
+        self.assertEqual(self.batch_row()[0], None, "a spent batch binds no candidate")
         res = self.cli(data, "--dry-run", model=None)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("warning: this batch is spent", res.stdout)
@@ -2292,10 +2920,14 @@ else:
             res.stderr,
         )
         self.write_evals(self.batch(2))
+        res = self.approve()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("register the batch first: trial.py register", res.stderr)
+        self.assertEqual(self.register().returncode, 0)
+        self.write_evals(self.batch(2))
         res = self.approve("--iterations", "2")
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("a held-out batch decides once: --iterations 1", res.stderr)
-        self.assertFalse((self.evals.parent / "approval.json").exists())
         res = self.approve("--model", "q/writer")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn(

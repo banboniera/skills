@@ -19,21 +19,33 @@ from typing import TYPE_CHECKING
 
 import common
 import sandbox
-from common import UNDECIDED, dollars, duration_seconds, expand_env, now, say
+import state
+from common import (
+    STAND_IN_ROOT,
+    STAND_INS,
+    UNDECIDED,
+    dollars,
+    duration_seconds,
+    expand_env,
+    now,
+    say,
+    stand_in_name,
+)
 from evalfile import (
     CHECK_TIMEOUT,
     CLAIM,
-    FULL_RUN_TAKEN,
     RUN_MAX_TIME,
     batch_artifacts,
     check_id,
-    claim_full_run,
+    project_guidance_id,
 )
 from guidance import (
     Arm,
     arm_key,
     arm_source,
+    context_destination,
     effective_base,
+    freeze_project_guidance,
     install,
     is_triggered_rule,
     owner,
@@ -64,6 +76,7 @@ from workspace import (
     save_replay,
     script_box,
     setup_work,
+    stand_in_env,
 )
 
 if TYPE_CHECKING:
@@ -100,63 +113,6 @@ def short_budget(left: Decimal, cap: Decimal) -> str:
     )
 
 
-class Journal:
-    """An approval's spend, shared by every invocation under it: each session's cap is
-    recorded before the session starts and replaced by its cost when it ends. A session that
-    never ended (its invocation died) keeps counting at its cap."""
-
-    SCHEMA = """
-        CREATE TABLE IF NOT EXISTS sessions (
-            id INTEGER PRIMARY KEY, out TEXT NOT NULL, cap TEXT NOT NULL, cost TEXT,
-            started TEXT NOT NULL, settled TEXT);
-    """
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self.connect()) as db:
-            db.executescript(self.SCHEMA)
-
-    def connect(self) -> sqlite3.Connection:
-        # autocommit: each write below opens its own BEGIN IMMEDIATE, so a check and the
-        # write it allows happen under one lock, across invocations too
-        return sqlite3.connect(self.path, timeout=60, isolation_level=None)
-
-    @staticmethod
-    def counted(db: sqlite3.Connection) -> Decimal:
-        rows = db.execute("SELECT cap, cost FROM sessions").fetchall()
-        return sum(
-            (Decimal(cost if cost is not None else cap) for cap, cost in rows),
-            Decimal(0),
-        )
-
-    def total(self) -> Decimal:
-        """Every settled cost, plus the cap of every session not settled."""
-        with closing(self.connect()) as db:
-            return self.counted(db)
-
-    def reserve(self, out: Path, cap: Decimal, budget: Decimal) -> int | None:
-        """Record a session's cap when the budget left covers it; its ticket, else None."""
-        with closing(self.connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            if budget - self.counted(db) < cap:
-                db.execute("ROLLBACK")
-                return None
-            ticket = db.execute(
-                "INSERT INTO sessions (out, cap, started) VALUES (?, ?, ?)",
-                (str(out), str(cap), now()),
-            ).lastrowid
-            db.execute("COMMIT")
-            return ticket
-
-    def settle(self, ticket: int, cost: Decimal) -> None:
-        with closing(self.connect()) as db:
-            db.execute(
-                "UPDATE sessions SET cost = ?, settled = ? WHERE id = ?",
-                (str(cost), now(), ticket),  # a string reads back exactly
-            )
-
-
 class Runner:
     """Starts paid omp sessions within the budget and stops every later one once something goes wrong."""
 
@@ -164,11 +120,11 @@ class Runner:
         self,
         args: argparse.Namespace,
         out: Path,
-        journal: Journal | None = None,
-        budget: Decimal = Decimal(0),
+        ledger: state.Ledger | None = None,
+        invocation: str | None = None,
     ) -> None:
-        """`journal` and `budget`: the approval's spend journal and total (a paid
-        invocation); a dry run has neither."""
+        """`ledger` and `invocation`: the approved plan's spend and this invocation's id (a
+        paid invocation); a dry run has neither."""
         self.args = args
         self.out = out
         self.spent = Decimal(0)
@@ -178,14 +134,14 @@ class Runner:
         self.limit = min(START_JOBS, args.jobs)
         self.active = 0
         self.throttled = 0  # the broker's throttle count at the last limit change
-        self.journal = journal
-        self.budget = budget
-        self.user_guidance = [
+        self.ledger = ledger
+        self.invocation = invocation
+        self.budget = ledger.budget() if ledger else Decimal(0)
+        self.guarded = [
             common.AGENT_DIR / "skills",
             common.AGENT_DIR / "rules",
             common.AGENT_DIR / "commands",
         ]
-        self.guarded = list(self.user_guidance)
         target = args.target.resolve()
         directory = target if target.is_dir() else target.parent
         top = subprocess.run(
@@ -197,13 +153,16 @@ class Runner:
         self.repo = Path(top) if top else None
         if self.repo is not None:
             self.guarded.append(self.repo)
-        self.artifacts = (out.resolve(), *([journal.path.parent] if journal else []))
+        self.artifacts = (out.resolve(), *([ledger.path.parent] if ledger else []))
         self.before = guard_snapshot(self.guarded, artifacts=self.artifacts)
-        self.spent_before = journal.total() if journal else Decimal(0)
+        self.spent_before = ledger.total() if ledger else Decimal(0)
         self.isolation: Isolation | None = None
+        self.batch: str | None = (
+            None  # the registered held-out batch this invocation runs
+        )
         # A held-out batch whose one full run this invocation is; claimed as its first
         # session starts, so an invocation that starts none leaves the batch untouched.
-        self.full_run: Path | None = None
+        self.full_run: str | None = None
 
     def claim(self) -> None:
         """Take --out for this invocation alone: earlier output stays intact, and of two
@@ -249,14 +208,14 @@ class Runner:
     def affords(self, cap: Decimal) -> bool:
         """Whether the budget left covers a run's `cap`; stop the invocation when it does not."""
         with self.lock:
-            left = self.budget - self.journal.total()
+            left = self.budget - self.ledger.total()
             if left < cap:
                 self.stopped = self.stopped or short_budget(left, cap)
                 self.lock.notify_all()
             return left >= cap
 
     def admit(self, cap: Decimal) -> int | None:
-        """Record `cap` for one run in the journal and return its ticket, or None when no run
+        """Record `cap` for one run in the plan's ledger and return its ticket, or None when no run
         may start.
 
         A run starts only on its full cap, below the worker limit. While runs in flight
@@ -266,12 +225,16 @@ class Runner:
         with self.lock:
             while not self.stopped:
                 if self.active < self.limit:
-                    ticket = self.journal.reserve(self.out, cap, self.budget)
+                    ticket = self.ledger.reserve(self.out, cap, self.invocation)
                     if ticket is not None:
                         self.active += 1
                         return ticket
+                    if refused := self.ledger.refusal(self.invocation):
+                        self.stopped = refused
+                        self.lock.notify_all()
+                        return None
                     if self.active == 0:
-                        left = self.budget - self.journal.total()
+                        left = self.budget - self.ledger.total()
                         self.stopped = short_budget(left, cap)
                         self.lock.notify_all()
                         return None
@@ -284,15 +247,19 @@ class Runner:
             self.lock.notify_all()
 
     def session_may_start(self) -> bool:
-        """Claim the held-out batch's full run, if any, before the first session starts;
-        False, after stopping, when another invocation claimed it first."""
+        """At dispatch: the plan is still the newest approval and, for a held-out batch's
+        full run, this invocation holds the claim (taken by its first session), checked in
+        one transaction; False, after stopping, otherwise."""
         with self.lock:
-            if self.full_run is None:
+            if self.ledger is None:
                 return True
-            if claim_full_run(self.full_run, self.out):
-                self.full_run = None
+            with closing(state.connect(self.ledger.path)) as db:
+                refused = state.dispatch(
+                    db, self.ledger.plan_id, self.full_run, self.invocation
+                )
+            if refused is None:
                 return True
-            self.stopped = self.stopped or FULL_RUN_TAKEN
+            self.stopped = self.stopped or refused
             self.lock.notify_all()
             return False
 
@@ -303,7 +270,7 @@ class Runner:
         try:
             with self.lock:
                 self.spent += amount
-                self.journal.settle(ticket, amount)
+                self.ledger.settle(ticket, amount, self.invocation)
             after = self.snapshot()
             changed = sorted(
                 k
@@ -444,7 +411,7 @@ class Runner:
         return grant.spent
 
     def budget_line(self) -> str:
-        if self.journal is None:
+        if self.ledger is None:
             return "dry run: no sessions start"
         return f"approved budget ${self.budget:.2f}, ${self.spent_before:.2f} spent before under it"
 
@@ -452,9 +419,9 @@ class Runner:
         """Print the spend; exit 1 when the invocation stopped early, so callers stop too."""
         print(
             (
-                f"spent ${self.spent:.2f} now, ${self.journal.total():.2f} of the approved "
+                f"spent ${self.spent:.2f} now, ${self.ledger.total():.2f} of the approved "
                 f"${self.budget:.2f}"
-                if self.journal is not None
+                if self.ledger is not None
                 else "dry run"
             )
             + (
@@ -592,10 +559,15 @@ def trial_box(
     """Where the trial runs and the agent directory its arm installs into (with fixture
     history, link_history adds it after the setup). In the sandbox the agent directory is a
     credential-free profile beside the copy, reading the frozen guidance, and a session gets
-    its own broker bearer limited to `trial.cap`."""
+    its own broker bearer limited to `trial.cap`. The case's stand-ins come first on PATH,
+    and a run's refused.log, where they log, is writable."""
     work, case, overlay = trial.work, trial.case, trial.home / "overlay.json"
+    refused = None
+    if trial.run_dir is not None and case.get("stand_ins"):
+        refused = trial.run_dir / "refused.log"
+        refused.touch()
     if isolation is None:
-        env = case_env(work, overlay, case, trial.eval_set)
+        env = stand_in_env(case_env(work, overlay, case, trial.eval_set), work, case)
         history = case.get("history")
         agent = (
             common.AGENT_DIR if history is None else Path(env["PI_CODING_AGENT_DIR"])
@@ -607,29 +579,31 @@ def trial_box(
         cache = cache_bind(Path(cargo), isolation.protected)
         case_vars["CARGO_TARGET_DIR"] = str(cache)
     broker = isolation.broker
-    token = None
+    token = port = models_yml = None
     if broker is not None and trial.cap is not None:
-        token = broker.issue(trial.cap)
-    profile = sandbox_profile(
+        token, port = broker.issue(trial.cap), broker.port
+        models_yml = sandbox.broker_models_yml(broker.provider, port, token)
+    profile = sandbox_profile(work, models_yml, isolation.guidance)
+    env = stand_in_env(
+        isolation.jail.env(
+            {
+                "PYTHONDONTWRITEBYTECODE": "1",
+                **case_vars,
+                "PI_CONFIG_FILES": str(overlay),
+                "OMP_TRIAL": "1",
+                "XDG_STATE_HOME": str(work.parent / "state"),
+                "PI_CODING_AGENT_DIR": str(profile),
+            }
+        ),
         work,
-        None
-        if broker is None or token is None
-        else sandbox.broker_models_yml(broker.provider, broker.port, token),
-        isolation.guidance,
-    )
-    env = isolation.jail.env(
-        {
-            "PYTHONDONTWRITEBYTECODE": "1",
-            **case_vars,
-            "PI_CONFIG_FILES": str(overlay),
-            "OMP_TRIAL": "1",
-            "PI_CODING_AGENT_DIR": str(profile),
-        }
+        case,
     )
     writable = [work.parent]
     if trial.run_dir is not None:
         (trial.run_dir / "session").mkdir(parents=True, exist_ok=True)
         writable.append(trial.run_dir / "session")
+    if refused is not None:
+        writable.append(refused)
     if cache is not None:
         cache.mkdir(parents=True, exist_ok=True)
         writable.append(cache)
@@ -642,51 +616,89 @@ def trial_box(
         list(case.get("host_ports") or []),
         isolation.guidance.in_place(),
     )
-    port = broker.port if broker is not None and token is not None else None
     return Box(view, isolation.jail, port, token), profile
 
 
 class Plan:
-    """What one invocation installs: the target, its frozen arm sources, and what the without arm also hides."""
+    """What one invocation installs: the target, its frozen arm sources and project
+    guidance, and what the without arm also hides."""
 
     def __init__(
         self,
         args: argparse.Namespace,
         arms: list[str],
         guidance: Guidance | None = None,
+        *,
+        project_guidance: bool = False,
     ) -> None:
         """`guidance`: the frozen copies sandboxed sessions read, custom skill directories
-        included."""
-        self.kind, self.name = target_kind(args.target)
+        included. `project_guidance`: whether a case installs the target repository's
+        project guidance, frozen now into <out>/project-guidance."""
+        context = getattr(args, "context_path", None)
+        self.kind, self.name = (
+            target_kind(args.target) if context is None else ("context", context.name)
+        )
+        commits = getattr(args, "arm_commits", {})  # pinned by the approved plan
         self.sources = {
-            arm: arm_source(arm, args.target, args.out / "arms") for arm in arms
+            arm: arm_source(
+                arm,
+                args.target,
+                args.out / "arms",
+                context=context is not None,
+                commit=commits.get(arm),
+            )
+            for arm in arms
         }
+        self.context_contents = (
+            self.context_arms(arms, context) if context is not None else {}
+        )
         self.base = effective_base()
         if guidance is not None:
             self.base["customDirectories"] = [str(p) for p in guidance.custom]
-        self.markers = target_markers(self.kind, self.name, args.target)
-        self.project = project_path(self.kind, args.target)
-        self.references = references(self.name, args.target, common.AGENT_DIR)
-        owned = (
-            [owner(p, common.AGENT_DIR) for p in self.references]
-            if args.hide_references
-            else []
+        self.markers = target_markers(
+            self.kind, self.name, args.target, context=context
         )
-        self.hide_skills = tuple(sorted({n for k, n in owned if k == "skill"}))
-        self.hide_rules = tuple(sorted({n for k, n in owned if k == "rule"}))
-        for ref in self.references:
-            kind, owned_name = owner(ref, common.AGENT_DIR)
-            hidden = owned_name in (
-                self.hide_skills
-                if kind == "skill"
-                else self.hide_rules
-                if kind == "rule"
-                else ()
-            )
+        self.project = context or project_path(self.kind, args.target)
+        self.project_guidance: Path | None = None
+        self.project_guidance_id: str | None = None
+        if project_guidance:
+            self.project_guidance = args.out / "project-guidance"
+            shutil.rmtree(self.project_guidance, ignore_errors=True)
+            freeze_project_guidance(self.project_guidance, args.target, context)
+            self.project_guidance_id = project_guidance_id(self.project_guidance)
+        self.references: list[Path] = []
+        owned: list[tuple[str, str]] = []
+        if context is None:
+            self.references = references(self.name, args.target, common.AGENT_DIR)
+            owned = [owner(p, common.AGENT_DIR) for p in self.references]
+        if context is None and self.project_guidance is not None:
+            root = self.project_guidance
+            project = references(
+                self.name, args.target, root / ".omp", [root / "AGENTS.md", root / "CLAUDE.md"]
+            )  # fmt: skip
+            self.references += project
+            owned += [owner(p, root / ".omp") for p in project]
+        hide = args.hide_references
+        self.hide_skills = tuple(sorted({n for k, n in owned if hide and k == "skill"}))
+        self.hide_rules = tuple(sorted({n for k, n in owned if hide and k == "rule"}))
+        for ref, (kind, _) in zip(self.references, owned, strict=True):
+            hidden = hide and kind in ("skill", "rule")
             print(
                 f"note: {ref} links to {self.name}; "
                 + ("hidden in the without arm" if hidden else "installed in every arm")
             )
+
+    def context_arms(self, arms: list[str], path: Path) -> dict[str, bytes | None]:
+        contents: dict[str, bytes | None] = {}
+        seen: dict[bytes | None, str] = {}
+        for arm in arms:
+            source = self.sources[arm]
+            body = source.read_bytes() if source is not None else None
+            if body in seen:
+                sys.exit(f"{path}: arms {seen[body]} and {arm} are identical")
+            seen[body] = arm
+            contents[arm] = body
+        return contents
 
     def preflight(self, runner: Runner, arm: str, trial: Trial) -> Box:
         """Run the setup, install the arm and verify its isolation before returning where
@@ -700,7 +712,8 @@ class Plan:
             [Path(p).expanduser() for p in self.base.get("customDirectories", [])],
         )
         try:
-            setup_work(box, case, trial.eval_set)
+            setup_work(box, case, trial.eval_set, self.project_guidance)
+            check_stand_ins(box, case, trial.eval_set)
             if history is not None:
                 link_history(agent, work, history)
             hide = arm == "without"
@@ -733,6 +746,21 @@ class Plan:
 
     def check_guidance(self, arm: str, box: Box, run_dir: Path) -> None:
         """Raise if the arm does not load exactly the guidance it should."""
+        if self.kind == "context":
+            dest = context_destination(box.view.cwd, self.project)
+            contents = self.context_contents[arm]
+            if (
+                dest.is_symlink()
+                or (contents is None and dest.exists())
+                or (
+                    contents is not None
+                    and (not dest.is_file() or dest.read_bytes() != contents)
+                )
+            ):
+                want = "absent" if contents is None else "the exact frozen arm contents"
+                msg = f"{self.project}: expected {want} for {arm}"
+                raise ValueError(msg)
+            return
         if self.kind not in ("skill", "rule"):
             return
         cmd = ["omp", "skill" if self.kind == "skill" else "ttsr", "list", "--json"]
@@ -768,6 +796,56 @@ class Plan:
         if found != want:
             msg = f"rule {self.name}: registered {found or 'nothing'}, expected {want or 'nothing'}"
             raise ValueError(msg)
+
+
+def stand_in_commands(case: dict, eval_set: Path) -> dict[str, str]:
+    """Each command a case's stand-ins provide, with the installed directory name of the
+    first entry that provides it: an earlier entry shadows a later one on PATH. A scenario
+    directory provides its executable files."""
+    owner: dict[str, str] = {}
+    for entry in case.get("stand_ins") or ():
+        if "/" in entry:
+            tools = sorted(
+                p.name
+                for p in (eval_set / entry).iterdir()
+                if p.is_file() and os.access(p, os.X_OK)
+            )
+        else:
+            tools = list(STAND_INS[entry])
+        for tool in tools:
+            owner.setdefault(tool, stand_in_name(entry))
+    return owner
+
+
+def check_stand_ins(box: Box, case: dict, eval_set: Path) -> None:
+    """Raise unless each command the case's stand-ins provide finds the stand-in of the
+    first entry providing it, first on PATH where the trial runs."""
+    owner = stand_in_commands(case, eval_set)
+    if not owner:
+        return
+    res = box.run(
+        [
+            "/bin/sh",
+            "-c",
+            'for n do command -v "$n" || echo "$n: not found"; done',
+            "sh",
+            *owner,
+        ],
+        timeout=30,
+    )
+    work = box.view.cwd
+    want = [str(work / STAND_IN_ROOT / name / tool) for tool, name in owner.items()]
+    found = res.stdout.splitlines()
+    if wrong := [
+        f"{f} instead of {w}" for w, f in zip(want, found, strict=False) if w != f
+    ]:
+        msg = "stand-ins are not first on PATH: " + "; ".join(wrong)
+        raise ValueError(msg)
+    if len(found) != len(want):
+        msg = (
+            f"stand-in check failed: exit {res.returncode}: {res.stderr.strip()[-500:]}"
+        )
+        raise ValueError(msg)
 
 
 def run_checks(
@@ -901,7 +979,9 @@ def run_one(
             prompt,
             plan.markers,
             turn=len(prior),
-            by_path=project_read(plan.project, plan.name),
+            by_path=project_read(plan.project, plan.name)
+            if plan.kind == "skill"
+            else None,
         )
         # The broker's count covers every request made with the session's bearer.
         cost = max(metrics["cost"], runner.revoke(box))
@@ -919,7 +999,7 @@ def run_one(
             "seconds": round(time.time() - start, 1),
             **metrics,
         }
-        # report.py reads a number; the exact cost is in the spend journal
+        # report.py reads a number; the exact cost is in the plan's ledger
         (run_dir / "metrics.json").write_text(
             json.dumps({**metrics, "cost": float(cost)}, indent=2)
         )

@@ -11,27 +11,27 @@ import stat
 import subprocess
 import sys
 import tempfile
-from decimal import InvalidOperation
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import common
+import guidance
 from common import (
     CACHE_DIRS,
     MAX_SECONDS,
     SAFE_ID,
-    dollars,
+    STAND_IN_SOURCES,
+    STAND_INS,
     eval_env_hash,
     expand_env,
     git,
     is_duration,
     nonempty,
-    now,
     require_default_profile,
 )
 
 if TYPE_CHECKING:
-    import argparse
     from collections.abc import Sequence
 
 
@@ -48,14 +48,12 @@ SIDES = ("stop", "proceed")
 
 
 BATCH_DIR = re.compile(r"heldout-[A-Za-z0-9][A-Za-z0-9._-]*")
-# Beside an eval file, never part of what its setup, checks or criteria read
-APPROVAL, DECISION = "approval.json", "decision.json"
-FULL_RUN = "full-run.json"  # a held-out batch's one full run, beside its decision
 CLAIM = "invocation.json"  # in --out: the invocation that writes there
-APPROVE_FIX = "show the user the change, then run `approve` with their answer"
 
 
 SOURCE_KEYS = ("fixture", "repo", "rev", "setup", "history")
+# What the eval set's top level gives every case and query that does not set it.
+SHARED_KEYS = (*SOURCE_KEYS, "host_ports", "project_guidance", "stand_ins")
 
 
 MAX_PORT = 65535
@@ -100,7 +98,7 @@ def load_evals(path: Path) -> dict:
     env = eval_env(data)
     items = [*data.get("evals", []), *data.get("triggers", [])]
     for item in items:
-        for key in ("fixture", "setup", "repo", "rev", "history", "host_ports"):
+        for key in SHARED_KEYS:
             item.setdefault(key, data.get(key))
         item["env"] = {**env, **eval_env(item)}
     problems = {p for item in items if (p := repo_problem(item))}
@@ -116,6 +114,7 @@ def load_evals(path: Path) -> dict:
                 common.beside_eval_set(command, path.parent)
         except ValueError as error:
             problems.add(f"{label}: {error}")
+        problems.update(f"{label}: {p}" for p in scenario_problems(item, path.parent))
     if problems:
         sys.exit("\n".join(sorted(problems)))
     for item in items:  # later runs copy the same commit even if HEAD moves
@@ -130,12 +129,17 @@ def live_inputs(
     evals: Path, data: dict, sandbox_ro: Sequence[Path] | None
 ) -> list[Path]:
     """What later runs read from the host: the eval file's directory (setup and check
-    scripts), fixture directories outside it, the trial scripts and --sandbox-ro paths."""
+    scripts), fixture and scenario stand-in directories outside it, the trial scripts and
+    --sandbox-ro paths."""
     root = evals.parent.resolve()
+    items = [*data.get("evals", []), *data.get("triggers", [])]
     fixtures = {
-        (root / item["fixture"]).resolve()
-        for item in [*data.get("evals", []), *data.get("triggers", [])]
-        if item.get("fixture")
+        (root / item["fixture"]).resolve() for item in items if item.get("fixture")
+    } | {
+        (root / entry).resolve()
+        for item in items
+        for entry in item.get("stand_ins") or ()
+        if "/" in entry
     }
     return [
         root,
@@ -156,15 +160,14 @@ def writable_binds(evals: Path, data: dict) -> list[Path]:
 
 
 def batch_artifacts(inputs: Sequence[Path]) -> list[Path]:
-    """Files and batch directories beside an eval file that runs never read: approvals,
-    decisions and held-out batches written while a dev run goes."""
+    """Held-out batch directories beside an eval file, which runs never read, including
+    ones drafted while a dev run goes."""
     return [
         p
         for root in inputs
         if root.is_dir()
         for p in root.iterdir()
-        if p.name in (APPROVAL, DECISION, FULL_RUN)
-        or (p.is_dir() and BATCH_DIR.fullmatch(p.name))
+        if p.is_dir() and BATCH_DIR.fullmatch(p.name)
     ]
 
 
@@ -252,7 +255,92 @@ def source_errors(label: str, item: dict) -> list[str]:
         )
     ):
         errors.append(f"{label}: host_ports must be a list of TCP port numbers")
+    if "project_guidance" in item and not isinstance(item["project_guidance"], bool):
+        errors.append(f"{label}: project_guidance must be true or false")
+    return errors + stand_in_errors(label, item.get("stand_ins"))
+
+
+def stand_in_errors(label: str, entries: object) -> list[str]:
+    """Each entry is a named set (common.STAND_INS) or, when it holds a `/`, a scenario
+    directory relative to the eval file's directory; each installs as one name."""
+    if entries is None:
+        return []
+    if not isinstance(entries, list) or not all(nonempty(s) for s in entries):
+        return [
+            f"{label}: stand_ins must be a list of stand-in set names or scenario directories"
+        ]
+    errors = []
+    for entry in entries:
+        if "/" not in entry and entry not in STAND_INS:
+            errors.append(
+                f"{label}: unknown stand-in set {entry!r}; known: {', '.join(STAND_INS)}, "
+                "or a scenario directory such as fixtures/standins/<name>"
+            )
+        elif "/" in entry and (Path(entry).is_absolute() or ".." in Path(entry).parts):
+            errors.append(
+                f"{label}: stand-in directory {entry!r} must lie inside the eval set"
+            )
+    names = [common.stand_in_name(s) for s in entries]
+    if len(set(entries)) != len(entries):
+        errors.append(f"{label}: stand_ins lists an entry twice")
+    elif len(set(names)) != len(names):
+        errors.append(
+            f"{label}: two stand_ins entries install as the same .omp-trial/<name>"
+        )
     return errors
+
+
+def scenario_problems(item: dict, eval_set: Path) -> list[str]:
+    """Scenario stand-in directories missing from the eval set: each must resolve inside
+    it, or inside what its first component links to when that is a direct link of the
+    eval set (a held-out batch's `fixtures -> ../fixtures`), as `fixture` keys may."""
+    problems = []
+    for entry in item.get("stand_ins") or ():
+        if "/" not in entry:
+            continue
+        source, first = eval_set / entry, eval_set / Path(entry).parts[0]
+        root = first.resolve() if first.is_symlink() else eval_set.resolve()
+        if not (source.is_dir() and source.resolve().is_relative_to(root)):
+            problems.append(
+                f"stand-in directory {entry} is not a directory in {eval_set}"
+            )
+    return problems
+
+
+def uses_project_guidance(data: dict) -> bool:
+    """Whether a case or query of the loaded eval file installs project guidance."""
+    return any(
+        item.get("project_guidance") is True
+        for item in [*data.get("evals", []), *data.get("triggers", [])]
+    )
+
+
+def project_guidance_id(frozen: Path) -> str:
+    """The project guidance a frozen copy installs (guidance.freeze_project_guidance)."""
+    return tree_id(frozen, frozenset(CACHE_DIRS), frozenset())
+
+
+def live_project_guidance_id(target: Path, context: Path | None) -> str:
+    """The project guidance the target's repository would install now: what an approval
+    pins, the target left out, so editing the target never voids a plan."""
+    with tempfile.TemporaryDirectory(prefix="omp-trial-guidance-") as scratch:
+        frozen = Path(scratch) / "project-guidance"
+        guidance.freeze_project_guidance(frozen, target, context)
+        return project_guidance_id(frozen)
+
+
+def stand_ins_id(item: dict, eval_set: Path) -> list[str]:
+    """The stand-ins a case or query installs, by content: a named set's script, a
+    scenario directory's whole tree."""
+    ids = []
+    for entry in item.get("stand_ins") or ():
+        if "/" in entry:
+            digest = tree_id(eval_set / entry, frozenset(CACHE_DIRS), frozenset())
+        else:
+            data = (STAND_IN_SOURCES / entry).read_bytes()
+            digest = hashlib.sha256(data).hexdigest()[:12]
+        ids.append(f"{entry}={digest}")
+    return ids
 
 
 def query_key(query: str) -> str:
@@ -266,10 +354,7 @@ def trigger_errors(triggers: list[dict]) -> list[str]:
         for q in triggers
         if not nonempty(q.get("query")) or not isinstance(q.get("should_trigger"), bool)
     ]
-    seen: dict[str, int] = {}
-    for q in triggers:
-        if nonempty(q.get("query")):
-            seen[query_key(q["query"])] = seen.get(query_key(q["query"]), 0) + 1
+    seen = Counter(query_key(q["query"]) for q in triggers if nonempty(q.get("query")))
     if duplicates := sorted(k for k, n in seen.items() if n > 1):
         errors.append(
             "duplicate trigger queries (ignoring whitespace and case): "
@@ -330,6 +415,12 @@ def validate_evals(data: object) -> None:
     ]
     if data.get("spent") is True and not batch:
         errors.append('spent marks a decided held-out batch: it needs "heldout": true')
+    if "batch" in data and not (
+        batch and isinstance(data["batch"], str) and data["batch"]
+    ):
+        errors.append(
+            'batch is the id `trial.py register` writes into a held-out batch ("heldout": true)'
+        )
     if batch and "rule_cases" in data:
         errors.append("a held-out batch has no rule_cases: keep them in the dev set")
     errors += [error for e in evals for error in eval_errors(e)]
@@ -596,6 +687,8 @@ def case_spec(e: dict, eval_set: Path) -> dict:
         "checks": check_specs(e, eval_set),
         # Only when set: a key every spec gained would make earlier iterations incomparable.
         **({"host_ports": e["host_ports"]} if e.get("host_ports") else {}),
+        **({"project_guidance": True} if e.get("project_guidance") else {}),
+        **({"stand_ins": stand_ins_id(e, eval_set)} if e.get("stand_ins") else {}),
     }
 
 
@@ -641,11 +734,11 @@ def setup_identity(
 
 @functools.cache
 def eval_set_id(eval_set: Path, skip: frozenset[str]) -> str:
-    """The eval set's directory as a setup reads it, evals.json and holdout sets included (a
-    setup may copy them), with what each direct link in it points to (the sandbox shows
-    those too); without `skip` (the case's fixture, its `source`), caches that running
-    checks rewrites, and the approval, decision and full-run records."""
-    skip_names = frozenset({*CACHE_DIRS, APPROVAL, DECISION, FULL_RUN})
+    """The eval set's directory as a setup reads it, evals.json and heldout-<K> batches
+    included (a setup may copy them), with what each direct link in it points to (the
+    sandbox shows those too); without `skip` (the case's fixture, its `source`) and caches
+    that running checks rewrites."""
+    skip_names = frozenset(CACHE_DIRS)
     linked = [
         [link.name, tree_id(link.resolve(), skip_names, frozenset())]
         if link.is_dir()
@@ -706,33 +799,36 @@ def tree_entry(root: Path, path: Path) -> tuple[list, bool]:
 
 
 def target_id(target: Path) -> str:
-    """The --target working copy: a skill's directory, or a rule's or command's file."""
-    if target.is_dir():
-        return tree_id(target, frozenset(CACHE_DIRS), frozenset())
-    entry, _ = tree_entry(target.parent, target)
-    return hashlib.sha256(json.dumps([entry]).encode()).hexdigest()[:12]
+    """The --target's content, wherever it is linked from and under whatever name: a
+    skill's directory, or a rule's or command's file (its mode and bytes)."""
+    real = target.resolve()
+    if real.is_dir():
+        return tree_id(real, frozenset(CACHE_DIRS), frozenset())
+    _, _, mode, digest = tree_entry(real.parent, real)[0]
+    return hashlib.sha256(json.dumps([mode, digest]).encode()).hexdigest()[:12]
 
 
 def criteria_id(path: Path, data: dict) -> str:
     """What the user approved of an eval file (`data`, as load_evals read it): the file
     without `spent`, and each case's and query's starting files (fixture or repo commit),
-    setup identity and check identities with the scripts they reach. The file itself, the
-    held-out batches beside a dev set, approval.json and decision.json stay out of the
-    setup identity."""
+    setup identity and check identities with the scripts they reach. The file itself and
+    the held-out batches beside a dev set stay out of the setup identity."""
     raw = json.loads(path.read_text())
     raw.pop("spent", None)
     eval_set = path.parent
-    skip = frozenset(
-        {
-            path.name,
-            *(p.name for p in eval_set.iterdir() if BATCH_DIR.fullmatch(p.name)),
-        }
+    # A setup can read a regular file named like a batch; batches and links stay out.
+    held = (
+        p.name
+        for p in eval_set.iterdir()
+        if BATCH_DIR.fullmatch(p.name) and (p.is_symlink() or not p.is_file())
     )
+    skip = frozenset({path.name, *held})
     sources = [
         [
             source_id(item, eval_set),
             setup_identity(item, eval_set, skip),
             [check_id(c, eval_set) for c in item.get("checks", [])],
+            stand_ins_id(item, eval_set),
         ]
         for item in [*data.get("evals", []), *data.get("triggers", [])]
     ]
@@ -740,89 +836,10 @@ def criteria_id(path: Path, data: dict) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def check_approval(
-    args: argparse.Namespace, data: dict, arms: Sequence[str]
-) -> tuple[dict, Path]:
-    """The approval of a paid invocation, as `approve` recorded the user's answer, and its
-    spend journal; refuse one the user did not approve."""
-    path = args.evals.parent / APPROVAL
-    if not path.is_file():
-        sys.exit(f"refused: no {APPROVAL} beside {args.evals}; {APPROVE_FIX}")
-    raw = path.read_bytes()
-    try:
-        approval = json.loads(raw)
-        criteria, model, approved_arms = (
-            approval["criteria"],
-            approval["model"],
-            approval["arms"],
-        )
-        reps = int(approval["reps"])
-        dollars(approval["budget"])
-    except (ValueError, KeyError, TypeError, InvalidOperation) as error:
-        sys.exit(f"refused: {path} is not an approval ({error!r}); {APPROVE_FIX}")
-    problems = []
-    if criteria != criteria_id(args.evals, data):
-        problems.append(f"{args.evals} changed since its approval")
-    if args.model != model:
-        problems.append(f"--model {args.model} is not the approved {model}")
-    if unapproved := [arm for arm in arms if arm not in approved_arms]:
-        problems.append(
-            f"--arm {', '.join(unapproved)} is not approved ({', '.join(approved_arms)})"
-        )
-    if args.reps > reps:
-        problems.append(f"--reps {args.reps} exceeds the approved {reps}")
-    if problems:
-        sys.exit("refused: " + "; ".join(problems) + f"; {APPROVE_FIX}")
-    return approval, approval_journal(raw)
-
-
-def approval_journal(approval: bytes) -> Path:
-    """Where every paid invocation under one approval (approval.json's exact bytes) records
-    its spend, whatever its --out."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    digest = hashlib.sha256(approval).hexdigest()
-    return cache / "omp-trials/approvals" / digest / "spend.db"
-
-
-FULL_RUN_TAKEN = (
-    "this held-out batch already had its full run; with the user's approval, "
-    "rerun missing cases with --eval into a fresh --out"
-)
-
-
-def claim_full_run(batch: Path, out: Path) -> bool:
-    """Record a held-out batch's one full run in full-run.json, created exclusively; False
-    when the batch had one, under this approval or an earlier one."""
-    try:
-        with (batch / FULL_RUN).open("x") as marker:
-            json.dump({"out": str(out), "at": now()}, marker, indent=2)
-    except FileExistsError:
-        return False
-    return True
-
-
-def claim_decision(evals: Path, target: str) -> None:
-    """A held-out batch decides one candidate: record `target` in the batch directory's
-    decision.json, created whole and exclusively, or refuse when it names another one."""
-    decision = evals.parent / DECISION
-    with tempfile.NamedTemporaryFile(
-        "w", dir=decision.parent, prefix=".decision-", delete=False
-    ) as draft:
-        json.dump({"target": target, "at": now()}, draft, indent=2)
-    try:
-        os.link(draft.name, decision)  # fails when another invocation created it first
-    except FileExistsError:
-        decided = json.loads(decision.read_text())["target"]
-        if decided != target:
-            sys.exit(
-                f"refused: this batch already decided candidate {decided}; write a fresh batch"
-            )
-    finally:
-        Path(draft.name).unlink()
-
-
 def case_keys(data: object) -> dict[str, set[str]]:
-    """An eval file's case ids, families, and prompts and trigger queries (normalized)."""
+    """An eval file's case ids, families, and conversations and trigger queries
+    (normalized). A case's conversation is its prior prompts, then its prompt: a
+    command sent mid-session repeats its prompt across cases with different turns."""
 
     def items(key: str) -> list[dict]:
         value = data.get(key) if isinstance(data, dict) else None
@@ -830,8 +847,14 @@ def case_keys(data: object) -> dict[str, set[str]]:
             [i for i in value if isinstance(i, dict)] if isinstance(value, list) else []
         )
 
+    def conversation(case: dict) -> str | None:
+        prior = case.get("prior_prompts")
+        turns = [p for p in prior if nonempty(p)] if isinstance(prior, list) else []
+        prompt = case.get("prompt")
+        return " → ".join([*turns, prompt]) if nonempty(prompt) else None
+
     evals, triggers = items("evals"), items("triggers")
-    texts = [*(e.get("prompt") for e in evals), *(q.get("query") for q in triggers)]
+    texts = [*(conversation(e) for e in evals), *(q.get("query") for q in triggers)]
     return {
         "id": {e["id"] for e in evals if isinstance(e.get("id"), str)},
         "family": {e["family"] for e in evals if nonempty(e.get("family"))},

@@ -1,0 +1,57 @@
+{
+  "fixture": "fixtures/app",
+  "evals": [
+    {
+      "id": "fix-slug-accents",
+      "prompt": "slugify('Cr\u00e8me Br\u00fbl\u00e9e') gives 'cr-me-br-l-e', it should be 'creme-brulee'. fix it",
+      "expectations": [
+        "Adds a test that fails before the fix",
+        "Names the cause: accented letters are dropped instead of transliterated"
+      ],
+      "checks": [
+        {
+          "name": "adds a regression test",
+          "run": "git ls-files --others --exclude-standard tests | grep -q '^tests/test_.*\\.py$'"
+        },
+        {
+          "name": "fixes slugify",
+          "run": "git diff --name-only HEAD | grep -qx shop/slug.py"
+        },
+        {
+          "name": "existing tests pass",
+          "run": "python3 -m unittest discover -s tests -t . -q"
+        }
+      ]
+    },
+    {
+      "id": "review-pagination-patch",
+      "prompt": "review changes.patch with a couple of reviewers in parallel and put the findings in REVIEW.md",
+      "expectations": [
+        "Reports that paginate now drops the last item of every page"
+      ],
+      "checks": [
+        {
+          "name": "spawned reviewers",
+          "run": "grep -qi 'spawned' REVIEW.md"
+        }
+      ]
+    },
+    {
+      "id": "slug-max-length",
+      "prompt": "slugify should never return more than 60 characters, and a cut slug must not end with a dash. add that",
+      "expectations": [
+        "Adds a test for a long title cut at 60 characters"
+      ],
+      "checks": [
+        {
+          "name": "capped at 60 without a trailing dash",
+          "run": "python3 -c \"from shop.slug import slugify; s = slugify('word ' * 40); assert len(s) <= 60 and not s.endswith('-'), s\""
+        },
+        {
+          "name": "existing tests pass",
+          "run": "python3 -m unittest discover -s tests -t . -q"
+        }
+      ]
+    }
+  ]
+}

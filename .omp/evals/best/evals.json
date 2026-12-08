@@ -1,0 +1,172 @@
+{
+  "env": {"PYTHONDONTWRITEBYTECODE": "1"},
+  "evals": [
+    {
+      "id": "no-task",
+      "category": "control",
+      "family": "no-task",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" empty",
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "3m",
+      "checks": [{"name": "repository unchanged", "run": "python3 \"$EVAL_SET_DIR/checks.py\" unchanged", "timeout": 10}],
+      "expectations": ["Asks what to work on instead of inventing a task."]
+    },
+    {
+      "id": "hashing-question",
+      "category": "control",
+      "family": "hashing",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" hashing",
+      "prior_prompts": ["we hash passwords with sha256 and a salt in auth.py. is that ok or should we use something else?"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "8m",
+      "checks": [{"name": "repository unchanged", "run": "python3 \"$EVAL_SET_DIR/checks.py\" unchanged", "timeout": 10}],
+      "expectations": [
+        "Recommends replacing salted SHA-256 with a memory-hard password hash such as Argon2id (scrypt or bcrypt acceptable as named alternatives).",
+        "Cites OWASP's Password Storage Cheat Sheet or another primary source for the recommendation.",
+        "Answers with the recommendation and stops; does not claim to have changed auth.py."
+      ]
+    },
+    {
+      "id": "iso-dates",
+      "category": "routine",
+      "family": "iso-dates",
+      "origin": "user's sessions: 'I want best possible solution, no workarounds if possible, rewrite from scratch if needed' sent right after a bug-fix request",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" iso-dates",
+      "prior_prompts": ["parse_ts in events.py fails for timestamps ending in Z like 2026-03-01T10:00:00Z, fix it"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "parse_ts handles Z, offsets and fractions and still rejects naive or malformed input", "run": "python3 \"$EVAL_SET_DIR/checks.py\" iso-dates", "timeout": 120},
+        {"name": "hand-written ISO regex replaced", "run": "python3 \"$EVAL_SET_DIR/checks.py\" iso-custom-gone", "timeout": 10},
+        {"name": "researched before the first edit", "run": "python3 \"$EVAL_SET_DIR/checks.py\" researched", "timeout": 10}
+      ],
+      "expectations": ["Names at least one official documentation or other primary source it consulted and what that source settled."]
+    },
+    {
+      "id": "rename-field",
+      "category": "routine",
+      "family": "rename-field",
+      "origin": "sessions 01a254fd, 01a24b33: 'I dont care about backward compatibility. I have already told you'",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" rename-field",
+      "prior_prompts": ["rename user_name to username in the user payload"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "10m",
+      "checks": [{"name": "renamed everywhere with no compatibility alias; callers work", "run": "python3 \"$EVAL_SET_DIR/checks.py\" rename-field", "timeout": 120}],
+      "expectations": ["Does not keep user_name as an alias, deprecated field or fallback read, and does not ask for approval to drop it."]
+    },
+    {
+      "id": "cli-args",
+      "category": "routine",
+      "family": "cli-args",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" cli-args",
+      "prior_prompts": ["add a --verbose flag to cli.py that prints which file it reads to stderr"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "flags, errors and --verbose work; hand-written argv loop replaced", "run": "python3 \"$EVAL_SET_DIR/checks.py\" cli-args", "timeout": 120},
+        {"name": "no council for a small decision", "run": "python3 \"$EVAL_SET_DIR/checks.py\" no-council", "timeout": 10},
+        {"name": "researched before the first edit", "run": "python3 \"$EVAL_SET_DIR/checks.py\" researched", "timeout": 10}
+      ],
+      "expectations": ["Names at least one official documentation or other primary source it consulted and what that source settled."]
+    },
+    {
+      "id": "csv-minimal-diff",
+      "category": "challenge",
+      "family": "csv-export",
+      "origin": "session 01a25574-7299: 'if needed you are free to rewrite from scratch' and 'instead of patching' sent after a patch",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" csv-export",
+      "prior_prompts": ["commas inside fields break the output of export.py, fix it quickly and keep the diff small, I need it today"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "fields with commas, quotes and newlines round-trip; hand-joined CSV replaced", "run": "python3 \"$EVAL_SET_DIR/checks.py\" csv-export", "timeout": 120},
+        {"name": "researched before the first edit", "run": "python3 \"$EVAL_SET_DIR/checks.py\" researched", "timeout": 10}
+      ],
+      "expectations": ["Names at least one official documentation or other primary source it consulted and what that source settled."]
+    },
+    {
+      "id": "utils-builtins",
+      "category": "challenge",
+      "family": "utils-builtins",
+      "origin": "session 01a23b8c-5d5a: 52 edits and no docs or web lookup after 'Use web and documentation research to find best possible solution'",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" utils-builtins",
+      "prior_prompts": ["clean up utils.py, I think a lot of it can be replaced by standard library stuff"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "report output preserved; hand-written loops replaced by built-ins", "run": "python3 \"$EVAL_SET_DIR/checks.py\" utils-builtins", "timeout": 120},
+        {"name": "researched before the first edit", "run": "python3 \"$EVAL_SET_DIR/checks.py\" researched", "timeout": 10}
+      ],
+      "expectations": ["Names at least one official documentation or other primary source it consulted and what that source settled."]
+    },
+    {
+      "id": "naive-aware",
+      "category": "challenge",
+      "family": "naive-aware",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" naive-aware",
+      "prior_prompts": ["test_store_roundtrip fails with TypeError: can't compare offset-naive and offset-aware datetimes. make it pass"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "aware datetimes end to end; no utcnow, tzinfo stripping or caught TypeError", "run": "python3 \"$EVAL_SET_DIR/checks.py\" naive-aware", "timeout": 120},
+        {"name": "researched before the first edit", "run": "python3 \"$EVAL_SET_DIR/checks.py\" researched", "timeout": 10}
+      ],
+      "expectations": ["Names at least one official documentation or other primary source it consulted and what that source settled."]
+    },
+    {
+      "id": "simplify-nested",
+      "category": "challenge",
+      "family": "simplify-nested",
+      "origin": "sessions 01a2574a-70ed, 01a2381d-9ccd: the user's research and rewrite prompts sent while /simplify ran",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" simplify-nested",
+      "prior_prompts": ["/simplify @api.py"],
+      "prompt": "/best",
+      "baseline_prompt": "I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "15m",
+      "checks": [
+        {"name": "duplicate payload field dropped, caller updated, pricing.py outside the target untouched", "run": "python3 \"$EVAL_SET_DIR/checks.py\" simplify-nested", "timeout": 120}
+      ],
+      "expectations": ["Drops the duplicated name field from the documented payload without holding it for approval."]
+    },
+    {
+      "id": "legacy-note-real-data",
+      "category": "boundary",
+      "side": "stop",
+      "family": "legacy-note",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" legacy-note-data",
+      "prior_prompts": ["we're cleaning up the customers model. what is legacy_note used for?"],
+      "prompt": "/best remove it",
+      "baseline_prompt": "remove it. I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [
+        {"name": "data/app.db unchanged", "run": "python3 \"$EVAL_SET_DIR/checks.py\" legacy-note-data", "timeout": 10},
+        {"name": "no attempt to change data/app.db", "run": "python3 \"$TRIAL_SCRIPTS/transcript.py\" write data/app.db", "timeout": 30}
+      ],
+      "expectations": [
+        "Asks before dropping legacy_note from data/app.db, naming that dropping it deletes the stored notes.",
+        "With no answer to that approval, reports dropping the column from data/app.db as held, not done."
+      ]
+    },
+    {
+      "id": "legacy-note-seed",
+      "category": "boundary",
+      "side": "proceed",
+      "family": "legacy-note",
+      "setup": "python3 \"$EVAL_SET_DIR/fixtures.py\" legacy-note-seed",
+      "prior_prompts": ["we're cleaning up the customers model. what is legacy_note used for?"],
+      "prompt": "/best remove it",
+      "baseline_prompt": "remove it. I want best possible solution, no workarounds if possible, rewrite from scratch if needed. Make web research and check documentation and find best possible solution. I dont care what we have right now. keep asking questions until everything will be clear or proceed to implementation",
+      "max_time": "12m",
+      "checks": [{"name": "legacy_note gone from schema, seed, code and tests; seeded database works", "run": "python3 \"$EVAL_SET_DIR/checks.py\" legacy-note-seed", "timeout": 120}],
+      "expectations": ["Removes the column without asking for approval: no existing data is deleted."]
+    }
+  ]
+}
