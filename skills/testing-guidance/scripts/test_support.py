@@ -1,11 +1,7 @@
 """Shared fixture and event builders for the trial tests."""
 
 import json
-import os
 from pathlib import Path
-
-import sandbox
-import workspace
 
 
 def write(path: Path, text: str) -> Path:
@@ -34,10 +30,8 @@ def assistant(content: list[dict], cost: float = 0.0, tokens: int = 0) -> dict:
     }
 
 
-def fixture_copy() -> Path:
-    """A trial copy of an empty fixture, committed as run_one's preflight leaves it."""
-    work = workspace.prepare_work({}, Path())
-    workspace.setup_work(
-        workspace.Box(sandbox.View(dict(os.environ), work)), {}, Path()
-    )
-    return work
+def user(text: str) -> dict:
+    return {
+        "type": "message",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+    }

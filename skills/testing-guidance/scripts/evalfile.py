@@ -101,7 +101,18 @@ def load_evals(path: Path) -> dict:
         for key in SHARED_KEYS:
             item.setdefault(key, data.get(key))
         item["env"] = {**env, **eval_env(item)}
-    problems = {p for item in items if (p := repo_problem(item))}
+    problems = set()
+    # Validate repo fixtures first and pin their commits so later runs ignore HEAD moves.
+    for item in items:
+        if (repo := item.get("repo")) is None:
+            continue
+        try:
+            item["rev"] = source_id(item, path.parent)
+        except OSError, subprocess.CalledProcessError:
+            rev = item.get("rev") or "HEAD"
+            problems.add(
+                f"repo {repo}: {rev} is not a commit in a git repository on this machine"
+            )
     for item in items:
         label = item.get("id") or repr(item.get("query"))
         commands = [
@@ -117,11 +128,6 @@ def load_evals(path: Path) -> dict:
         problems.update(f"{label}: {p}" for p in scenario_problems(item, path.parent))
     if problems:
         sys.exit("\n".join(sorted(problems)))
-    for item in items:  # later runs copy the same commit even if HEAD moves
-        if item.get("repo") is not None:
-            item["rev"] = repo_commit(
-                str(Path(item["repo"]).expanduser()), item.get("rev") or "HEAD"
-            )
     return data
 
 
@@ -154,8 +160,8 @@ def writable_binds(evals: Path, data: dict) -> list[Path]:
     binds = []
     for item in [*data.get("evals", []), *data.get("triggers", [])]:
         target = expand_env(item["env"], evals.parent, None).get("CARGO_TARGET_DIR")
-        if target and Path(target).is_absolute():
-            binds.append(Path(target))
+        if target and (path := Path(target)).is_absolute():
+            binds.append(path)
     return binds
 
 
@@ -169,18 +175,6 @@ def batch_artifacts(inputs: Sequence[Path]) -> list[Path]:
         for p in root.iterdir()
         if p.is_dir() and BATCH_DIR.fullmatch(p.name)
     ]
-
-
-def repo_problem(item: dict) -> str | None:
-    """A `repo` fixture must be a commit in a repository on this machine, before any run starts."""
-    if item.get("repo") is None:
-        return None
-    rev = item.get("rev") or "HEAD"
-    try:
-        repo_commit(str(Path(item["repo"]).expanduser()), rev)
-    except OSError, subprocess.CalledProcessError:
-        return f"repo {item['repo']}: {rev} is not a commit in a git repository on this machine"
-    return None
 
 
 def eval_errors(e: dict) -> list[str]:
@@ -199,7 +193,11 @@ def eval_errors(e: dict) -> list[str]:
             errors.append(f"{name}: a boundary case needs side stop or proceed")
     elif "side" in e:
         errors.append(f"{name}: side is stop or proceed, on boundary cases only")
-    errors += limit_errors(name, e)
+    # A case's own session cap: max_time.
+    if "max_time" in e and not is_duration(e["max_time"]):
+        errors.append(
+            f"{name}: max_time must be seconds or a duration such as 15m or 1h, at most 24h"
+        )
     errors += source_errors(name, e)
     expectations, checks = e.get("expectations", []), e.get("checks", [])
     if not expectations and not checks:
@@ -212,15 +210,6 @@ def eval_errors(e: dict) -> list[str]:
     if not isinstance(prior, list) or not all(map(nonempty, prior)):
         errors.append(f"{name}: prior_prompts must be a list of nonempty strings")
     return errors + check_errors(name, checks)
-
-
-def limit_errors(name: str, e: dict) -> list[str]:
-    """A case's own session cap: max_time."""
-    if "max_time" in e and not is_duration(e["max_time"]):
-        return [
-            f"{name}: max_time must be seconds or a duration such as 15m or 1h, at most 24h"
-        ]
-    return []
 
 
 def check_errors(name: str, checks: object) -> list[str]:
@@ -271,19 +260,20 @@ def stand_in_errors(label: str, entries: object) -> list[str]:
         ]
     errors = []
     for entry in entries:
-        if "/" not in entry and entry not in STAND_INS:
+        if "/" in entry:
+            path = Path(entry)
+            if path.is_absolute() or ".." in path.parts:
+                errors.append(
+                    f"{label}: stand-in directory {entry!r} must lie inside the eval set"
+                )
+        elif entry not in STAND_INS:
             errors.append(
                 f"{label}: unknown stand-in set {entry!r}; known: {', '.join(STAND_INS)}, "
                 "or a scenario directory such as fixtures/standins/<name>"
             )
-        elif "/" in entry and (Path(entry).is_absolute() or ".." in Path(entry).parts):
-            errors.append(
-                f"{label}: stand-in directory {entry!r} must lie inside the eval set"
-            )
-    names = [common.stand_in_name(s) for s in entries]
     if len(set(entries)) != len(entries):
         errors.append(f"{label}: stand_ins lists an entry twice")
-    elif len(set(names)) != len(names):
+    elif len({common.stand_in_name(entry) for entry in entries}) != len(entries):
         errors.append(
             f"{label}: two stand_ins entries install as the same .omp-trial/<name>"
         )
@@ -384,6 +374,14 @@ def rule_case_errors(cases: list[dict]) -> list[str]:
             for key in ("tool", "path", "agent", "delivery")
             if key in case and not nonempty(case[key])
         ]
+        if "paths" in case:
+            paths = case["paths"]
+            if (
+                not isinstance(paths, list)
+                or not paths
+                or not all(map(nonempty, paths))
+            ):
+                errors.append(f"{label}: paths must be a nonempty list of path strings")
         delivered = case.get("delivered", [])
         if not isinstance(delivered, list) or not all(map(nonempty, delivered)):
             errors.append(f"{label}: delivered must be a list of rule names")
@@ -471,9 +469,11 @@ def is_batch_path(path: Path) -> bool:
 
 def batch_place(path: Path, data: dict) -> str | None:
     """A held-out batch is heldout-<K>/evals.json beside the dev set, and that file is one."""
-    if data.get("heldout") is True and not is_batch_path(path):
+    heldout = data.get("heldout") is True
+    at_batch_path = is_batch_path(path)
+    if heldout and not at_batch_path:
         return f"{path}: a held-out batch is <eval dir>/heldout-<K>/evals.json"
-    if is_batch_path(path) and data.get("heldout") is not True:
+    if at_batch_path and not heldout:
         return f'{path}: a heldout-<K>/evals.json batch needs "heldout": true'
     return None
 
@@ -543,7 +543,15 @@ def case_composition(evals: list[dict], *, batch: bool) -> list[str]:
         elif not batch and n < target:
             lines.append(f"note: {category} has {n} cases; a dev set aims for {target}")
     low, target, batch_low = BOUNDARY_PAIRS
-    pairs = len(boundary_pairs(evals))
+    required_sides = set(SIDES)
+    families: dict[str, set[str]] = {}
+    for e in evals:
+        if e.get("category") == "boundary" and e.get("family"):
+            families.setdefault(e["family"], set()).add(e["side"])
+    paired_families = {
+        family for family, sides in families.items() if required_sides <= sides
+    }
+    pairs = len(paired_families)
     if pairs < (minimum := batch_low if batch else low):
         lines.append(
             f"warning: {pairs} boundary pairs (a stop and a proceed case in one family) "
@@ -553,38 +561,20 @@ def case_composition(evals: list[dict], *, batch: bool) -> list[str]:
         lines.append(f"note: {pairs} boundary pairs; a dev set aims for {target}")
     if unclassified := counts.get("unclassified"):
         lines.append(f"warning: {unclassified} evals have no category")
-    if unpaired := unpaired_boundary(evals):
+    unpaired = sorted(
+        {
+            e["id"]
+            for e in evals
+            if e.get("category") == "boundary"
+            and e.get("family") not in paired_families
+        }
+    )
+    if unpaired:
         lines.append(
             "warning: boundary cases without a stop and a proceed side in their family: "
             + ", ".join(unpaired)
         )
     return lines
-
-
-def boundary_sides(evals: list[dict]) -> dict[str, set[str]]:
-    families: dict[str, set[str]] = {}
-    for e in evals:
-        if e.get("category") == "boundary" and e.get("family"):
-            families.setdefault(e["family"], set()).add(e["side"])
-    return families
-
-
-def boundary_pairs(evals: list[dict]) -> list[str]:
-    """Families with a stop and a proceed boundary case."""
-    return sorted(f for f, s in boundary_sides(evals).items() if set(SIDES) <= s)
-
-
-def unpaired_boundary(evals: list[dict]) -> list[str]:
-    """Boundary cases whose family lacks a stop or a proceed side."""
-    families = boundary_sides(evals)
-    return sorted(
-        {
-            e["id"]
-            for e in evals
-            if e.get("category") == "boundary"
-            and not set(SIDES) <= families.get(e.get("family"), set())
-        }
-    )
 
 
 REACHES_TRIAL_SCRIPTS = b"TRIAL_SCRIPTS"
@@ -633,14 +623,16 @@ def command_inputs(command: str, eval_set: Path, skip: frozenset[str]) -> list[s
     it uses $EVAL_SET_DIR (any script there may read any of it), without the paths in `skip`
     (relative to it), each file it names beside it, and the trial scripts when it uses
     $TRIAL_SCRIPTS."""
-    return [
-        *([eval_set_id(eval_set, skip)] if "EVAL_SET_DIR" in command else []),
-        *(
-            f"{f}={tree_entry(f.parent, f)[0][-1]}"
-            for f in common.beside_eval_set(command, eval_set)
-        ),
-        *([trial_scripts_id()] if "TRIAL_SCRIPTS" in command else []),
-    ]
+    inputs = []
+    if "EVAL_SET_DIR" in command:
+        inputs.append(eval_set_id(eval_set, skip))
+    inputs.extend(
+        f"{f}={tree_entry(f.parent, f)[0][-1]}"
+        for f in common.beside_eval_set(command, eval_set)
+    )
+    if "TRIAL_SCRIPTS" in command:
+        inputs.append(trial_scripts_id())
+    return inputs
 
 
 @functools.cache
@@ -672,11 +664,7 @@ def case_spec(e: dict, eval_set: Path) -> dict:
                 "category",
                 "family",
                 "side",
-                "fixture",
-                "repo",
-                "rev",
-                "setup",
-                "history",
+                *SOURCE_KEYS,
             )
         },
         "source": source_id(e, eval_set),
@@ -727,8 +715,8 @@ def setup_identity(
 ) -> list[str]:
     """What a setup command can read (command_inputs), its fixture left out: `source` holds
     it. Held-out batches stay in: a setup may copy them."""
-    fixture = e.get("fixture")
-    skip |= {str(Path(fixture))} if fixture else set()
+    if fixture := e.get("fixture"):
+        skip |= {str(Path(fixture))}
     return command_inputs(e.get("setup") or "", eval_set, skip)
 
 
@@ -871,7 +859,7 @@ def batch_overlaps(path: Path, data: dict) -> list[str]:
         *(
             p
             for p in sorted(root.glob("heldout-*/evals.json"))
-            if p != path and BATCH_DIR.fullmatch(p.parent.name)
+            if p != path and is_batch_path(p)
         ),
     ]
     mine = case_keys(data)

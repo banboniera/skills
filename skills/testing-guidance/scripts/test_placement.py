@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import placement
+from test_support import user
 
 
 class TaskTests(unittest.TestCase):
@@ -75,11 +76,11 @@ class TaskTests(unittest.TestCase):
             project = base / "project"
             root = base / "sessions"
 
-            def session(cwd, name, first):
+            def session(cwd, name, first, **header):
                 bucket = root / ("--" + str(cwd).strip("/").replace("/", "-") + "--")
                 bucket.mkdir(parents=True, exist_ok=True)
                 rows = [
-                    {"type": "session", "cwd": str(cwd)},
+                    {"type": "session", "cwd": str(cwd), **header},
                     {
                         "type": "message",
                         "message": {
@@ -88,13 +89,7 @@ class TaskTests(unittest.TestCase):
                             "content": "injected",
                         },
                     },
-                    {
-                        "type": "message",
-                        "message": {
-                            "role": "user",
-                            "content": [{"type": "text", "text": first}],
-                        },
-                    },
+                    user(first),
                     {
                         "type": "message",
                         "message": {"role": "user", "content": "follow-up"},
@@ -107,6 +102,7 @@ class TaskTests(unittest.TestCase):
             project.mkdir()
             session(project, "2026-01-01", "older task")
             session(project / "src", "2026-02-01", "recent task")
+            session(project, "2026-03-01", "assignment", forkTrigger="task")
             session(base / "other", "2026-03-01", "unrelated project")
             with patch.dict("os.environ", {"GUIDANCE_SESSIONS": str(root)}):
                 self.assertEqual(
@@ -219,8 +215,9 @@ class RunTests(unittest.TestCase):
         )
         self.assertEqual(result["cost_usd"], "0.03")
         self.assertEqual(result["samples"][1]["status"], "invalid")
-        self.assertIn("| 1 | 1 | 50.0% |", placement.markdown(result))
-        self.assertIn("Check &#124; test", placement.markdown(result))
+        markdown = placement.markdown(result)
+        self.assertIn("| 1 | 1 | 50.0% |", markdown)
+        self.assertIn("Check &#124; test", markdown)
 
     def test_budget_counts_invalid_answers_and_never_starts_an_extra_call(self):
         call = Mock(
@@ -281,9 +278,10 @@ class RunTests(unittest.TestCase):
                     0,
                 )
             self.assertFalse(out.exists())
-            self.assertIn("Fix a bug", stdout.getvalue())
-            self.assertIn("1 planned model call", stdout.getvalue())
-            self.assertIn("Estimated cost", stdout.getvalue())
+            output = stdout.getvalue()
+            self.assertIn("Fix a bug", output)
+            self.assertIn("1 planned model call", output)
+            self.assertIn("Estimated cost", output)
 
 
 if __name__ == "__main__":

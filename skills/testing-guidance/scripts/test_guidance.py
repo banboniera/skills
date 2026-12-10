@@ -9,7 +9,6 @@ from pathlib import Path
 
 import guidance
 import trial
-import workspace
 from test_support import write
 
 
@@ -17,12 +16,13 @@ class TargetKind(unittest.TestCase):
     def test_kinds(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            skill = write(root / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
-            self.assertEqual(guidance.target_kind(skill), ("skill", "pdf"))
-            self.assertEqual(
-                guidance.target_kind(guidance.target_path(str(skill / "SKILL.md"))),
-                ("skill", "pdf"),
-            )
+            skill = write(root / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n")
+            for target in (skill.parent, skill):
+                with self.subTest(target=target):
+                    self.assertEqual(
+                        guidance.target_kind(guidance.target_path(str(target))),
+                        ("skill", "pdf"),
+                    )
             self.assertEqual(
                 guidance.target_kind(write(root / "omp/rules/no-any.md", "x")),
                 ("rule", "no-any"),
@@ -54,23 +54,14 @@ class TargetKind(unittest.TestCase):
 
     def test_triggered_rule(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            self.assertTrue(
-                guidance.is_triggered_rule(
-                    write(Path(d) / "a.md", "---\ncondition:\n  - 'x'\n---\nbody")
-                )
-            )
-            self.assertTrue(
-                guidance.is_triggered_rule(
-                    write(Path(d) / "b.md", "---\nquestion: Is it?\n---\nbody")
-                )
-            )
-            self.assertFalse(
-                guidance.is_triggered_rule(
-                    write(
-                        Path(d) / "c.md", "---\ndescription: d\n---\ncondition: in body"
-                    )
-                )
-            )
+            for name, text, expected in (
+                ("condition", "---\ncondition:\n  - 'x'\n---\nbody", True),
+                ("question", "---\nquestion: Is it?\n---\nbody", True),
+                ("body", "---\ndescription: d\n---\ncondition: in body", False),
+            ):
+                with self.subTest(name=name):
+                    rule = write(Path(d) / f"{name}.md", text)
+                    self.assertIs(guidance.is_triggered_rule(rule), expected)
 
 
 class ArmSource(unittest.TestCase):
@@ -120,32 +111,33 @@ class ArmSource(unittest.TestCase):
         self.assertNotEqual(
             guidance.old_arm_dir(arms, a[4:]), guidance.old_arm_dir(arms, b[4:])
         )
-        self.assertNotEqual(guidance.arm_key(a, "-"), guidance.arm_key(b, "-"))
-        self.assertNotEqual(
-            guidance.arm_key(a, "_", r"\w"), guidance.arm_key(b, "_", r"\w")
-        )
+        for sep in ("-", "_"):
+            with self.subTest(sep=sep):
+                literal = guidance.arm_key(f"old=HEAD:commands/foo{sep}bar.md", sep)
+                slash = guidance.arm_key(b, sep)
+                colon = guidance.arm_key("old=HEAD:commands/foo:bar.md", sep)
+                self.assertNotEqual(literal, slash)
+                self.assertNotEqual(literal, colon)
+                self.assertNotEqual(slash, colon)
         self.assertEqual(guidance.arm_key("old=HEAD", "-"), "old-HEAD")
+        self.assertEqual(guidance.arm_key("old=v1.2-rc_1", "_"), "old_v1.2-rc_1")
 
 
 class Install(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.work = root / "work"
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.work = self.root / "work"
         self.work.mkdir()
-        self.arm_dir = root / "arm"
-        self.user_skills = root / "user-skills"
+        self.arm_dir = self.root / "arm"
+        self.user_skills = self.root / "user-skills"
         for skill in ("pdf", "other", "linker"):
             write(self.user_skills / skill / "SKILL.md", skill)
-        self.source = write(root / "source/SKILL.md", "arm copy").parent
+        self.source = write(self.root / "source/SKILL.md", "arm copy").parent
         self.base = {
             "customDirectories": ["/existing"],
             "disabledExtensions": ["skill:old"],
             "disabledRules": ["r0"],
         }
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
 
     def install(
         self, kind: str, name: str, source: Path | None, **hide: tuple[str, ...]
@@ -188,7 +180,7 @@ class Install(unittest.TestCase):
         self.assertEqual(overlay["ttsr"], {"disabledRules": ["r0", "points-at-pdf"]})
 
     def test_rule_arms(self) -> None:
-        rule = write(Path(self.tmp.name) / "r.md", "---\ndescription: d\n---\nbody")
+        rule = write(self.root / "r.md", "---\ndescription: d\n---\nbody")
         self.assertNotIn("ttsr", self.install("rule", "no-any", rule))
         self.assertEqual(
             (self.work / ".omp/rules/no-any.md").read_text(), rule.read_text()
@@ -200,7 +192,7 @@ class Install(unittest.TestCase):
         self.assertEqual(overlay["ttsr"], {"disabledRules": ["r0", "no-any"]})
 
     def test_command_arms(self) -> None:
-        command = write(Path(self.tmp.name) / "c.md", "Run $1")
+        command = write(self.root / "c.md", "Run $1")
         self.assertNotIn(
             "disabledExtensions", self.install("command", "verify", command)
         )
@@ -217,7 +209,7 @@ class Install(unittest.TestCase):
         dest.parent.mkdir()
         original = write(self.work / "shared.md", "keep this")
         dest.symlink_to(original)
-        source = write(Path(self.tmp.name) / "candidate.md", "candidate")
+        source = self.root / "candidate.md"
         source.write_bytes(b"candidate\r\n")
         for version in (source, None):
             with self.subTest(version=version):
@@ -233,7 +225,7 @@ class Install(unittest.TestCase):
                 self.assertEqual(original.read_text(), "keep this")
 
     def test_context_install_refuses_a_parent_symlink(self) -> None:
-        shared = Path(self.tmp.name) / "shared"
+        shared = self.root / "shared"
         original = write(shared / "AGENTS.md", "keep this")
         (self.work / ".omp").symlink_to(shared, target_is_directory=True)
         arm = guidance.Arm("context", "AGENTS.md", None, project=Path(".omp/AGENTS.md"))
@@ -275,14 +267,18 @@ class Overlay(unittest.TestCase):
         )
         self.assertEqual(overlay["advisor"], {"enabled": False})
 
-    def test_trial_sessions_carry_the_nested_trial_marker(self) -> None:
-        self.assertEqual(workspace.trial_env(Path("/o.json"))["OMP_TRIAL"], "1")
+    def test_read_only_probe_drops_context_management_tools(self) -> None:
+        overlay = guidance.trial_overlay(
+            {"compaction": {"keepRecentTokens": 1}}, read_only=True
+        )
+        self.assertEqual(
+            overlay["compaction"],
+            {"keepRecentTokens": 1, "experimentalContextManagement": False},
+            "omp adds context_notes and new_context to read and grep when it is on",
+        )
 
 
 class Hint(unittest.TestCase):
-    def test_short_description_is_shown_verbatim(self) -> None:
-        self.assertEqual(guidance.preview("  Use for  PDFs. "), "Use for PDFs.")
-
     def test_description_is_the_yaml_value(self) -> None:
         for front, wanted in (
             (
@@ -300,36 +296,21 @@ class Hint(unittest.TestCase):
             with self.subTest(front=front):
                 self.assertEqual(guidance.parse_description(front), wanted)
 
-    def test_long_description_preview_cuts_at_a_sentence_or_word(self) -> None:
-        sentence = (
-            "Writes Vitest tests for units and components in this repo. " + "x " * 60
-        )
-        self.assertEqual(
-            guidance.preview(sentence),
-            "Writes Vitest tests for units and components in this repo.",
-        )
-        cut = guidance.preview("word " * 40)
-        self.assertTrue(
-            cut.endswith("…")
-            and len(cut) <= guidance.HINT_LIMIT
-            and not cut.endswith(" …")
-        )
-
-    def test_hint_prints_normalized_source_and_listing_lengths(self) -> None:
+    def test_hint_prints_the_whole_normalized_description(self) -> None:
+        tail = "migrations, rollbacks and seed data."
         with tempfile.TemporaryDirectory() as d:
             skill = write(
                 Path(d) / "hint/SKILL.md",
-                "---\nname: hint\ndescription: Use   for PDFs.\n---\n",
+                "---\nname: hint\ndescription: Use   for database schema changes in "
+                "this repo, including\n  " + "x " * 30 + tail + "\n---\n",
             )
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 trial.cmd_hint(argparse.Namespace(target=skill.parent))
-            self.assertIn("Source description: 13 characters", output.getvalue())
-            self.assertIn("Use for PDFs.", output.getvalue())
-            self.assertIn(
-                "[verbatim (100 characters or fewer); 13 listing characters]",
-                output.getvalue(),
-            )
+            printed = output.getvalue()
+            self.assertIn("Use for database schema changes", printed)
+            self.assertIn(tail, printed)
+            self.assertIn("[listed in full;", printed)
 
 
 class Frontmatter(unittest.TestCase):
@@ -432,7 +413,8 @@ class Frontmatter(unittest.TestCase):
         ):
             with self.subTest(value=value):
                 self.assertEqual(fields(f"k: {value}")["k"], wanted)
-        self.assertNotEqual(fields("k: .NaN")["k"], fields("k: .NaN")["k"])
+        nan = fields("k: .NaN")["k"]
+        self.assertNotEqual(nan, nan)
 
 
 class References(unittest.TestCase):

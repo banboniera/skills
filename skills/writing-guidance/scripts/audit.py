@@ -201,8 +201,6 @@ class Document:
 
     @cached_property
     def fields(self):
-        if not self.header_end:
-            return {}
         fields = {}
         for i in range(1, self.header_end - 1):
             if match := re.match(r"^([\w-]+):\s*(.*?)\s*$", self.lines[i]):
@@ -244,9 +242,8 @@ class Document:
         for number, line in self.prose:
             anchors.update(HTML_ANCHOR.findall(line))
             heading = ATX.match(line)
-            if heading or (
-                previous and previous_number == number - 1 and SETEXT.fullmatch(line)
-            ):
+            underline = not heading and SETEXT.fullmatch(line)
+            if heading or (underline and previous and previous_number == number - 1):
                 base = slug(heading[1] if heading else previous)
                 candidate = base
                 suffix = 1
@@ -254,10 +251,8 @@ class Document:
                     candidate = f"{base}-{suffix}"
                     suffix += 1
                 anchors.add(candidate)
-            previous_number, previous = (
-                number,
-                "" if heading or SETEXT.fullmatch(line) else line.strip(),
-            )
+            previous_number = number
+            previous = "" if heading or underline else line.strip()
         return anchors
 
 
@@ -766,35 +761,28 @@ class Audit:
                 f"{line} {following}" if following and following[0].islower() else line
             )
             prose = CODE.sub(lambda match: " " * len(match[0]), wrapped)
-            authority = AUTHORITY.search(wrapped)
-            if (
-                authority
-                and authority.start() < len(line)
-                and not (
-                    CITATION.search(wrapped)
-                    or (
-                        following.startswith(("[", "Source:", "https://", "http://"))
-                        and CITATION.search(following)
-                    )
-                )
-            ):
-                yield {
-                    "line": number,
-                    "kind": "outside-authority",
-                    "text": wrapped if authority.end() > len(line) else line,
-                }
             for kind, pattern, subject in (
+                ("outside-authority", AUTHORITY, wrapped),
                 ("harness-behavior", HARNESS, wrapped),
                 ("approval", APPROVAL, wrapped),
                 ("time-relative", TIME, prose),
             ):
                 match = pattern.search(subject)
-                if match and match.start() < len(line):
-                    yield {
-                        "line": number,
-                        "kind": kind,
-                        "text": wrapped if match.end() > len(line) else line,
-                    }
+                if not match or match.start() >= len(line):
+                    continue
+                if pattern is AUTHORITY and (
+                    CITATION.search(wrapped)
+                    or (
+                        following.startswith(("[", "Source:", "https://", "http://"))
+                        and CITATION.search(following)
+                    )
+                ):
+                    continue
+                yield {
+                    "line": number,
+                    "kind": kind,
+                    "text": wrapped if match.end() > len(line) else line,
+                }
             for kind, target in self.references(path, line, wrapped):
                 yield {"line": number, "kind": kind, "text": line, "target": target}
             if path in self.always and (target := self.placement(line, index)):

@@ -6,7 +6,7 @@
   run       run each eval of an eval file under each arm in a throwaway copy of its fixture,
             longest first, and probe its trigger queries under each arm with the target
   triggers  measure whether trigger queries make the agent load the target (one arm)
-  rules     check a triggered rule's offline cases with `omp ttsr test` (no model calls)
+  rules     check a triggered rule's offline cases with omp's matcher (no model calls)
   recheck   replay saved patches and run the current checks without model calls
   hint      print the line the model sees for a skill
   register  register a curated held-out batch and write its batch id into it
@@ -1173,9 +1173,50 @@ def rule_case_snippet(case: dict) -> str:
     return snippet
 
 
+def native_rule_verdict(
+    rule: Path, snippet: str, source: str, tool: str | None, case: dict
+) -> str:
+    home = Path(os.environ.get("BUN_INSTALL") or Path.home() / ".bun")
+    installed = home / "install/global/node_modules/@oh-my-pi/pi-coding-agent/src"
+    if not installed.is_dir() or not (bun := shutil.which("bun")):
+        msg = "path-list replay requires Bun and the local omp package"
+        raise ValueError(msg)
+    out = subprocess.run(
+        [
+            bun,
+            "--no-install",
+            str(Path(__file__).with_name("rule_matcher.ts")),
+            str(installed),
+            str(rule),
+        ],
+        input=json.dumps(
+            {
+                "snippet": snippet,
+                "source": source,
+                "toolName": tool,
+                "filePaths": case["paths"],
+                "agent": case.get("agent"),
+            },
+            ensure_ascii=False,
+        ),
+        capture_output=True,
+        encoding="utf-8",
+        cwd=rule.parent,
+        timeout=10,
+        check=False,
+    )
+    if out.returncode:
+        msg = f"omp matcher exited {out.returncode}: {out.stderr.strip() or out.stdout.strip()}"
+        raise ValueError(msg)
+    return "fires" if json.loads(out.stdout) else "quiet"
+
+
 def rule_case_verdict(rule: Path, case: dict) -> str:
     snippet = rule_case_snippet(case)
     source = case.get("source", "tool")
+    tool = case.get("tool", "edit") if source == "tool" else None
+    if "paths" in case:
+        return native_rule_verdict(rule, snippet, source, tool, case)
     cmd = [
         "omp",
         "ttsr",
@@ -1188,8 +1229,7 @@ def rule_case_verdict(rule: Path, case: dict) -> str:
         "--file",
         "-",
     ]
-    if source == "tool":
-        tool = case.get("tool", "edit")
+    if tool is not None:
         if tool in ("edit", "write") and not case.get("path"):
             msg = f"a {tool} rule case requires path"
             raise ValueError(msg)
@@ -1248,7 +1288,7 @@ def try_rule_case(rule: Path, case: dict) -> tuple[str | None, str | None]:
 def score_rule_cases(
     rule: Path, cases: list[dict], name: str, *, judged: bool
 ) -> Counter[str]:
-    """Test every case at once (each is one `omp ttsr test`); print only failures,
+    """Test every case; print only failures,
     disagreements with live delivery and errors; return the tallies."""
     with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
         outcomes = list(pool.map(lambda case: try_rule_case(rule, case), cases))
@@ -1269,7 +1309,11 @@ def score_rule_cases(
                 print(f"FAIL: expected {want}, got {verdict}: {sample}")
         elif (same := live_rule_agreement(name, case, verdict, judged=judged)) is None:
             tally["unscored"] += 1
-            tally["unscored_fires"] += verdict == "fires"
+            if verdict == "fires":
+                tally["unscored_fires"] += 1
+                ref = f"{case.get('transcript', '?')}:L{case.get('line', '?')}"
+                path = case.get("path", case.get("source", "tool"))
+                print(f"UNSCORED FIRE: {ref} {path}")
         else:
             tally["compared"] += 1
             tally["agree"] += same
@@ -1322,10 +1366,8 @@ def cmd_hint(args: argparse.Namespace) -> None:
         refuse_context("hint")
     if kind != "skill":
         sys.exit("hint needs a skill; rule descriptions are listed verbatim")
-    hint, origin, source_len = guidance.skill_hint(args.target / "SKILL.md")
-    print(
-        f"Source description: {source_len} characters\n{hint}\n[{origin}; {len(hint)} listing characters]"
-    )
+    hint, origin = guidance.skill_hint(args.target / "SKILL.md")
+    print(f"{hint}\n[{origin}; {len(hint)} characters]")
 
 
 def cmd_register(args: argparse.Namespace) -> None:

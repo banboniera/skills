@@ -128,28 +128,26 @@ def require_default_profile(env: dict[str, str], *selectors: str) -> None:
             raise ValueError(msg)
 
 
-def env_names(eval_set: Path, work: Path | None) -> dict[str, str]:
-    """What `${NAME}` in an eval's env may name: the parent environment, EVAL_SET_DIR and
-    TRIAL_COPY (the trial copy's path, a placeholder before there is one)."""
-    return {
-        **os.environ,
-        "EVAL_SET_DIR": str(eval_set.resolve()),
-        "TRIAL_COPY": str(work) if work is not None else "/trial-copy",
-    }
-
-
 def expand_env(
     env: dict[str, str], eval_set: Path, work: Path | None
 ) -> dict[str, str]:
     """Expand `${NAME}` in env values against the host environment (a bare `$` stays as it is);
     an undefined name raises ValueError."""
-    names = env_names(eval_set, work)
+    # What `${NAME}` in an eval's env may name: the parent environment, EVAL_SET_DIR and
+    # TRIAL_COPY (the trial copy's path, a placeholder before there is one).
+    names = {
+        **os.environ,
+        "EVAL_SET_DIR": str(eval_set.resolve()),
+        "TRIAL_COPY": str(work) if work is not None else "/trial-copy",
+    }
 
     def value(match: re.Match[str]) -> str:
-        if match[1] not in names:
-            msg = f"env: ${{{match[1]}}} is not defined"
+        name = match[1]
+        replacement = names.get(name)
+        if replacement is None:
+            msg = f"env: ${{{name}}} is not defined"
             raise ValueError(msg)
-        return names[match[1]]
+        return replacement
 
     return {key: ENV_REFERENCE.sub(value, text) for key, text in env.items()}
 
@@ -163,11 +161,12 @@ def money(text: str, *, minimum: Decimal, what: str) -> Decimal:
     try:
         value = Decimal(text.strip())
     except InvalidOperation:
-        value = Decimal("NaN")
-    if not value.is_finite() or value < minimum:
-        msg = f"{what} is a finite amount of at least ${minimum:.2f}"
-        raise argparse.ArgumentTypeError(msg)
-    return value
+        pass
+    else:
+        if value.is_finite() and not value < minimum:
+            return value
+    msg = f"{what} is a finite amount of at least ${minimum:.2f}"
+    raise argparse.ArgumentTypeError(msg)
 
 
 def usd(text: str) -> Decimal:

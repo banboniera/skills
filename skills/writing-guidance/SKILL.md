@@ -1,6 +1,6 @@
 ---
 name: writing-guidance
-description: Use when creating, pruning or moving agent guidance: AGENTS.md, RULES.md, rules, skills, commands.
+description: "Use when creating, pruning or moving agent guidance: AGENTS.md, RULES.md, rules, skills, commands."
 ---
 
 # Writing guidance
@@ -17,13 +17,14 @@ Read [writing.md](writing.md) first, and the file for the kind you write:
    money, data loss, irreversible operations) or a user request.
 2. **Existing guidance.** Search what loads where the failure happened
    (`~/.omp/agent/`, the project's `.omp/`, context files on the path,
-   imports, the worker's assignment). If something covers the topic, check
-   whether it reached the deciding agent before the decision: `omp ttsr test`
-   shows a rule match, the session shows delivery and reads. If it arrived,
-   fix the text that was wrong, unclear or ignored instead of adding a second
-   home. On a contradiction, cite both lines; fix the one a verified policy
-   or fact contradicts, report it when out of scope, ask when authority is
-   unclear.
+   imports, the worker's assignment). When the cause of a failure is unknown,
+   trace it per [evaluating-guidance](skill://evaluating-guidance) first. If
+   something covers the topic, check whether it reached the deciding agent
+   before the decision: `omp ttsr test` shows a rule match, the session shows
+   delivery and reads. If it arrived, fix the text that was wrong or unclear
+   instead of adding a second home. On a contradiction, cite both lines; fix
+   the one a verified policy or fact contradicts, report it when out of
+   scope, ask when authority is unclear.
 3. **Prune and place.** Apply [Where it belongs](writing.md#where-it-belongs)
    to every fact in scope. Prefer a check whose failure names the fix, or a
    code change that removes the trap, over prose; write nothing when agents

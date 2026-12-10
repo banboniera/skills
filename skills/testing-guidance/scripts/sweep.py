@@ -20,23 +20,20 @@ BATCH_ACTION = "Report to the user; never edit the batch. The user decides wheth
 
 def manifests(root):
     folder = root / ".omp/evals"
+    if not folder.is_dir():
+        return
     paths = (
-        {
-            path
-            for path in folder.rglob("*.json")
-            if ".git" not in path.relative_to(folder).parts
-        }
-        if folder.is_dir()
-        else set()
+        path
+        for path in folder.rglob("*.json")
+        if ".git" not in path.relative_to(folder).parts
     )
     for path in sorted(paths):
         if not path.resolve().is_relative_to(root) or not path.is_file():
             continue
-        required = path.name == "evals.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError) as error:
-            if required:
+            if path.name == "evals.json":
                 msg = f"{path}: {error}"
                 raise ValueError(msg) from error
             continue
@@ -64,14 +61,16 @@ def case_texts(case, setup, label):
         if not isinstance(items, list) or not all(isinstance(t, str) for t in items):
             msg = f"{label}: {key} must be a list of strings"
             raise ValueError(msg)
-        texts += [(f"{key}[{i}]", text) for i, text in enumerate(items)]
+        texts.extend((f"{key}[{i}]", text) for i, text in enumerate(items))
     if setup:
         texts.append(("setup", setup))
     checks = case.get("checks", [])
     if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
         msg = f"{label}: checks must be a list of objects"
         raise ValueError(msg)
-    texts += [(f"checks[{i}].run", check.get("run")) for i, check in enumerate(checks)]
+    texts.extend(
+        (f"checks[{i}].run", check.get("run")) for i, check in enumerate(checks)
+    )
     if bad := [key for key, text in texts if not isinstance(text, str)]:
         msg = f"{label}: {', '.join(bad)} must be a string"
         raise ValueError(msg)
@@ -158,23 +157,23 @@ def sweep(root, patterns):
                     raise ValueError(msg)
                 for source in sorted(case_files(root, path.parent, fixture, commands)):
                     resolved = source.resolve()
-                    if resolved.is_relative_to(root) and resolved.is_file():
-                        name = (
-                            source.absolute().relative_to(root)
-                            if ".." not in source.parts
-                            else resolved.relative_to(root)
-                        )
-                        where.extend(
-                            f"{name}:{line}" for line in matching_lines(resolved)
-                        )
-                if where:
-                    yield {
-                        "eval_file": path.relative_to(root).as_posix(),
-                        "case_id": case_id,
-                        "status": status,
-                        "where": list(dict.fromkeys(where)),
-                        "action": DEV_ACTION if status == "dev" else BATCH_ACTION,
-                    }
+                    if not resolved.is_relative_to(root) or not resolved.is_file():
+                        continue
+                    name = (
+                        source.relative_to(root)
+                        if ".." not in source.parts
+                        else resolved.relative_to(root)
+                    )
+                    where.extend(f"{name}:{line}" for line in matching_lines(resolved))
+                if not where:
+                    continue
+                yield {
+                    "eval_file": path.relative_to(root).as_posix(),
+                    "case_id": case_id,
+                    "status": status,
+                    "where": list(dict.fromkeys(where)),
+                    "action": DEV_ACTION if status == "dev" else BATCH_ACTION,
+                }
 
 
 def old_pattern(value):

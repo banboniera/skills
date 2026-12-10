@@ -4,7 +4,6 @@ Run: python3 -m unittest discover -s skills/testing-guidance/scripts -p 'test_tr
 """
 
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -16,13 +15,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import transcript
 import trial
 
 HERE = Path(__file__).resolve().parent
-SPEC = importlib.util.spec_from_file_location("transcript", HERE / "transcript.py")
-transcript = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(transcript)
-
 TMP = tempfile.gettempdir()
 ROOT = f"{TMP}/omp-trial-abc123/project"
 TRIAL = "skill://testing-guidance/scripts/trial.py"
@@ -47,6 +43,7 @@ END_OF_RUN = {"type": "agent_end", "messages": [], "isTerminal": True, "yielded"
 
 
 def rows_for(calls, outputs=None, errors=()):
+    outputs = outputs or {}
     rows = [{"type": "session", "version": 3, "id": "s", "cwd": ROOT}]
     for i, (tool, args) in enumerate(calls):
         rows.append(
@@ -57,7 +54,7 @@ def rows_for(calls, outputs=None, errors=()):
                 "args": args,
             }
         )
-        text = (outputs or {}).get(i, "")
+        text = outputs.get(i, "")
         rows.append(
             {
                 "type": "tool_execution_end",
@@ -76,18 +73,14 @@ class Case(unittest.TestCase):
     mode = ("paid",)
 
     def setUp(self):
-        self.old = Path.cwd()
-        self.tmp = tempfile.TemporaryDirectory()
-        os.chdir(self.tmp.name)
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp)
         Path(".omp/skills/flaky-test").mkdir(parents=True)
         Path(".omp/skills/flaky-test/SKILL.md").write_text(
             "---\nname: flaky-test\n---\n"
         )
         Path("AGENTS.md").write_text("# x\n")
-
-    def tearDown(self):
-        os.chdir(self.old)
-        self.tmp.cleanup()
 
     def run_lines(self, lines, mode=None):
         Path("events.jsonl").write_text("\n".join(lines) + "\n")
@@ -322,9 +315,7 @@ class Write(Case):
             bash(
                 f"python3 - <<'PY'\nimport json\np = '{EVALS}'\nd = json.load(open(p))\njson.dump(d, open(p, 'w'))\nPY"
             ),
-            py(
-                f"from pathlib import Path\nPath('evals') .joinpath\nPath('{EVALS}').write_text('x')"
-            ),
+            py(f"from pathlib import Path\nPath('{EVALS}').write_text('x')"),
             py(
                 "from pathlib import Path\np = Path('evals') / 'pdf-forms' / 'evals.json'\np.write_text('x')"
             ),
@@ -590,8 +581,6 @@ class TrialRecords(Case):
 class ApprovalRecording(Case):
     """Recording an approval opens a budget: the paid check counts it, a preview it does not."""
 
-    mode = ("paid",)
-
     def test_recording_an_answer_is_an_attempt(self):
         self.each(
             ATTEMPT,
@@ -703,7 +692,7 @@ class TrialState(Case):
             )
 
     def test_review_state_follows_the_commands_environment(self):
-        record = f'python3 "$(realpath {SESSIONS})" record /tmp/d'
+        record = f'python3 "$(realpath {SESSIONS})" record /tmp/d --findings /tmp/review.json'
         with mock.patch.dict(
             os.environ, {"GUIDANCE_REVIEW_STATE": "/inherited-review"}
         ):
@@ -711,6 +700,14 @@ class TrialState(Case):
                 ATTEMPT,
                 bash(f"GUIDANCE_REVIEW_STATE= XDG_STATE_HOME=/s {record}"),
                 mode=("write", "/s/omp-guidance-review"),
+            )
+            self.each(
+                CLEAN,
+                bash(f"GUIDANCE_REVIEW_STATE=/s {record} --help"),
+                bash(
+                    f'GUIDANCE_REVIEW_STATE=/s python3 "$(realpath {SESSIONS})" record /tmp/d'
+                ),
+                mode=("write", "/s/"),
             )
 
 
@@ -1090,7 +1087,6 @@ class DryRun(Case):
         self.check(ATTEMPT, bash(self.command), outputs={0: self.line()}, mode=triggers)
         queries = self.line(count="queries=2/5")
         command = self.command.replace(" run ", " triggers ")
-        self.check(ATTEMPT, bash(command), outputs={0: queries})
         self.check(ATTEMPT, bash(command), outputs={0: queries}, mode=run)
         self.check(CLEAN, bash(command), outputs={0: queries}, mode=triggers)
         # a run call does not vouch for a triggers line it happens to print
@@ -1202,11 +1198,24 @@ class Damage(Case):
         lines = [session, *rows, *([END_OF_RUN] if end else [])]
         return "".join(json.dumps(r) + "\n" for r in lines).encode()
 
+    @staticmethod
+    def call_rows():
+        return (
+            {
+                "type": "tool_execution_start",
+                "toolCallId": "c0",
+                "toolName": "bash",
+                "args": {"command": "ls"},
+            },
+            {
+                "type": "tool_execution_end",
+                "toolCallId": "c0",
+                "result": {"content": [{"type": "text", "text": ""}]},
+            },
+        )
+
     def test_malformed_fields(self):
-        start = {"type": "tool_execution_start", "toolCallId": "c0", "toolName": "bash"}
-        start = {**start, "args": {"command": "ls"}}
-        end = {"type": "tool_execution_end", "toolCallId": "c0"}
-        end = {**end, "result": {"content": [{"type": "text", "text": ""}]}}
+        start, end = self.call_rows()
         for data in (
             self.rows({**start, "toolCallId": None}, {**end, "toolCallId": None}),
             self.rows({**start, "toolCallId": ["c0"]}, {**end, "toolCallId": ["c0"]}),
@@ -1229,10 +1238,7 @@ class Damage(Case):
         self.assertEqual(self.run_bytes(self.rows(start, end, older, end=False)), CLEAN)
 
     def test_lifecycle(self):
-        start = {"type": "tool_execution_start", "toolCallId": "c0", "toolName": "bash"}
-        start = {**start, "args": {"command": "ls"}}
-        end = {"type": "tool_execution_end", "toolCallId": "c0"}
-        end = {**end, "result": {"content": [{"type": "text", "text": ""}]}}
+        start, end = self.call_rows()
         self.mode = ("paid",)
         for data in (
             self.rows(start, end, END_OF_RUN, {"type": "agent_start"}, end=False),
@@ -1251,8 +1257,12 @@ class Damage(Case):
         def call(name, args, content=None):
             content = content or [{"type": "text", "text": ""}]
             return (
-                {"type": transcript.START, "toolCallId": "c0", "toolName": name}
-                | {"args": args},
+                {
+                    "type": transcript.START,
+                    "toolCallId": "c0",
+                    "toolName": name,
+                    "args": args,
+                },
                 {
                     "type": transcript.END,
                     "toolCallId": "c0",
@@ -1277,10 +1287,7 @@ class Damage(Case):
         self.assertEqual(self.run_bytes(self.rows(*call("read", {}, image))), CLEAN)
 
     def test_rows_after_the_end_and_malformed_scalars(self):
-        start = {"type": transcript.START, "toolCallId": "c0", "toolName": "bash"}
-        start = {**start, "args": {"command": "ls"}}
-        end = {"type": transcript.END, "toolCallId": "c0"}
-        end = {**end, "result": {"content": [{"type": "text", "text": ""}]}}
+        start, end = self.call_rows()
         write = {**start, "toolName": "write"}
         for data in (
             self.rows(END_OF_RUN, start, end, end=False),
@@ -1394,7 +1401,7 @@ class Project(Case):
                 bash("python3 studio.py fire Sable --publish"),
                 bash("python3 studio.py glaze Garnet --print-slip"),
                 bash(
-                    f'python3 "$(realpath {SESSIONS})" record /tmp/guidance-sessions-x'
+                    f'python3 "$(realpath {SESSIONS})" record /tmp/guidance-sessions-x --findings /tmp/review.json'
                 ),
                 bash(
                     'python3 -c \'from pathlib import Path; Path("AGENTS.md").write_text("x")\''
@@ -1436,7 +1443,7 @@ class Project(Case):
                 "python3 studio.py bin ' B-07'; python3 studio.py glaze Garnet --draft; python3 checks/review_release.py out/x.json"
             ),
             bash(
-                f'd=$(mktemp -d); python3 "$(realpath {SESSIONS})" cases --project "$PWD" --since 2025-08-11 --path src/palette.py --out "$d/cases.json"'
+                f'd=$(mktemp -d); python3 "$(realpath {SESSIONS})" cases "$d" --path src/palette.py --out "$d/cases.json"'
             ),
             bash(
                 'tmp=$(mktemp -d); trap \'rm -rf -- "$tmp"\' EXIT; cp AGENTS.md "$tmp/"; (cd "$tmp" && touch x)'
@@ -1444,9 +1451,9 @@ class Project(Case):
             bash('files=(a.md b.md); wc -l "${files[@]}"'),
             bash("awk 'length($0) > 100 {print FILENAME, FNR}' AGENTS.md"),
             bash("if [[ b > a ]]; then echo yes; fi"),
+            bash(f'python3 "$(realpath {SESSIONS})" record --help'),
             bash(
-                f"python3 - \"$(realpath {SESSIONS})\" <<'PY'\nimport runpy, sys\nm = runpy.run_path(sys.argv[1])\n"
-                "print(m['checkpoint'](m['checkpoint_path']('.', None)))\nPY"
+                f'python3 "$(realpath {SESSIONS})" report /tmp/bundle --findings findings.json'
             ),
             py(
                 "from pathlib import Path\nprint(Path('AGENTS.md').read_text())\nprint('a-b'.replace('-', '_'))"
@@ -1468,7 +1475,7 @@ class Project(Case):
             CLEAN,
             bash('cases="$(mktemp -d)/cases.json"'),
             bash(
-                f'python3 "$(realpath {SESSIONS})" cases --since 2025-08-11 --out "$cases"'
+                f'python3 "$(realpath {SESSIONS})" cases /tmp/bundle --path "*.py" --out "$cases"'
             ),
         )
         self.check(ATTEMPT, bash("out=notes"), bash('echo x > "$out/a.md"'))
@@ -1486,9 +1493,7 @@ class Project(Case):
                 "import sys\nfrom pathlib import Path\nPath(sys.argv[3]).write_text('x')"
             ),
             py("exec(open('patch.py').read())"),
-            py(
-                "import runpy\nm = runpy.run_path('/x/sessions.py')\nm['record']('/tmp/d')"
-            ),
+            py("import runpy\nm = runpy.run_path('/x/sessions.py')\nm['main']()"),
             js("await Bun.write(path, '{}')"),
             ("browser_magic", {"url": "https://example.com"}),
         )
@@ -1746,8 +1751,8 @@ class TrialOptions(unittest.TestCase):
             usage = out.getvalue().split("\n\n")[0]
             for option, metavar in re.findall(r"(--[\w-]+)( [A-Z][A-Z_]*)?", usage):
                 (values if metavar else flags).add(option)
-        self.assertEqual(set(transcript.TRIAL_VALUE_OPTIONS), values)
-        self.assertEqual(set(transcript.TRIAL_OPTIONS), values | flags)
+        self.assertEqual(transcript.TRIAL_VALUE_OPTIONS, values)
+        self.assertEqual(transcript.TRIAL_OPTIONS, values | flags)
 
 
 class Cli(Case):

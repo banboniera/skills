@@ -88,28 +88,16 @@ class Cli(unittest.TestCase):
                 check=False,
             )
 
-    def test_quotes_do_not_count_toward_the_limit(self):
+    def test_quoted_and_block_values_are_parsed(self):
         value = "x" * 99
-        self.assertEqual(
-            self.run_cli(
-                f'---\ndescription: "{value}"\n---\n', "--max", "100"
-            ).returncode,
-            0,
-        )
-        self.assertEqual(
-            self.run_cli(
-                f"---\ndescription: >-\n  {value}\n---\n", "--max", "100"
-            ).returncode,
-            0,
-        )
-        self.assertEqual(
-            self.run_cli(
-                f'---\ndescription: "{value}xx"\n---\n', "--max", "100"
-            ).returncode,
-            1,
-        )
-        long_block = f"---\ndescription: |\n  Use first.\n  ---\n  {value}\n---\n"
-        self.assertEqual(self.run_cli(long_block, "--max", "100").returncode, 1)
+        for text in (
+            f'---\ndescription: "Use {value}"\n---\n',
+            f"---\ndescription: >-\n  Use\n  {value}\n---\n",
+            f"---\ndescription: |\n  Use first.\n  ---\n  {value}\n---\n",
+        ):
+            with self.subTest(text=text):
+                result = self.run_cli(text, "--contains", "use", "--contains", value)
+                self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_contains_is_case_insensitive(self):
         text = "---\ndescription: Use to fill in PDF Forms.\n---\n"

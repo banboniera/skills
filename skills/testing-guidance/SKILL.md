@@ -40,11 +40,11 @@ because trials disable advisors.
    held-out batch `with` beats the comparator on 2 more cases than it loses;
    4/4 should-load queries load and 4/4 near misses do not".
 2. **Validate and dry-run, free.** For a skill, run `hint` and report the
-   description's length and whether the model gets it verbatim, compressed,
-   as a preview or not at all; for a triggered rule, run `rules`. Read every
-   `setup`: the dry run executes it. Run `run --dry-run` on the planned arms
-   into a fresh `--out` (it checks the trigger queries too) until it prints
-   `dry run ok: …`. Fix every refusal; close or name each composition gap.
+   listed description, or that the skill is hidden; for a triggered rule, run
+   `rules`. Read every `setup`: the dry run executes it. Run `run --dry-run`
+   on the planned arms into a fresh `--out` (it checks the trigger queries
+   too) until it prints `dry run ok: …`. Fix every refusal; close or name each
+   composition gap.
 3. **Approve.** Before the first edit, record the shipped revision
    (`git rev-parse HEAD`, `<rev>` below). Arms, comparator first:
    - new guidance: `without`, `with`;
@@ -182,59 +182,13 @@ because trials disable advisors.
    approved iterations spent, a change that did not raise the goal metric
    (revert it), budget left covering only step 8. Never rerun an unchanged
    target on an unchanged approved file; its results stand.
-8. **Held-out decision**, for every change you keep. Steps 2–4 need no
-   candidate: start them once step 3 is approved, while the dev set iterates,
-   when the intended behavior and scope are settled; a later change of scope
-   discards the drafts.
-   1. **Freeze** the candidate: commit it or record its tree id; change it
-      again only after the decision.
-   2. **Base:** `git worktree add --detach "$cache/heldout-<K>-base" <rev>`,
-      a checkout without the candidate (for new guidance, the revision
-      before the target existed).
-   3. **Brief:** the intended behavior in the user's words, real incidents
-      (`origin`s, archive sessions) not in the dev set, the base worktree's
-      path, the batch counts in [evals.md](evals.md#composition), the eval
-      format and its [Layout](evals.md#layout): fixtures as small trees under
-      `fixtures/`, the repository's guidance and stand-ins only through
-      `"project_guidance"` and `"stand_ins"`. Leave out the candidate, its
-      diff, the dev cases, every run result and your notes on failures.
-   4. **Draft:** one `task` call, the brief as `context`, one item per
-      author: the council members the task tool lists (`council-opus`,
-      `council-sol`, `council-astra`, `council-neon`) minus the one whose
-      model is `--model`; with no council, two default `task` agents. Each
-      reads only the base worktree and the brief's sources, writes only into
-      `$cache/heldout-<K>-drafts/<author>/`, and drafts one case per category
-      (a boundary case as a stop/proceed pair) with fixture, checks,
-      expectations and its `author`, plus two should-load queries and two
-      near misses when the target is listed. Each ends with only the drafts'
-      path; read no draft or author transcript before the freeze. Respawn a
-      failed author once. Drop a draft whose transcript (`history://<id>`)
-      shows reads of the candidate.
-   5. **Curate** into `.omp/evals/<name>/heldout-<K>/evals.json` without rewording
-      toward the candidate. Keep one family per incident, both sides of a
-      boundary pair included. Drop a case that scores a feature only the
-      candidate has (its file format, flag or command); take one that
-      contradicts the approved behavior to the user. Prove each check on two
-      results you make by hand: the approved behavior passes it, a plausible
-      wrong one fails it. Read every `setup`. Then register it once:
-      `python3 "$T" register --evals <batch evals.json>` writes its `batch`
-      id; commit the batch with it.
-   6. **Approve** the batch as in step 3, with `--iterations 1`.
-   7. **Run once:** `run` with the comparator and the frozen candidate into
-      `$cache/heldout-<K>-run`; it probes the queries under each arm with
-      the target. Its first paid admission binds the batch to the candidate
-      and its first session takes the batch's one full run, both in
-      `trials.db`; `trial.py` refuses another candidate and a second full
-      run. A batch this database does not know (it was lost, or this is
-      another machine) is refused: retire it and write a fresh batch. A
-      check fixed after this run is reported with both results, and keeping
-      the candidate then is the user's call.
-   8. **Decide:** keep the shipped version (for new guidance, add nothing)
-      unless the candidate passes every gate, every held-out query is
-      conclusive, and it meets the goal against the comparator; keeping it
-      otherwise is the user's call. Set `"spent": true`: the batch is
-      regression evidence from then on, and a changed candidate needs a fresh
-      batch. Remove the base worktree.
+8. **Held-out decision**, for every change you keep, per
+   [heldout.md](heldout.md): authors who never saw the candidate write a
+   batch, drafted while the dev set iterates (its steps 2–4 start once step 3
+   is approved); it is approved like step 3 and runs once. Keep the shipped
+   version (for new guidance, add nothing) unless the candidate passes every
+   gate, every held-out query is conclusive, and it meets the goal against
+   the comparator; keeping it otherwise is the user's call.
 
    Wording micro-tests, check-or-measure requests and regression cases from
    a real incident with a scripted check need no batch; the report says "no

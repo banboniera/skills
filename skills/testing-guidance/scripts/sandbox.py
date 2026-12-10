@@ -44,6 +44,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from common import dollars
+from trial_sessions import json_events
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
@@ -131,11 +134,14 @@ def host_addresses() -> list[str]:
 
 
 def path_dirs_under_home(path: str) -> list[Path]:
-    return [
-        Path(p)
-        for p in path.split(os.pathsep)
-        if p and Path(p).is_absolute() and Path(p).is_relative_to(HOME)
-    ]
+    dirs = []
+    for entry in path.split(os.pathsep):
+        if not entry:
+            continue
+        p = Path(entry)
+        if p.is_absolute() and p.is_relative_to(HOME):
+            dirs.append(p)
+    return dirs
 
 
 def exposed(paths: Iterable[Path]) -> list[Path]:
@@ -185,8 +191,9 @@ def sandbox_hosts(hosts: str) -> str:
                 lines.append(" ".join([fields[0], *names]))
             continue
         lines.append(line)
-    ipv4 = [line.split() for line in lines if line.startswith("127.0.0.1")]
-    if not any("localhost" in fields for fields in ipv4):
+    if not any(
+        "localhost" in line.split() for line in lines if line.startswith("127.0.0.1")
+    ):
         lines.insert(0, "127.0.0.1 localhost localhost.localdomain")
     return "\n".join(lines) + "\n"
 
@@ -221,7 +228,8 @@ class Sandbox:
             "PI_STREAM_FIRST_EVENT_TIMEOUT_MS": STREAM_TIMEOUT_MS,
             "PI_STREAM_IDLE_TIMEOUT_MS": STREAM_TIMEOUT_MS,
         }
-        return env | dict(extra)
+        env.update(extra)
+        return env
 
     def bwrap_args(self, view: View) -> list[str]:
         args = [
@@ -276,7 +284,8 @@ class Sandbox:
         args += ["--clearenv"]
         for key, value in view.env.items():
             args += ["--setenv", key, value]
-        return [*args, "--chdir", str(view.cwd)]
+        args += ["--chdir", str(view.cwd)]
+        return args
 
     def popen(self, argv: Sequence[str], view: View, **kwargs: Any) -> subprocess.Popen:
         """Start `argv` in the sandbox once its network is in place; the Popen is bwrap's,
@@ -500,7 +509,7 @@ def selftest(sandbox: Sandbox) -> None:
                 str(os.getpid()),
                 str(HOME),
                 str(UID),
-                str(forwarded.getsockname()[1]),
+                str(port := forwarded.getsockname()[1]),
                 str(closed.getsockname()[1]),
                 *(a for a in host_addresses() if "%" not in a),
             ],
@@ -508,7 +517,7 @@ def selftest(sandbox: Sandbox) -> None:
                 sandbox.env({}),
                 Path(cwd),
                 writable=[Path(cwd)],
-                ports=[forwarded.getsockname()[1]],
+                ports=[port],
             ),
             timeout=60,
         )
@@ -587,17 +596,16 @@ class Price:
     def of(cls, model: dict) -> Price | None:
         cost, max_tokens = model.get("cost") or {}, model.get("maxTokens")
         try:
-            per_token = {
-                k: Decimal(str(cost[k])) / 1_000_000 for k in ("input", "output")
-            }
-            write = Decimal(str(cost.get("cacheWrite", 0))) / 1_000_000
-            read = Decimal(str(cost.get("cacheRead", cost["input"]))) / 1_000_000
+            input_rate = dollars(cost["input"]) / 1_000_000
+            output_rate = dollars(cost["output"]) / 1_000_000
+            write = dollars(cost.get("cacheWrite", 0)) / 1_000_000
+            read = dollars(cost.get("cacheRead", cost["input"])) / 1_000_000
         except KeyError, TypeError, ArithmeticError:
             return None  # no usable price: requests to it are refused
         if not isinstance(max_tokens, int) or max_tokens <= 0:
             return None
-        top = max(per_token["input"], write)
-        return cls(top, min(read, top), per_token["output"], max_tokens)
+        top = max(input_rate, write)
+        return cls(top, min(read, top), output_rate, max_tokens)
 
     def input_cost(self, request_bytes: int, last: Turn | None) -> Decimal:
         """An upper bound on what a request's prompt costs. `last` is the same
@@ -683,11 +691,8 @@ class Broker:
 
     def read_gateway(self) -> None:
         assert self.gateway.stdout is not None  # noqa: S101 - opened with PIPE above
-        for line in self.gateway.stdout:
-            try:
-                message = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # the gateway's protocol lines are JSON; anything else is noise
+        # The gateway's protocol lines are JSON; anything else is noise.
+        for message in json_events(self.gateway.stdout):
             if message.get("ready"):
                 self.ready.set()
                 continue
@@ -820,7 +825,8 @@ class Broker:
             available = grant.cap - grant.spent - grant.reserved
             held = price.reservation(input_cost, wanted, available)
             if held is not None:
-                grant.reserved += held[0]
+                reserved, tokens = held
+                grant.reserved += reserved
                 grant.in_flight += 1
                 self.lock.notify_all()
         if held is None:
@@ -831,13 +837,13 @@ class Broker:
                 f"cost cap ${grant.cap}: ${available} left after spend and requests in flight",
             )
             return
-        reserved, tokens = held
         body = {**body, "model": model, "options": {**options, "maxTokens": tokens}}
         answer: dict = {"status": 502, "body": {"error": "the gateway call failed"}}
         try:
             answer = self.call("/v1/pi/stream", body)
         finally:
-            cost, usage = stream_usage(answer.get("body"))
+            response_body = answer.get("body")
+            cost, usage = stream_usage(response_body)
             with self.lock:
                 grant.reserved -= reserved
                 if cost is not None:
@@ -846,7 +852,7 @@ class Broker:
                     # A stream ran or its reply was lost; either may have been billed.
                     grant.spent += reserved
                 grant.in_flight -= 1
-                self.throttled += stream_throttled(answer["status"], answer.get("body"))
+                self.throttled += stream_throttled(answer["status"], response_body)
                 if usage is not None:
                     grant.turns[key] = Turn(
                         len(raw),
@@ -857,7 +863,7 @@ class Broker:
                         time.monotonic(),
                     )
                 self.lock.notify_all()
-        reply(handler, answer["status"], answer.get("body"), answer.get("encoding"))
+        reply(handler, answer["status"], response_body, answer.get("encoding"))
 
     def cached_turn(
         self, grant: Grant, key: tuple[str, str], raw: bytes, context: dict
@@ -924,7 +930,7 @@ def stream_usage(body: object) -> tuple[Decimal | None, dict[str, int] | None]:
         usage = (message.get("usage") or {}) if isinstance(message, dict) else {}
         total = (usage.get("cost") or {}).get("total")
         if isinstance(total, int | float):
-            cost = Decimal(str(total))
+            cost = dollars(total)
         fields = {k: usage.get(k) for k in ("input", "cacheRead", "cacheWrite")}
         complete = all(isinstance(v, int) and v >= 0 for v in fields.values())
         counts = fields if event["type"] == "done" and complete else None

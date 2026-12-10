@@ -6,12 +6,13 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, cast
 
 import sandbox
-from common import say
+from common import dollars, say
 from guidance import arm_key, guidance_read, skill_hint, unlisted
 from runner import READ_ONLY_TOOLS, OmpLimits, Trial, start_trial
 from trial_sessions import (
@@ -46,11 +47,9 @@ class TriggerProbe:
         self.models: set[str] = set()
         self.pending: dict[str, tuple[str, str]] = {}
 
-    def reached_limit(self) -> bool:
-        return self.triggered or (self.calls >= PROBE_TOOL_CALLS and not self.pending)
-
     def record_message(self, message: dict) -> None:
-        if message.get("role") == "assistant":
+        role = message.get("role")
+        if role == "assistant":
             if model := assistant_model(message):
                 self.models.add(model)
             for call in message.get("content") or []:
@@ -59,23 +58,23 @@ class TriggerProbe:
                 self.calls += 1
                 if read := guidance_read(call):
                     self.pending[call["id"]] = read
-        elif message.get("role") == "toolResult" and (
-            read := successful_read(message, self.pending)
-        ):
+        elif role == "toolResult" and (read := successful_read(message, self.pending)):
             scheme, name = read
             if scheme == "skill" and name not in self.loaded:
                 self.loaded.append(name)
             self.triggered = self.triggered or read == self.target
 
-    def listen(self, proc: subprocess.Popen) -> int:
+    def listen(self, proc: subprocess.Popen) -> int | None:
+        """Return the exit code unless we intentionally stopped the probe."""
         # Runner.omp always opens stdout with PIPE.
         for event in json_events(cast("TextIO", proc.stdout)):
             if event.get("type") != "message_end":
                 continue
             self.record_message(event.get("message") or {})
-            if self.reached_limit():
+            if self.triggered or (self.calls >= PROBE_TOOL_CALLS and not self.pending):
                 proc.kill()
-                break
+                proc.wait()
+                return None
         return proc.wait()
 
 
@@ -126,7 +125,7 @@ def probe_trigger(
             runner.revoke(box),
         )
         meta["models"] = sorted(probe.models)
-        if exit_code and not probe.reached_limit():
+        if exit_code:
             return {**meta, "status": f"error: omp exited {exit_code}"}
         return {
             **meta,
@@ -136,11 +135,7 @@ def probe_trigger(
             "cost": float(cost),
         }
     finally:
-        try:
-            cost = max(cost, runner.revoke(box))
-            cleanup_run_work(work)
-        finally:
-            runner.charge(cost, ticket)
+        runner.settle_run(box, work, cost, ticket)
 
 
 def query_verdict(probes: list[dict], reps: int) -> str:
@@ -173,9 +168,12 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
     args = runner.args
     arm, queries, results = probed.arm, probed.queries, probed.results
     print(f"Triggers, {arm} arm:")
+    by_query: defaultdict[int, list[dict]] = defaultdict(list)
+    for result in results:
+        by_query[result["query"]].append(result)
     rows = []
     for i, q in enumerate(queries):
-        probes = [r for r in results if r["query"] == i]
+        probes = by_query[i]
         done = [r for r in probes if r["status"] == "done"]
         verdict = query_verdict(probes, args.reps)
         ok = verdict == ("loaded" if q["should_trigger"] else "unloaded")
@@ -196,17 +194,14 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
             f"{mark} {sum(r['triggered'] for r in done)}/{args.reps} loaded, should={q['should_trigger']}: {q['query'][:90]}"
             + ("" if ok else f"\n     skills loaded, in order: {' | '.join(orders)}")
         )
-    sides = {
-        side: [r for r in rows if r["should_trigger"] is side] for side in (True, False)
-    }
-    counts = {
-        side: {
-            "correct": sum(r["correct"] for r in s),
-            "inconclusive": sum(r["verdict"] == "inconclusive" for r in s),
-            "of": len(s),
+    counts = {}
+    for side in (True, False):
+        side_rows = [r for r in rows if r["should_trigger"] is side]
+        counts[side] = {
+            "correct": sum(r["correct"] for r in side_rows),
+            "inconclusive": sum(r["verdict"] == "inconclusive" for r in side_rows),
+            "of": len(side_rows),
         }
-        for side, s in sides.items()
-    }
     print(
         f"Should load: {counts[True]['correct']}/{counts[True]['of']} loaded, "
         f"{counts[True]['inconclusive']} inconclusive; near misses: "
@@ -215,7 +210,7 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
     )
     models = observed_models([r for r in results if r["status"] == "done"])
     print(f"Models: {', '.join(models) or 'unknown'}")
-    withheld = trigger_withheld(runner, results, rows)
+    withheld = trigger_withheld(runner, results, counts)
     accuracy = sum(r["correct"] for r in rows) / len(rows)
     where = probe_dir(args.out, arm)
     where.mkdir(parents=True, exist_ok=True)  # every probe may be skipped
@@ -231,9 +226,7 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
                 "near_misses": counts[False],
                 "models": models,
                 "queries": rows,
-                "spent_usd": float(
-                    sum(Decimal(str(r.get("cost", 0))) for r in results)
-                ),
+                "spent_usd": float(sum(dollars(r.get("cost", 0)) for r in results)),
             },
             indent=2,
         )
@@ -245,15 +238,13 @@ def report_triggers(runner: Runner, name: str, probed: ArmProbes, record: dict) 
 
 
 def trigger_withheld(
-    runner: Runner, results: list[dict], rows: list[dict]
+    runner: Runner, results: list[dict], counts: dict[bool, dict[str, int]]
 ) -> str | None:
     """Why the accuracy would mislead: unfinished or mixed runs, a side with no verdict, or an undecided query."""
     undecided = [
         label
         for side, label in ((True, "should-load"), (False, "near-miss"))
-        if all(
-            r["verdict"] == "inconclusive" for r in rows if r["should_trigger"] is side
-        )
+        if counts[side]["inconclusive"] == counts[side]["of"]
     ]
     return (
         metric_blocker(results)
@@ -261,7 +252,7 @@ def trigger_withheld(
         or (f"no conclusive {' or '.join(undecided)} query" if undecided else None)
         or (
             "inconclusive queries"
-            if any(r["verdict"] == "inconclusive" for r in rows)
+            if any(side["inconclusive"] for side in counts.values())
             else None
         )
     )
@@ -278,8 +269,8 @@ def probing_arms(plan: Plan, arms: Sequence[str]) -> list[str]:
             print(f"{arm} arm: no trigger probes: {reason}")
             continue
         if plan.kind == "skill":
-            hint, origin, _ = skill_hint(source / "SKILL.md")
-            print(f"hint ({arm}): {hint}  [{origin}]")
+            hint, _ = skill_hint(source / "SKILL.md")
+            print(f"hint ({arm}): {hint}")
         probing.append(arm)
     return probing
 
@@ -349,7 +340,14 @@ def report_probes(
     record: dict,
 ) -> None:
     """Each probing arm's triggers.json, from probe_jobs' jobs paired with their results."""
-    for arm in dict.fromkeys(arm for (arm, _), _ in probed):
-        mine = [r for (a, _), r in probed if a == arm]
-        queries = list({i: q for (a, (i, q, _)), _ in probed if a == arm}.values())
-        report_triggers(runner, name, ArmProbes(arm, queries, mine), record)
+    by_arm: defaultdict[str, tuple[dict[int, dict], list[dict]]] = defaultdict(
+        lambda: ({}, [])
+    )
+    for (arm, (i, query, _)), result in probed:
+        queries, results = by_arm[arm]
+        queries[i] = query
+        results.append(result)
+    for arm, (queries, results) in by_arm.items():
+        report_triggers(
+            runner, name, ArmProbes(arm, list(queries.values()), results), record
+        )

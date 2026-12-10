@@ -6,15 +6,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import runpy
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from html import escape
-from itertools import islice
 from pathlib import Path
 
 import common
@@ -57,7 +57,7 @@ def read_tasks(path):
     tasks = (
         json.loads(text)
         if path.suffix.lower() == ".json"
-        else [line.strip() for line in text.splitlines() if line.strip()]
+        else list(filter(None, map(str.strip, text.splitlines())))
     )
     return require_tasks(tasks)
 
@@ -76,23 +76,23 @@ def tasks_from_git(project, count):
 
 def tasks_from_sessions(project, count):
     script = common.SCRIPTS.parents[1] / "evaluating-guidance/scripts/sessions.py"
-    sessions = runpy.run_path(str(script))
-    root = sessions["session_root"](None)
-    roots = sessions["project_roots"](project.resolve())
-    window = sessions["_ReviewWindow"]("1970-01-01", "", "placement", live=False)
-    sources = sessions["candidates"](root, roots, (), window)
-
-    def first_prompts():
-        for path, _, _ in reversed(list(sources)):
-            with closing(sessions["entries"](path)) as rows:
-                for _, entry in rows:
-                    text = sessions["user_text"](entry, entry.get("message") or {})
-                    if text.strip():
-                        yield text
-                        break
-
-    with closing(first_prompts()) as prompts:
-        return require_tasks(list(islice(prompts, count)))
+    result = subprocess.run(
+        [
+            sys.executable,
+            script,
+            "prompts",
+            "--project",
+            project,
+            "--first",
+            str(count),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip())
+    return require_tasks(json.loads(result.stdout))
 
 
 def build_prompt(lines, task):
@@ -135,36 +135,12 @@ def parse_answer(text, lines):
     return answer
 
 
-def summarize(lines, samples):
-    answered = 0
-    counts = Counter()
-    for sample in samples:
-        if sample["status"] == "ok":
-            answered += 1
-            counts.update(match["line"] for match in sample["citations"])
-    rows = [
-        {
-            "line": i,
-            "text": line,
-            "used": counts[i],
-            "share": counts[i] / answered if answered else None,
-        }
-        for i, line in enumerate(lines, 1)
-        if line.strip()
-    ]
-    return {
-        "answered": answered,
-        "lines": rows,
-        "never_used": [row["line"] for row in rows if not row["used"]]
-        if answered
-        else None,
-    }
-
-
 def evaluate(lines, tasks, budget, call):
     spent = Decimal(0)
     stop = None
     samples = []
+    answered = 0
+    counts = Counter()
     for i, task in enumerate(tasks, 1):
         if spent >= budget:
             stop = "cost cap"
@@ -188,15 +164,32 @@ def evaluate(lines, tasks, budget, call):
             record.update(status="invalid", error=str(error))
         else:
             record.update(status="ok", citations=citations)
-    return {
+            answered += 1
+            counts.update(match["line"] for match in citations)
+    result = {
         "tasks": tasks,
         "samples": samples,
         "remaining_tasks": len(tasks) - len(samples),
         "stop": stop,
         "cost_usd": str(spent),
         "max_cost_usd": str(budget),
-        **summarize(lines, samples),
     }
+    rows = [
+        {
+            "line": i,
+            "text": line,
+            "used": counts[i],
+            "share": counts[i] / answered if answered else None,
+        }
+        for i, line in enumerate(lines, 1)
+        if line.strip()
+    ]
+    result["answered"] = answered
+    result["lines"] = rows
+    result["never_used"] = (
+        [row["line"] for row in rows if not row["used"]] if answered else None
+    )
+    return result
 
 
 def model_price(model):
@@ -247,12 +240,12 @@ def print_plan(args, lines, tasks, price):
 
 def read_reply(output, model):
     messages = [
-        event["message"]
+        message
         for event in json_events(output.splitlines())
         if isinstance(event, dict)
         and event.get("type") == "message_end"
-        and isinstance(event.get("message"), dict)
-        and event["message"].get("role") == "assistant"
+        and isinstance(message := event.get("message"), dict)
+        and message.get("role") == "assistant"
     ]
     if len(messages) != 1 or assistant_model(messages[0]) != model:
         msg = "expected one finished assistant reply from the selected model"
@@ -347,15 +340,11 @@ def run_paid(lines, tasks, model, budget):
         work.mkdir()
         overlay = trial_overlay(
             {
-                "retry": {
-                    "enabled": False,
-                    "modelFallback": False,
-                    "usageAwareFallback": False,
-                },
                 "compaction": {"enabled": False},
                 "async": {"printWake": False},
             }
         )
+        overlay["retry"] = {"enabled": False, **overlay["retry"]}
         (work / "overlay.json").write_text(json.dumps(overlay), encoding="utf-8")
         with closing(sandbox.Broker(model, scratch / "broker.log")) as broker:
             price = broker.prices[model]
@@ -363,11 +352,7 @@ def run_paid(lines, tasks, model, budget):
                 msg = "cannot enforce a cost cap without a positive broker output price"
                 raise ValueError(msg)
 
-            def call(prompt, remaining):
-                return call_model(
-                    prompt, remaining, model=model, jail=jail, broker=broker
-                )
-
+            call = partial(call_model, model=model, jail=jail, broker=broker)
             return evaluate(lines, tasks, budget, call)
 
 

@@ -40,6 +40,7 @@ from evalfile import (
     project_guidance_id,
 )
 from guidance import (
+    PROJECT_RULES,
     Arm,
     arm_key,
     arm_source,
@@ -56,7 +57,7 @@ from guidance import (
     target_markers,
     trial_overlay,
 )
-from trial_sessions import session_metrics
+from trial_sessions import json_events, session_metrics
 from workspace import (
     Box,
     Guidance,
@@ -154,9 +155,9 @@ class Runner:
         if self.repo is not None:
             self.guarded.append(self.repo)
         self.artifacts = (out.resolve(), *([ledger.path.parent] if ledger else []))
-        self.before = guard_snapshot(self.guarded, artifacts=self.artifacts)
-        self.spent_before = ledger.total() if ledger else Decimal(0)
         self.isolation: Isolation | None = None
+        self.before = self.snapshot()
+        self.spent_before = ledger.total() if ledger else Decimal(0)
         self.batch: str | None = (
             None  # the registered held-out batch this invocation runs
         )
@@ -202,7 +203,7 @@ class Runner:
     def snapshot(self) -> dict[str, str]:
         """The guarded files now; in the sandbox without the approvals and held-out batches
         beside an eval file, which runs never read, including batches drafted meanwhile."""
-        skip = batch_artifacts(self.guarded) if self.isolation is not None else []
+        skip = batch_artifacts(self.guarded) if self.isolation is not None else ()
         return guard_snapshot(self.guarded, artifacts=self.artifacts, exclude=skip)
 
     def affords(self, cap: Decimal) -> bool:
@@ -229,13 +230,12 @@ class Runner:
                     if ticket is not None:
                         self.active += 1
                         return ticket
-                    if refused := self.ledger.refusal(self.invocation):
-                        self.stopped = refused
-                        self.lock.notify_all()
-                        return None
-                    if self.active == 0:
+                    refused = self.ledger.refusal(self.invocation)
+                    if not refused and self.active == 0:
                         left = self.budget - self.ledger.total()
-                        self.stopped = short_budget(left, cap)
+                        refused = short_budget(left, cap)
+                    if refused:
+                        self.stopped = refused
                         self.lock.notify_all()
                         return None
                 self.lock.wait()  # charge() settles a run and frees a worker
@@ -247,15 +247,17 @@ class Runner:
             self.lock.notify_all()
 
     def session_may_start(self) -> bool:
-        """At dispatch: the plan is still the newest approval and, for a held-out batch's
-        full run, this invocation holds the claim (taken by its first session), checked in
-        one transaction; False, after stopping, otherwise."""
+        """Require a paid ledger at dispatch. In one transaction check that the plan is
+        still the newest approval and, for a held-out batch's full run, this invocation
+        holds the claim (taken by its first session). Stop and return False on refusal."""
         with self.lock:
-            if self.ledger is None:
-                return True
-            with closing(state.connect(self.ledger.path)) as db:
+            ledger = self.ledger
+            if ledger is None:
+                msg = "session dispatch requires an approved plan ledger"
+                raise RuntimeError(msg)
+            with closing(state.connect(ledger.path)) as db:
                 refused = state.dispatch(
-                    db, self.ledger.plan_id, self.full_run, self.invocation
+                    db, ledger.plan_id, self.full_run, self.invocation
                 )
             if refused is None:
                 return True
@@ -274,7 +276,7 @@ class Runner:
             after = self.snapshot()
             changed = sorted(
                 k
-                for k in set(self.before) | set(after)
+                for k in self.before.keys() | after.keys()
                 if self.before.get(k) != after.get(k)
             )
             if changed:
@@ -322,11 +324,8 @@ class Runner:
                 f"omp RPC state probe exited {probe.returncode}: {probe.stderr.strip()}"
             )
             raise ValueError(msg)
-        for line in probe.stdout.splitlines():
-            try:
-                response = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # Startup diagnostics can be plain text.
+        # Startup diagnostics can be plain text.
+        for response in json_events(probe.stdout.splitlines()):
             if response.get("id") != "state":
                 continue
             if not response.get("success"):
@@ -351,7 +350,7 @@ class Runner:
         """A trigger probe offers only read-only tools; refuse one that would offer another."""
         state = self.rpc_state(box, session, READ_ONLY_TOOLS)
         names = sorted(str(t.get("name")) for t in state.get("dumpTools") or [])
-        if not names or set(names) - set(READ_ONLY_TOOLS):
+        if not names or any(name not in READ_ONLY_TOOLS for name in names):
             msg = f"a trigger probe would offer {names or 'no tools'}; only {', '.join(READ_ONLY_TOOLS)} may run"
             raise ValueError(msg)
 
@@ -409,6 +408,17 @@ class Runner:
             self.stop(f"the credential broker failed: {broker.failure}")
             return grant.cap
         return grant.spent
+
+    def settle_run(
+        self, box: Box | None, work: Path | None, cost: Decimal, ticket: int | None
+    ) -> None:
+        """Revoke the bearer and remove the trial copy before releasing its budget."""
+        try:
+            cost = max(cost, self.revoke(box))
+            cleanup_run_work(work)
+        finally:
+            if ticket is not None:
+                self.charge(cost, ticket)
 
     def budget_line(self) -> str:
         if self.ledger is None:
@@ -487,11 +497,11 @@ class Isolation:
         if inside.returncode != 0:
             msg = f"omp skill list in the sandbox exited {inside.returncode}: {inside.stderr.strip()[-2000:]}"
             raise sandbox.Unavailable(msg)
-        names = [
+        host_names, inside_names = (
             {s["name"] for s in json.loads(out).get("skills", [])}
             for out in (host.stdout, inside.stdout)
-        ]
-        if missing := sorted(names[0] - names[1]):
+        )
+        if missing := sorted(host_names - inside_names):
             msg = (
                 f"the sandbox hides skills your sessions list: {', '.join(missing)}; "
                 "expose their directories with --sandbox-ro"
@@ -666,22 +676,34 @@ class Plan:
             shutil.rmtree(self.project_guidance, ignore_errors=True)
             freeze_project_guidance(self.project_guidance, args.target, context)
             self.project_guidance_id = project_guidance_id(self.project_guidance)
-        self.references: list[Path] = []
-        owned: list[tuple[str, str]] = []
+        owned: list[tuple[Path, tuple[str, str]]] = []
         if context is None:
-            self.references = references(self.name, args.target, common.AGENT_DIR)
-            owned = [owner(p, common.AGENT_DIR) for p in self.references]
-        if context is None and self.project_guidance is not None:
-            root = self.project_guidance
-            project = references(
-                self.name, args.target, root / ".omp", [root / "AGENTS.md", root / "CLAUDE.md"]
-            )  # fmt: skip
-            self.references += project
-            owned += [owner(p, root / ".omp") for p in project]
+            agent = common.AGENT_DIR
+            owned.extend(
+                (ref, owner(ref, agent))
+                for ref in references(self.name, args.target, agent)
+            )
+            if self.project_guidance is not None:
+                root = self.project_guidance
+                agent = root / ".omp"
+                owned.extend(
+                    (ref, owner(ref, agent))
+                    for ref in references(
+                        self.name,
+                        args.target,
+                        agent,
+                        [root / "AGENTS.md", root / "CLAUDE.md"],
+                    )
+                )
+        self.references = [ref for ref, _ in owned]
         hide = args.hide_references
-        self.hide_skills = tuple(sorted({n for k, n in owned if hide and k == "skill"}))
-        self.hide_rules = tuple(sorted({n for k, n in owned if hide and k == "rule"}))
-        for ref, (kind, _) in zip(self.references, owned, strict=True):
+        self.hide_skills = tuple(
+            sorted({n for _, (k, n) in owned if hide and k == "skill"})
+        )
+        self.hide_rules = tuple(
+            sorted({n for _, (k, n) in owned if hide and k == "rule"})
+        )
+        for ref, (kind, _) in owned:
             hidden = hide and kind in ("skill", "rule")
             print(
                 f"note: {ref} links to {self.name}; "
@@ -791,7 +813,7 @@ class Plan:
         found = [
             r["path"] for r in json.loads(res.stdout or "[]") if r["name"] == self.name
         ]
-        mine = str(work / ".omp/rules" / f"{self.name}.md")
+        mine = str(work / PROJECT_RULES / f"{self.name}.md")
         want = [mine] if source is not None and is_triggered_rule(source) else []
         if found != want:
             msg = f"rule {self.name}: registered {found or 'nothing'}, expected {want or 'nothing'}"
@@ -811,9 +833,12 @@ def stand_in_commands(case: dict, eval_set: Path) -> dict[str, str]:
                 if p.is_file() and os.access(p, os.X_OK)
             )
         else:
-            tools = list(STAND_INS[entry])
+            tools = STAND_INS[entry]
+        if not tools:
+            continue
+        directory = stand_in_name(entry)
         for tool in tools:
-            owner.setdefault(tool, stand_in_name(entry))
+            owner.setdefault(tool, directory)
     return owner
 
 
@@ -942,10 +967,14 @@ def run_one(
     args = runner.args
     run_dir = runner.out / "runs" / ev["id"] / f"{arm_key(arm, '-')}-{rep}"
     meta = {"eval": ev["id"], "arm": arm, "rep": rep}
-    cap = Decimal(0) if args.dry_run else args.max_cost
-    ticket = None if args.dry_run else runner.admit(cap)
-    if not args.dry_run and ticket is None:
-        return {**meta, "status": f"skipped: {runner.stopped}"}
+    if args.dry_run:
+        cap = Decimal(0)
+        ticket = None
+    else:
+        cap = args.max_cost
+        ticket = runner.admit(cap)
+        if ticket is None:
+            return {**meta, "status": f"skipped: {runner.stopped}"}
     work = None
     box = None
     cost = Decimal(0)
@@ -970,7 +999,7 @@ def run_one(
         )
         max_time = str(ev.get("max_time", RUN_MAX_TIME))
         start = time.time()
-        prior = list(ev.get("prior_prompts", []))
+        prior = ev.get("prior_prompts", ())
         exit_code = runner.capture(
             [*prior, prompt], box, run_dir, OmpLimits(max_time, cap)
         )
@@ -1000,9 +1029,8 @@ def run_one(
             **metrics,
         }
         # report.py reads a number; the exact cost is in the plan's ledger
-        (run_dir / "metrics.json").write_text(
-            json.dumps({**metrics, "cost": float(cost)}, indent=2)
-        )
+        metrics["cost"] = float(cost)
+        (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
         say(
             f"{ev['id']} {arm} #{rep}: exit {exit_code}, ${cost:.2f}, {metrics['seconds']}s, checks {tally(checks)}"
             + (", touched the target's files" if metrics["touched_target"] else "")
@@ -1016,12 +1044,7 @@ def run_one(
             "undecided": sum(c["passed"] is None for c in checks),
         }
     finally:
-        try:
-            cost = max(cost, runner.revoke(box))
-            cleanup_run_work(work)
-        finally:
-            if ticket is not None:
-                runner.charge(cost, ticket)
+        runner.settle_run(box, work, cost, ticket)
 
 
 def checks_line(out: Path, results: list[dict]) -> str:

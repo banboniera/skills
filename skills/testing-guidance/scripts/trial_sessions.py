@@ -30,19 +30,23 @@ def assistant_model(message: dict) -> str | None:
 
 def observed_models(runs: list[dict]) -> list[str]:
     return sorted(
-        {model for run in runs for model in (run.get("models") or ["unknown"])}
+        {model for run in runs for model in (run.get("models") or ("unknown",))}
     )
+
+
+def has_one_known_model(models: list[str]) -> bool:
+    return len(models) == 1 and models[0] != "unknown"
 
 
 def metric_blocker(runs: list[dict]) -> str | None:
     if not runs or any(run["status"] != "done" for run in runs):
         return "not all planned runs finished"
-    if any(run.get("exit_code", 0) for run in runs):
+    if any(run.get("exit_code") for run in runs):
         return "a session exited nonzero"
     if any(run.get("undecided") for run in runs):
         return "a check could not decide (exit 125 or a timeout)"
     models = observed_models(runs)
-    if len(models) != 1 or models[0] == "unknown":
+    if not has_one_known_model(models):
         return f"mixed/unknown models ({', '.join(models)})"
     return None
 
@@ -75,31 +79,32 @@ class SessionMetrics:
     def record_session(self, file: Path, *, main: bool) -> None:
         pending: dict[str, tuple[str, str]] = {}
         for entry in json_events(file.read_text().splitlines()):
-            if entry.get("type") == "model_usage":
+            event_type = entry.get("type")
+            if event_type == "model_usage":
                 self.cost += dollars(
                     ((entry.get("usage") or {}).get("cost") or {}).get("total") or 0
                 )
-            message = entry.get("message") if entry.get("type") == "message" else None
+                continue
+            if event_type != "message":
+                continue
+            message = entry.get("message")
             if not isinstance(message, dict):
                 continue
             raw = message.get("content")
             content = raw if isinstance(raw, list) else []
             role = message.get("role")
-            if role == "user" and main:
-                self.users.append(
-                    "".join(
-                        c.get("text", "") for c in content if c.get("type") == "text"
-                    )
-                )
-            if (
-                main
-                and role == "toolResult"
-                and (read := successful_read(message, pending))
-            ):
-                scheme, loaded = read
-                self.loads[scheme].add(loaded)
             if role == "assistant":
                 self.record_assistant(message, content, pending, main=main)
+            elif main:
+                if role == "user":
+                    self.users.append(
+                        "".join(
+                            c.get("text", "") for c in content if c.get("type") == "text"
+                        )
+                    )
+                elif role == "toolResult" and (read := successful_read(message, pending)):
+                    scheme, loaded = read
+                    self.loads[scheme].add(loaded)
 
     def record_assistant(
         self, message: dict, content: list[dict], pending: dict, *, main: bool

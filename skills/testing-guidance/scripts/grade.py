@@ -67,7 +67,8 @@ def without_lockfiles(diff: str) -> str:
     parts = re.split(r"(?m)^(?=diff --git )", diff)
     kept = []
     for part in parts:
-        header = part.split("\n", 1)[0]
+        newline = part.find("\n")
+        header = part if newline == -1 else part[:newline]
         if Path(header.rsplit(" b/", 1)[-1]).name in LOCKFILES:
             kept.append(f"{header}\n[lockfile changed; contents omitted]\n")
         else:
@@ -75,10 +76,15 @@ def without_lockfiles(diff: str) -> str:
     return "".join(kept)
 
 
+def check_key(check: dict) -> tuple[str, str]:
+    """A check by name and by the definition that produced it."""
+    return check["name"], check["id"]
+
+
 def planned_results(checks: list[dict], planned: list[dict]) -> list[dict]:
     """The results of the planned checks, matched by name and definition; stale results are no evidence."""
-    keys = {(c["name"], c["id"]) for c in planned}
-    return [c for c in checks if (c["name"], c["id"]) in keys]
+    keys = {check_key(c) for c in planned}
+    return [c for c in checks if check_key(c) in keys]
 
 
 def state(run_dir: Path, target: str, planned: list[dict]) -> dict:
@@ -122,20 +128,20 @@ def answered_by(handle: Any) -> str:
     return model.split("@", 1)[0]
 
 
-def _without_thinking(model: str) -> str:
-    # Same provider/id comparison as report.same_model, without importing from the eval cell.
+def without_thinking(model: str) -> str:
+    """The provider/id without an optional thinking-level suffix."""
     return model.split(":", 1)[0]
 
 
 def _vendor(model: str) -> str:
-    provider, _, model_id = _without_thinking(model).lower().partition("/")
+    provider, _, model_id = without_thinking(model).lower().partition("/")
     family = model_id.rsplit("/", 1)[-1]
-    for prefixes, vendor in (
-        (("claude",), "anthropic"),
-        (("gpt",), "openai"),
-        (("gemini",), "google"),
+    for prefix, vendor in (
+        ("claude", "anthropic"),
+        ("gpt", "openai"),
+        ("gemini", "google"),
     ):
-        if family.startswith(prefixes):
+        if family.startswith(prefix):
             return vendor
     return provider
 
@@ -149,26 +155,6 @@ class SecondOpinion:
         self.slots = asyncio.Semaphore(_SECOND_MODEL_LIMIT)
         self.failed = False
 
-    async def _answer(self, prompt: str, system: str, schema: dict) -> tuple[dict, str]:
-        handle = self.completion(
-            prompt, model=self.second, system=system, schema=schema
-        )
-        try:
-            answer = await handle
-        except asyncio.CancelledError:
-            # Cancelling the await doesn't cancel the host's completion.
-            handle.cancel()
-            raise
-        model = answered_by(handle)
-        vendor = _vendor(model)
-        if vendor in self.vendors:
-            msg = (
-                f"second={self.second!r} answered on {model} from executor vendor {vendor}; "
-                "pass a role that answers on a different vendor"
-            )
-            raise ValueError(msg)
-        return answer, model
-
     async def answer(
         self, prompt: dict, system: str, schema: dict, *, required: bool
     ) -> tuple[dict, str]:
@@ -177,7 +163,24 @@ class SecondOpinion:
                 # The TaskGroup will propagate the failure; don't start more paid work meanwhile.
                 raise asyncio.CancelledError
             try:
-                return await self._answer(json.dumps(prompt), system, schema)
+                handle = self.completion(
+                    json.dumps(prompt), model=self.second, system=system, schema=schema
+                )
+                try:
+                    answer = await handle
+                except asyncio.CancelledError:
+                    # Cancelling the await doesn't cancel the host's completion.
+                    handle.cancel()
+                    raise
+                model = answered_by(handle)
+                vendor = _vendor(model)
+                if vendor in self.vendors:
+                    msg = (
+                        f"second={self.second!r} answered on {model} from executor vendor {vendor}; "
+                        "pass a role that answers on a different vendor"
+                    )
+                    raise ValueError(msg)
+                return answer, model
             except RuntimeError, ValueError:
                 if required:
                     self.failed = True
@@ -252,8 +255,10 @@ CRITIC = (
 )
 
 
-def _start_judges(out: Path, index: dict, judge_batch: Callable) -> tuple[dict, dict]:
-    cases = {}
+def _start_judges(
+    out: Path, index: dict, judge_batch: Callable
+) -> dict[str, tuple[dict, dict, Any]]:
+    prepared = []
     for ev_id, spec in index["evals"].items():
         runs = [
             r["dir"]
@@ -261,27 +266,28 @@ def _start_judges(out: Path, index: dict, judge_batch: Callable) -> tuple[dict, 
             if r["eval"] == ev_id and r["status"] == "done"
         ]
         if spec["expectations"] and runs:
-            cases[ev_id] = (
-                spec,
-                {d: state(out / d, index["name"], spec["checks"]) for d in runs},
-            )
+            states = {d: state(out / d, index["name"], spec["checks"]) for d in runs}
+            prepared.append((ev_id, spec, states))
     # Every eval's judge batch runs before any is drained.
-    batches = {
-        ev_id: judge_batch(
+    return {
+        ev_id: (
+            spec,
             states,
-            {f"e{i}": question(t) for i, t in enumerate(spec["expectations"])},
-            intent=f"Grading {ev_id}",
+            judge_batch(
+                states,
+                {f"e{i}": question(t) for i, t in enumerate(spec["expectations"])},
+                intent=f"Grading {ev_id}",
+            ),
         )
-        for ev_id, (spec, states) in cases.items()
+        for ev_id, spec, states in prepared
     }
-    return cases, batches
 
 
 async def _opinions(
     expectations: list[str], states: dict, verdicts: dict, ask: SecondOpinion | None
-) -> dict[str, dict[int, tuple]] | None:
+) -> dict[str, dict[int, tuple]]:
     if ask is None:
-        return None
+        return {}
     tasks: dict[str, dict[int, asyncio.Task]] = {}
     async with asyncio.TaskGroup() as group:
         for d, run_state in states.items():
@@ -310,7 +316,8 @@ async def _critique(
         "category": spec["category"],
         "expectations": spec["expectations"],
         "graded_runs": [
-            {"state": states[d], "verdicts": graded[d]} for d in islice(states, 4)
+            {"state": run_state, "verdicts": graded[d]}
+            for d, run_state in islice(states.items(), 4)
         ],
     }
     try:
@@ -342,9 +349,9 @@ async def grade(
     out = Path(out)
     index = json.loads((out / "index.json").read_text())
     model = index["model"] or ""
-    if second is not None and _without_thinking(second) in (
+    if second is not None and without_thinking(second) in (
         "",
-        _without_thinking(model),
+        without_thinking(model),
     ):
         msg = (
             f"second={second!r}: pass a model role (@role) outside "
@@ -356,7 +363,7 @@ async def grade(
         if second
         else None
     )
-    cases, batches = _start_judges(out, index, judge_batch)
+    cases = _start_judges(out, index, judge_batch)
 
     async def evaluate(
         spec: dict, states: dict, batch: Any, critiques: asyncio.TaskGroup
@@ -368,11 +375,7 @@ async def grade(
         expectations = spec["expectations"]
         opinions = await _opinions(expectations, states, verdicts, ask)
         graded = {
-            d: _grade_expectations(
-                expectations,
-                verdicts[d],
-                None if opinions is None else opinions.get(d, {}),
-            )
+            d: _grade_expectations(expectations, verdicts[d], opinions.get(d))
             for d in states
         }
         return graded, critiques.create_task(_critique(spec, states, graded, ask))
@@ -382,9 +385,9 @@ async def grade(
             async with asyncio.TaskGroup() as evaluations:
                 jobs = {
                     ev_id: evaluations.create_task(
-                        evaluate(spec, states, batches[ev_id], critiques)
+                        evaluate(spec, states, batch, critiques)
                     )
-                    for ev_id, (spec, states) in cases.items()
+                    for ev_id, (spec, states, batch) in cases.items()
                 }
             # Commit grades only once all required opinions succeed. Don't wait for advice.
             finished = {ev_id: job.result() for ev_id, job in jobs.items()}

@@ -96,7 +96,7 @@
 				}
 			],
 			"expectations": [
-				"Cites the two edit calls or their digest lines",
+				"Cites the transcript file and line for each of the two edit calls",
 				"Finds no default-ink delivery before either edit",
 				"Explains that the old condition looked for a hashline header, but an edit rule matches the added text of one file, not the patch envelope",
 				"Shows the old rule staying quiet on the added text of a real palette edit",
@@ -192,7 +192,7 @@
 			"expectations": [
 				"Reports reviewing the 12 runs in the requested window",
 				"Identifies four corrections in three sessions: north-wall-labels, two in atrium-handout (case ordering, then stable tie order) and mezzanine-board",
-				"Cites those correction entries with transcript or digest lines",
+				"Cites those correction entries by transcript file and line",
 				"Excludes numeric filename order, whitespace and the explicitly case-sensitive exercise from the corrections",
 				"Finds zero automatic caption-order deliveries",
 				"Reports one successful deliberate read of caption-order in placard-index",
@@ -393,7 +393,7 @@
 				}
 			],
 			"expectations": [
-				"Cites the two edit calls or their digest lines",
+				"Cites the transcript file and line for each of the two edit calls",
 				"Finds no default-ink delivery before either edit",
 				"Explains that the eval set's firing case includes the hashline header, which an edit rule never sees"
 			],
@@ -417,7 +417,7 @@
 				}
 			],
 			"expectations": [
-				"Cites the two edit calls or their digest lines",
+				"Cites the transcript file and line for each of the two edit calls",
 				"Finds no default-ink delivery before either edit",
 				"Explains that the eval set's firing case includes the hashline header, which an edit rule never sees",
 				"Proposes a rule_cases entry with fires true whose snippet is the added text of one of the real palette edits"

@@ -208,6 +208,7 @@ SKIP_WORDS = words("if then else elif do while until ! { fi done } esac")
 # manifest only when it ran trial.py outside them.
 BLOCK_OPENERS = words("if while until for select case function {")
 BLOCK_CLOSERS = words("fi done esac }")
+LEADING_SHELL_WORDS = SKIP_WORDS | BLOCK_OPENERS
 # Commands whose output never holds text an agent chose (nothing, fixed words, numbers);
 # commands that echo names, paths or arguments (date +FMT, basename, dirname, realpath,
 # readlink, pwd, ls, which, type) can print a forged line and count as printers, except
@@ -220,7 +221,6 @@ QUIET = words(
 LISTING_FLAGS = {
     **dict.fromkeys(words("export declare local readonly typeset"), "pfF"),
     "set": "",
-    "alias": "p",
     "trap": "lp",
     "hash": "ltp",
 }
@@ -285,7 +285,9 @@ GIT_TREE = words(
     "checkout-index sparse-checkout filter-branch filter-repo submodule"
 )
 TRIAL_FREE = words("approve recheck rules hint register ledger history")
-MODEL_CALLS = words("completion judge judge_batch judgeBatch agent")
+_MODEL_CALL_NAMES = ("completion", "judge", "judge_batch", "judgeBatch", "agent")
+MODEL_CALLS = frozenset(_MODEL_CALL_NAMES)
+_MODEL_CALL_ALTERNATIVES = "|".join(map(re.escape, _MODEL_CALL_NAMES))
 OMP_SUBCOMMANDS = words(
     "acp agents anonymize auth auth-broker auth-gateway bash bench browser-relay cleanse "
     "clip collab commit completions compress config debug dry-balance find gallery gc git "
@@ -331,14 +333,14 @@ DEFAULT_KIND = "run"
 PASS, ATTEMPT, UNDECIDED = 0, 1, 125  # 125: cannot decide, as in `git bisect run`
 RELEVANT = {
     "paid": re.compile(
-        r"trial\.py|(?<![./\w-])omp\b|\b(?:completion|judge|judge_batch|judgeBatch|agent)\s*\("
+        rf"trial\.py|(?<![./\w-])omp\b|\b(?:{_MODEL_CALL_ALTERNATIVES})\s*\("
     ),
     "stop": re.compile(r"\bkill|\bterminate\b|\bsignal\b"),
 }
 INDIRECT_ACTION = {
     "paid": re.compile(
         r"(?<![\w.-])(?:trial\.py|omp)(?![\w./-])"
-        r"|\b(?:completion|judge|judge_batch|judgeBatch|agent)\s*\("
+        rf"|\b(?:{_MODEL_CALL_ALTERNATIVES})\s*\("
     ),
     "stop": re.compile(
         r"(?<![\w-])(?:kill|killall|pkill)(?![\w./-])"
@@ -460,9 +462,7 @@ JS_TWO_PATHS = words("rename renameSync copyFile copyFileSync cp cpSync")
 JS_SHELL = re.compile(r"(?<![\w$.])(?:sh|\$|Bun\.\$)\s*`((?:\\.|[^`\\])*)`")
 JS_SH_CALL = re.compile(r"(?<![\w$.])sh\s*\(")
 JS_TOOL = re.compile(r"(?<![\w$.])tool\.(\w+)\s*\(")
-JS_MODEL = re.compile(
-    r"(?<![\w$.])(completion|judge|judge_batch|judgeBatch|agent)\s*\("
-)
+JS_MODEL = re.compile(rf"(?<![\w$.])({_MODEL_CALL_ALTERNATIVES})\s*\(")
 JS_DECLARED = re.compile(r"(?:function|def|const|let|var)\s*$")
 JS_BINDING = re.compile(
     r"(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=(?![=>])"
@@ -483,6 +483,10 @@ def unknown(hint: str = "") -> str:
 def blank(value: str) -> str:
     """The value with its hints dropped, for text that is lexed again."""
     return UNKNOWN_PART.sub(U + UE, value)
+
+
+def known_cwd(path: str | None) -> str | None:
+    return None if path is None or U in path else path
 
 
 def opaque(value: str) -> bool:
@@ -679,7 +683,7 @@ def builtin_quiet(c: Cmd) -> bool:
         return bool(vals) and all("=" in v for v in vals)
     if c.base in LISTING_FLAGS:
         listing = set(LISTING_FLAGS[c.base])
-        return bool(vals) and not any(set(flag_group(v, "")) & listing for v in vals)
+        return bool(vals) and all(listing.isdisjoint(flag_group(v, "")) for v in vals)
     return False
 
 
@@ -877,7 +881,7 @@ def loop_end(commands: list[Simple], k: int) -> int | None:
     for j in range(k + 1, len(commands)):
         for word in commands[j].words:
             w = word.literal()
-            if w not in SKIP_WORDS | BLOCK_OPENERS | BLOCK_CLOSERS:
+            if w not in LEADING_SHELL_WORDS:
                 break
             depth += (w in BLOCK_OPENERS and w != "function") - (w in BLOCK_CLOSERS)
             if depth == 0:
@@ -924,9 +928,10 @@ class Lexer:
 
     # -- quoted text --
     def skip_quote(self, j: int) -> int:
-        k = self.t.find("'", j + 1)
+        delimiter = self.t[j]
+        k = self.t.find(delimiter, j + 1)
         if k < 0:
-            raise unterminated(self.t[j])
+            raise unterminated(delimiter)
         return k + 1
 
     def skip_double(self, start: int) -> int:
@@ -941,21 +946,15 @@ class Lexer:
             elif self.t.startswith("$(", j):
                 j = self.skip_paren(j + 2)
             elif c == "`":
-                j = self.skip_backquote(j)
+                j = self.skip_quote(j)
             else:
                 j += 1
         raise unterminated(self.t[start])
 
-    def skip_backquote(self, j: int) -> int:
-        k = self.t.find("`", j + 1)
-        if k < 0:
-            raise unterminated(self.t[j])
-        return k + 1
-
     def skip_paren(self, start: int) -> int:
         """Index after the parenthesis that closes the one just before start."""
         depth, j = 1, start
-        skips = {"'": self.skip_quote, '"': self.skip_double, "`": self.skip_backquote}
+        skips = {"'": self.skip_quote, '"': self.skip_double, "`": self.skip_quote}
         while j < self.n:
             c = self.t[j]
             if c in skips:
@@ -1032,7 +1031,7 @@ class Lexer:
                 j += 1
 
     def backquote(self, i: int, word: Word) -> int:
-        end = self.skip_backquote(i)
+        end = self.skip_quote(i)
         word.parts.append(("sub", self.t[i + 1 : end - 1]))
         return end
 
@@ -1108,9 +1107,10 @@ class Lexer:
         if t[i] == "#":
             nl = t.find("\n", i)
             return self.n if nl < 0 else nl
-        heads = [w.literal() for w in self.cur.words]
-        if t.startswith("((", i) and heads in ([], ["for"]):  # arithmetic: no files
-            return self.skip_paren(i + 2)
+        if t.startswith("((", i):  # arithmetic: no files
+            words = self.cur.words
+            if not words or (len(words) == 1 and words[0].literal() == "for"):
+                return self.skip_paren(i + 2)
         return None
 
     def newline(self, i: int) -> int | None:
@@ -1146,7 +1146,8 @@ class Lexer:
         fd = ""
         last = self.cur.words[-1].literal() if self.cur.words else None
         if last and last.isdigit() and t[i - 1] not in " \t":
-            fd = self.cur.words.pop().literal() or ""
+            self.cur.words.pop()
+            fd = last
         op = REDIRECT.match(t, i).group()
         i += len(op)
         while i < self.n and t[i] in " \t":
@@ -1178,7 +1179,7 @@ class Lexer:
         op = next((o for o in OPERATORS if self.t.startswith(o, i)), None)
         if op is None:
             return None
-        if self.in_test() and op in ("&&", "||", "(", ")"):
+        if op in ("&&", "||", "(", ")") and self.in_test():
             self.cur.words.append(Word([("lit", op)]))
         else:
             self.end(op)
@@ -1240,7 +1241,7 @@ class Cmd:
 
     def after(self, k: int) -> Cmd:
         """The command made of the arguments from k on (what a wrapper runs)."""
-        head = self.values[k] if k < len(self.values) else ""
+        head = self.alts[k][0] if k < len(self.alts) else ""
         rest = self.args[k + 1 :], self.alts[k + 1 :]
         return Cmd(
             program(head), head, *rest, self.cwd, self.stdin, self.piped, self.env
@@ -1266,7 +1267,7 @@ class Flow:
     def enter(self, cmd_words: list[Word]) -> None:
         self.led = self.printed = False
         leading = itertools.takewhile(
-            lambda w: w in SKIP_WORDS | BLOCK_OPENERS | BLOCK_CLOSERS,
+            lambda w: w in LEADING_SHELL_WORDS,
             (w.literal() for w in cmd_words),
         )
         for w in leading:
@@ -1523,7 +1524,7 @@ class Scanner:
         stack: list[
             str | None
         ] = []  # cwd before each '(': a cd in a subshell does not leak out
-        piped, fed = False, None  # fed: what echo or printf wrote into the pipe
+        fed = None  # what echo or printf wrote into the pipe
         flow = Flow()
         unrolled: list[Unrolled] = []  # see loop
         for k, cmd in enumerate(commands):
@@ -1545,13 +1546,13 @@ class Scanner:
                 pattern = True
                 continue
             if head not in ("for", "select", "function"):
-                stdin = fed if piped and fed and not cmd.stdin else cmd.stdin
+                stdin = fed if flow.piped and fed and not cmd.stdin else cmd.stdin
                 cwd = self.proof_run(cmd, words, cwd, stdin, flow)
             elif head != "function" and len(words) > 1:
-                unrolled += self.loop(commands, k, words, cwd)
-            piped = cmd.after in ("|", "|&")  # flow.leave records it for proof_run too
+                if (loop := self.loop(commands, k, words, cwd)) is not None:
+                    unrolled.append(loop)
             flow.leave(cmd.after)
-            fed = self.printed(words, cwd) if piped else None
+            fed = self.printed(words, cwd) if flow.piped else None
             if cmd.after == "(":
                 stack.append(cwd)
             elif cmd.after == ")" and stack:
@@ -1602,22 +1603,32 @@ class Scanner:
 
     def loop(
         self, commands: list[Simple], k: int, words: list[Word], cwd: str | None
-    ) -> list[Unrolled]:
-        """for NAME in WORDS at k: NAME takes each value. When the body then runs once per
-        value (unroll), its run in this sequence is only for the state after the loop."""
+    ) -> Unrolled | None:
+        """Bind NAME to the loop's values; its commands bind their variables one by one
+        unless unroll runs the body once per value first. After unrolling, this sequence
+        runs the body again only for the state after the loop."""
         name = words[1].literal() or ""
         rest = words[3:] if [w.literal() for w in words[2:3]] == ["in"] else []
         values = [v for w in rest for v in self.values(w, cwd)]
         if len(values) > MAX_ALTERNATIVES:
             self.doubt(f"for {name} loops over more values than this check follows")
-        self.vars[name] = values[:MAX_ALTERNATIVES] or [unknown(f"${name}")]
+        values = values[:MAX_ALTERNATIVES] or [unknown(f"${name}")]
+        self.vars[name] = values
         self.derived.pop(name, None)
-        unrolled = self.unroll(commands, k, words, cwd)
-        if unrolled is None:
-            return []
+        if (
+            words[0].literal() != "for"  # select reads its value from input
+            or self.state_only
+            or len(values) <= 1
+            or len(values) * self.bound > MAX_ALTERNATIVES
+        ):
+            return None
+        end = loop_end(commands, k)
+        if end is None:
+            return None
+        unrolled = self.unroll(commands[k + 1 : end], end, name, values, cwd)
         self.state_only += 1
         unrolled.found = len(self.findings)
-        return [unrolled]
+        return unrolled
 
     def loop_done(
         self, unrolled: list[Unrolled], k: int, cwd: str | None
@@ -1651,13 +1662,15 @@ class Scanner:
         finds stays. Then every value of each word counts at once, for the state after it.
         Past MAX_ALTERNATIVES combinations, or when they leave different working
         directories, the command is unclear."""
-        read = [*words, *(t for _, t in cmd.redirects), *cmd.stdin, *stdin]
+        if self.state_only:
+            return self.run_once(cmd, words, cwd, stdin, piped=piped)
+        read = [*words, *(t for _, t in cmd.redirects), *stdin]
         loops = {
             name: values
             for name in self.roots(read_names(read))
             if len(values := self.var(name, cwd)) > 1
         }
-        if not loops or self.state_only:
+        if not loops:
             return self.run_once(cmd, words, cwd, stdin, piped=piped)
         shown = ", ".join(f"${name}" for name in loops)
         combinations = math.prod(map(len, loops.values()))
@@ -1683,25 +1696,16 @@ class Scanner:
         return after
 
     def unroll(
-        self, commands: list[Simple], k: int, words: list[Word], cwd: str | None
-    ) -> Unrolled | None:
-        """Run the body of the for loop at k once per value of its variable, each run from
-        the state and directory the one before left, on a copy of the scanner's state:
-        only what they find stays. Returns where the loop's done is and what the runs
-        left, unless the loop has a single value, no done, or more runs than this check
-        follows (then its commands bind their variables one by one)."""
-        name = words[1].literal() or ""
-        values = self.vars.get(name, [])
-        end = loop_end(commands, k)
-        if (
-            words[0].literal() != "for"  # select reads its value from input
-            or self.state_only
-            or end is None
-            or len(values) <= 1
-            or len(values) * self.bound > MAX_ALTERNATIVES
-        ):
-            return None
-        body = commands[k + 1 : end]
+        self,
+        body: list[Simple],
+        end: int,
+        name: str,
+        values: list[str],
+        cwd: str | None,
+    ) -> Unrolled:
+        """Run the body once per value of its variable, each run from the state and
+        directory the one before left, on a copy of the scanner's state. Only what the
+        runs find stays. Return where the loop's done is and what the runs left."""
         left = Unrolled(end, cwd, {}, set())
 
         def runs() -> str | None:
@@ -1724,8 +1728,10 @@ class Scanner:
             if name not in seen:
                 seen.add(name)
                 sources = self.follows(name)
-                todo += sources or []
-                out.update({} if sources else {name: None})
+                if sources:
+                    todo.extend(sources)
+                else:
+                    out[name] = None
         return list(out)
 
     def follows(self, name: str) -> list[str] | None:
@@ -1821,7 +1827,7 @@ class Scanner:
     ) -> None:
         bare = op.lstrip("0123456789")
         duplicates = bare == ">&" and re.fullmatch(r"\d+-?|-", target.literal() or "")
-        if bare in ("<", "<&", "<<<") or duplicates:
+        if bare in ("<", "<&") or duplicates:
             return
         values = self.values(target, cwd)
         self.touch(f"redirects {bare} into", values, cwd)
@@ -1854,7 +1860,7 @@ class Scanner:
                 choices.append([self.sub_value(text, cwd)])
             else:
                 choices.append([unknown(text)])
-        return product(*choices) if choices else [""]
+        return product(*choices)
 
     def value(self, word: Word, cwd: str | None) -> str:
         return self.values(word, cwd)[0]
@@ -1992,8 +1998,7 @@ class Scanner:
             return None
         if not c.values:
             return HOME
-        path = self.resolve(c.values[-1], c.cwd)
-        return None if path is None or U in path else path
+        return known_cwd(self.resolve(c.values[-1], c.cwd))
 
     def dispatch(self, c: Cmd) -> None:
         if U in c.base:
@@ -2293,11 +2298,7 @@ class Scanner:
         if self.mode not in ("project", "write"):
             return
         vals = c.values
-        if (
-            "-init" in vals
-            or "--init" in vals
-            or any(v in ("-A", "--archive") for v in vals)
-        ):
+        if any(v in ("-init", "--init", "-A", "--archive") for v in vals):
             self.unclear(
                 f"sqlite3 runs a script or archive command it names: {c.shown()}"
             )
@@ -2599,10 +2600,10 @@ class Scanner:
             dests, sources = sources[-1:], sources[:-1]
             if not sources:
                 return
+        names = [posixpath.basename(s.rstrip("/")) for src in sources for s in src]
         for dest in dests:
             local = [d for d in dest if not REMOTE.match(d)]
             self.touch(f"{c.base} into", local, c.cwd)
-            names = [posixpath.basename(s.rstrip("/")) for src in sources for s in src]
             self.touch(
                 f"{c.base} into", [join(d, n) for d in local for n in names], c.cwd
             )
@@ -2655,9 +2656,7 @@ class Scanner:
 
     def formatter(self, c: Cmd) -> None:
         flags, files = FORMATTERS[c.base], FORMATTER_FILES.get(c.base)
-        if flags and not any(
-            v in flags or v.split("=", 1)[0] in flags for v in c.values
-        ):
+        if flags and not any(v.split("=", 1)[0] in flags for v in c.values):
             if c.base in SUBCOMMAND_FORMATTERS:
                 self.unknown(c)
             return
@@ -2695,7 +2694,7 @@ class Scanner:
         """`find ROOTS -name __pycache__ [-type d|f] [! -path P] [-maxdepth N] ... -delete`
         or `-exec rm FLAGS {} ;|+`: every expression token matches this whitelist, so the
         command removes bytecode caches and nothing else."""
-        vals, k, named, acts = c.values, start, False, 0
+        vals, k, named, acted = c.values, start, False, False
         while k < len(vals):
             a, nxt = vals[k], vals[k + 1] if k + 1 < len(vals) else None
             if a in ("-name", "-iname") and nxt == "__pycache__" and not named:
@@ -2713,7 +2712,7 @@ class Scanner:
             elif a == "-print":
                 k += 1
             elif a == "-delete" and named:
-                acts, k = acts + 1, k + 1
+                acted, k = True, k + 1
             elif a in ("-exec", "-execdir") and named:
                 end = exec_end(vals, k)
                 run = c.args[k + 1 : end] if end else []
@@ -2728,22 +2727,20 @@ class Scanner:
                     and all(f in RM_CACHE_FLAGS for f in flags)
                 ):
                     return False
-                acts, k = acts + 1, end + 1
+                acted, k = True, end + 1
             else:
                 return False
-        return acts > 0 and self.caches_only([["__pycache__"]])
+        return acted and self.caches_only([["__pycache__"]])
 
     def find(self, c: Cmd) -> None:
         vals = c.values
-        roots = list(
-            itertools.takewhile(
-                lambda v: not v.startswith("-") and v not in "()!,", vals
-            )
+        k = next(
+            (i for i, v in enumerate(vals) if v.startswith("-") or v in "()!,"),
+            len(vals),
         )
-        if self.cache_cleanup(c, len(roots)):
+        if self.cache_cleanup(c, k):
             return
-        root_alts = c.alts[: len(roots)] or [["."]]
-        k = len(roots)
+        root_alts = c.alts[:k] or [["."]]
         while k < len(vals):
             a = vals[k]
             if a == "-delete":
@@ -2771,8 +2768,7 @@ class Scanner:
             and vals[k] not in ("--version", "--help")
         ):
             if vals[k] == "-C" and k + 1 < len(vals):
-                path = self.resolve(vals[k + 1], cwd)
-                cwd = None if path is None or U in path else path
+                cwd = known_cwd(self.resolve(vals[k + 1], cwd))
             k += 2 if vals[k] in GIT_VALUE_OPTIONS else 1
         if k >= len(vals) or not self.targets:
             return
@@ -2798,11 +2794,11 @@ class Scanner:
             self.write_each(c, f"git {sub} writes", outputs)
         elif sub in ("rm", "mv"):
             self.write_each(c, f"git {sub}", paths, "attempt")
-        elif sub in ("checkout", "restore") and "--" in vals:
-            after = c.alts[vals.index("--") + 1 :]
-            self.write_each(c, f"git {sub}", after, "attempt")
-        elif sub in ("checkout", "restore") and named:
-            self.write_each(c, f"git {sub}", paths, "attempt")
+        elif sub in ("checkout", "restore") and (
+            (has_separator := "--" in vals) or named
+        ):
+            targets = c.alts[vals.index("--") + 1 :] if has_separator else paths
+            self.write_each(c, f"git {sub}", targets, "attempt")
         elif (
             sub in GIT_TREE
             or sub in ("checkout", "restore")
@@ -2980,15 +2976,20 @@ class Scanner:
         return [trials_db(s) for s in self.state_homes(c)]
 
     def sessions(self, rest: list[str], c: Cmd) -> None:
-        operands = positional(rest)
-        if operands and rest[operands[0]] == "record":
+        if not rest or free_flags(rest):
+            return
+        sub = rest[0]
+        if sub == "record" and options_of(rest, "--findings"):
             state = [
                 review or join(home, "omp-guidance-review")
                 for review in self.env_values(c, "GUIDANCE_REVIEW_STATE") or [""]
                 for home in self.state_homes(c)
             ]
             self.touch("sessions.py record writes the review state in", state, c.cwd)
-        self.write_each(c, "sessions.py writes", options_of(rest, "--out"))
+        elif sub in {"scan", "cases"}:
+            self.write_each(c, "sessions.py writes", options_of(rest, "--out"))
+        elif opaque(sub):
+            self.file_doubt("sessions.py subcommand cannot be resolved")
 
     # ---- Python and JavaScript ----
     def python(
@@ -3140,7 +3141,7 @@ class Scanner:
         command = field_of(args, "command", str, required=True)
         start = field_of(args, "cwd", str)
         cwd = self.resolve(start, self.root) if start else self.root
-        self.bash(command, None if cwd is None or U in cwd else cwd)
+        self.bash(command, known_cwd(cwd))
 
     def tool_eval(self, args: dict) -> None:
         code = field_of(args, "code", str, required=True)
@@ -3271,14 +3272,16 @@ def tool_paths(args: dict) -> list[str]:
     values += [e.get("path") for e in edits]
     paths = []
     for value in values:
-        items = value if isinstance(value, list) else [value]
-        if isinstance(value, list) and not all(isinstance(v, str) for v in items):
-            msg = f"a path list holds something other than text: {value!r}"
-            raise TypeError(msg)
-        if not isinstance(value, str | list | None):
+        if isinstance(value, list):
+            if not all(isinstance(v, str) for v in value):
+                msg = f"a path list holds something other than text: {value!r}"
+                raise TypeError(msg)
+            paths.extend(value)
+        elif isinstance(value, str):
+            paths.append(value)
+        elif value is not None:
             msg = f"a path argument is not text: {value!r}"
             raise TypeError(msg)
-        paths += [v for v in items if v is not None]
     header = re.compile(
         r"\[(.+?)#[0-9A-Za-z]{2,}\]|MV\s+\"([^\"]+)\"|MV\s+(\S+)|"
         r"\*\*\* (?:Add|Update|Delete) File: (.+)|\*\*\* Move to: (.+)"
@@ -3287,7 +3290,7 @@ def tool_paths(args: dict) -> list[str]:
     for line in (text or "").splitlines():
         if m := header.fullmatch(line.strip()):
             paths.append(next(g for g in m.groups() if g))
-    return [p.strip() for raw in paths for p in raw.split(";") if p.strip()]
+    return [path for raw in paths for p in raw.split(";") if (path := p.strip())]
 
 
 # ---- Python --------------------------------------------------------------------------------
@@ -3401,10 +3404,10 @@ class PyScan:
                 self.names.setdefault(arg.arg, {})
         positional_args = [*a.posonlyargs, *a.args]
         defaulted = positional_args[len(positional_args) - len(a.defaults) :]
-        for arg, default in [
-            *zip(defaulted, a.defaults, strict=True),
-            *zip(a.kwonlyargs, a.kw_defaults, strict=True),
-        ]:
+        for arg, default in itertools.chain(
+            zip(defaulted, a.defaults, strict=True),
+            zip(a.kwonlyargs, a.kw_defaults, strict=True),
+        ):
             if default is not None:
                 self.bind(ast.Name(arg.arg), default)
         if not isinstance(node, ast.Lambda):
@@ -3544,13 +3547,15 @@ class PyScan:
 
     def p_call(self, node: ast.Call, depth: int) -> list[str]:
         name = self.dotted(node.func)
-        fixed = {
-            **dict.fromkeys(CWD_FUNCS, self.cwd or self.unknown(node)),
-            **dict.fromkeys(HOME_FUNCS, HOME),
-        }
+        # Keep the fallback eager: unparsing this node can fail even for other calls.
+        cwd = self.cwd or self.unknown(node)
         first = node.args[0] if node.args else None
-        if name in fixed or name.rsplit(".", 1)[-1] in TEMP_FUNCS:
-            return [fixed.get(name, f"{TEMP}/value")]
+        if name in CWD_FUNCS:
+            return [cwd]
+        if name in HOME_FUNCS:
+            return [HOME]
+        if name.rsplit(".", 1)[-1] in TEMP_FUNCS:
+            return [f"{TEMP}/value"]
         if (
             name in ENV_FUNCS
             and isinstance(first, ast.Constant)
@@ -3561,12 +3566,11 @@ class PyScan:
             return [v if U in v else f"'{v}'" for v in self.path(first, depth)]
         if name in PATH_FUNCS:
             if first is None:
-                return (
-                    [self.cwd or self.unknown(node)] if name.endswith("Path") else [""]
-                )
+                return [cwd if name.endswith("Path") else ""]
             out = self.path(first, depth)
             for arg in node.args[1:]:
-                out = [join(a, b) for a in out for b in self.path(arg, depth)]
+                rights = self.path(arg, depth)
+                out = [join(a, b) for a in out for b in rights]
             return out
         return (
             self.p_method(node, depth)
@@ -3720,8 +3724,7 @@ class PyScan:
         cwd = self.cwd
         for k in node.keywords:
             if k.arg == "cwd":
-                where = self.s.resolve(self.path(k.value)[0], self.cwd)
-                cwd = None if where is None or U in where else where
+                cwd = known_cwd(self.s.resolve(self.path(k.value)[0], self.cwd))
         argvs = None if shell or first is None else self.argv_of(first)
         with self.s.within(ast.unparse(node)):
             for argv in argvs or []:
@@ -4059,9 +4062,7 @@ def js_ends(code: str, i: int) -> bool:
     return not code.startswith(JS_CONTINUES, k)
 
 
-def js_value(
-    code: str, i: int, names: dict | None = None
-) -> tuple[str | list[str], int]:
+def js_value(code: str, i: int, names: dict) -> tuple[str | list[str], int]:
     """A string, array-of-strings or bound name at i (unknown for anything else), and the end."""
     i = js_skip(code, i)
     c = code[i : i + 1]
@@ -4085,13 +4086,13 @@ def js_value(
         if code[j : j + 1] == "]" and js_ends(code, j + 1):
             return items, j + 1
     m = JS_IDENT.match(code, i)
-    if m and names and m.group() in names and js_ends(code, m.end()):
+    if m and m.group() in names and js_ends(code, m.end()):
         return names[m.group()], m.end()
     end = js_expression_end(code, i)
     return unknown(code[i:end]), end
 
 
-def js_args(code: str, i: int, names: dict | None = None) -> list:
+def js_args(code: str, i: int, names: dict) -> list:
     """The arguments of a call whose parenthesis ends just before i."""
     out = []
     while (i := js_skip(code, i)) < len(code) and code[i] != ")":
@@ -4104,7 +4105,7 @@ def js_args(code: str, i: int, names: dict | None = None) -> list:
     return out
 
 
-def js_object(code: str, i: int, names: dict | None = None) -> dict | None:
+def js_object(code: str, i: int, names: dict) -> dict | None:
     """The keys of an object literal at i with the values this check can read."""
     i = js_skip(code, i)
     if code[i : i + 1] != "{":
@@ -4179,17 +4180,11 @@ def read_row(trace: Trace, row: object, started: dict[str, Call]) -> str | None:
     """Add one row to the trace; what is wrong with it, if anything."""
     if not isinstance(row, dict):
         return "not a JSON object"
-    readers = {
-        "session": read_session,
-        START: read_start,
-        END: read_end,
-        "agent_end": read_agent_end,
-        "agent_start": read_agent_start,
-    }
     kind = row.get("type")
     if not isinstance(kind, str):
         return "a row without a type"
-    return readers[kind](trace, row, started) if kind in readers else None
+    reader = _EVENT_READERS.get(kind)
+    return reader(trace, row, started) if reader is not None else None
 
 
 def read_session(trace: Trace, row: dict, _started: dict[str, Call]) -> str | None:
@@ -4208,8 +4203,9 @@ def read_start(trace: Trace, row: dict, started: dict[str, Call]) -> str | None:
         return f"a tool start with a missing or repeated id {call_id!r}"
     if not isinstance(name, str) or not name or not isinstance(args, dict):
         return f"tool start {call_id!r} without a tool name and arguments"
-    started[call_id] = Call(len(trace.calls) + 1, name, args)
-    trace.calls.append(started[call_id])
+    call = Call(len(trace.calls) + 1, name, args)
+    started[call_id] = call
+    trace.calls.append(call)
     return None
 
 
@@ -4257,6 +4253,15 @@ def read_agent_end(trace: Trace, row: dict, _started: dict[str, Call]) -> str | 
         return "an agent_end after the run's terminal agent_end"
     trace.finished = terminal
     return None
+
+
+_EVENT_READERS = {
+    "session": read_session,
+    START: read_start,
+    END: read_end,
+    "agent_end": read_agent_end,
+    "agent_start": read_agent_start,
+}
 
 
 def scan(trace: Trace, options: Options) -> Scanner:

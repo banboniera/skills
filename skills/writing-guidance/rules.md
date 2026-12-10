@@ -51,9 +51,9 @@ runs the eval set's `rule_cases`
 ([format and limits](skill://testing-guidance/evals.md#rule-cases)): what the
 matcher would see (the added lines of one file, with its `tool` and `path`),
 which the rule must fire on, and near misses it must ignore.
-`python3 "$(realpath skill://evaluating-guidance/scripts/sessions.py)" cases`
-turns a window's real edits into such cases, each listing the rules delivered
-live, to compare offline verdicts with live delivery.
+For live evidence, use
+[trigger replay](skill://evaluating-guidance/session-analysis.md#trigger-replay)
+to extract cases from the scan bundle for the affected sessions and paths.
 `omp ttsr scan -r <rule.md> <dir>` takes one directory and skips `question`
 rules. Its hits are leads for an over-broad trigger, not a false-positive rate:
 a hit outside the rule's intent is a false positive only if an edit adds it.

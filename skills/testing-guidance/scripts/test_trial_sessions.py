@@ -6,7 +6,7 @@ from pathlib import Path
 import evalfile
 import guidance
 import trial_sessions
-from test_support import assistant, jsonl
+from test_support import assistant, jsonl, user
 
 
 def call(name: str, call_id: str = "", **args: str) -> dict:
@@ -28,24 +28,32 @@ def result(call_id: str, *, error: bool = False) -> dict:
 class Session(unittest.TestCase):
     def test_a_read_of_the_project_skill_by_its_path_is_a_load(self) -> None:
         by_path = guidance.project_read(Path(".omp/skills/pdf"), "pdf")
-        paths = {
-            "a": ".omp/skills/pdf/SKILL.md",
-            "b": "/trials/omp-trial-x/project/.omp/skills/pdf/SKILL.md:10-40",
-            "c": ".omp/skills/pdf/SKILL.md",  # failed: not loaded
-            "d": ".omp/skills/pdf-forms/SKILL.md",
-            "e": "docs/.omp/skills/pdf/README.md",
-        }
-        for ids, wanted in (
-            (("a",), ["pdf"]),
-            (("b",), ["pdf"]),
-            (("c", "d", "e"), []),
+        for reads, wanted in (
+            (((".omp/skills/pdf/SKILL.md", False),), ["pdf"]),
+            (
+                (("/trials/omp-trial-x/project/.omp/skills/pdf/SKILL.md:10-40", False),),
+                ["pdf"],
+            ),
+            (
+                (
+                    (".omp/skills/pdf/SKILL.md", True),  # failed: not loaded
+                    (".omp/skills/pdf-forms/SKILL.md", False),
+                    ("docs/.omp/skills/pdf/README.md", False),
+                ),
+                [],
+            ),
         ):
-            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as d:
+            with self.subTest(reads=reads), tempfile.TemporaryDirectory() as d:
                 jsonl(
                     Path(d) / "main.jsonl",
                     [
-                        assistant([call("read", i, path=paths[i]) for i in ids]),
-                        *(result(i, error=i == "c") for i in ids),
+                        assistant(
+                            [
+                                call("read", str(i), path=path)
+                                for i, (path, _) in enumerate(reads)
+                            ]
+                        ),
+                        *(result(str(i), error=error) for i, (_, error) in enumerate(reads)),
                     ],
                 )
                 m = trial_sessions.session_metrics(Path(d), "go", by_path=by_path)
@@ -59,13 +67,7 @@ class Session(unittest.TestCase):
                 session / "2026_main.jsonl",
                 [
                     {"type": "session"},
-                    {
-                        "type": "message",
-                        "message": {
-                            "role": "user",
-                            "content": [{"type": "text", "text": "expanded body"}],
-                        },
-                    },
+                    user("expanded body"),
                     assistant(
                         [
                             call("read", "a", path="skill://pdf/refs.md"),
@@ -115,15 +117,6 @@ class Session(unittest.TestCase):
             self.assertFalse(m["touched_target"])
 
     def test_expansion_is_judged_on_the_scored_turn(self) -> None:
-        def user(text):
-            return {
-                "type": "message",
-                "message": {
-                    "role": "user",
-                    "content": [{"type": "text", "text": text}],
-                },
-            }
-
         with tempfile.TemporaryDirectory() as d:
             session = Path(d)
             jsonl(
@@ -158,43 +151,32 @@ class Session(unittest.TestCase):
             markers = guidance.target_markers(
                 "skill", "pdf", Path(d) / "repo/skills/pdf"
             )
-            jsonl(
-                Path(d) / "s/main.jsonl",
-                [
-                    assistant(
-                        [call("bash", command="cat ~/.omp/agent/skills/pdf/SKILL.md")]
-                    )
-                ],
-            )
-            self.assertTrue(
-                trial_sessions.session_metrics(Path(d) / "s", "x", markers)[
+            for name, command, expected in (
+                ("s", "cat ~/.omp/agent/skills/pdf/SKILL.md", True),
+                ("t", "cat skills/pdf-forms/SKILL.md", False),
+            ):
+                session = Path(d) / name
+                jsonl(session / "main.jsonl", [assistant([call("bash", command=command)])])
+                actual = trial_sessions.session_metrics(session, "x", markers)[
                     "touched_target"
                 ]
-            )
-            jsonl(
-                Path(d) / "t/main.jsonl",
-                [assistant([call("bash", command="cat skills/pdf-forms/SKILL.md")])],
-            )
-            self.assertFalse(
-                trial_sessions.session_metrics(Path(d) / "t", "x", markers)[
-                    "touched_target"
-                ]
-            )
+                self.assertIs(actual, expected)
 
     def test_models_include_all_distinct_main_assistant_models_and_ignore_children(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as d:
+            session = Path(d)
             main = assistant([{"type": "text", "text": "Done."}])
             main["message"].update(provider="openai-codex", model="gpt-6.2-sol")
             switched = assistant([])
             switched["message"].update(provider="test", model="fallback")
             sub = assistant([{"type": "text", "text": "ok"}])
             sub["message"].update(provider="anthropic", model="claude-opus-5-5")
-            jsonl(Path(d) / "s/a/child.jsonl", [sub])
-            jsonl(Path(d) / "s/main.jsonl", [main, switched, main])
+            jsonl(session / "a/child.jsonl", [sub])
+            jsonl(session / "main.jsonl", [main, switched, main])
             self.assertEqual(
-                trial_sessions.session_metrics(Path(d) / "s", "x")["models"],
+                trial_sessions.session_metrics(session, "x")["models"],
                 ["openai-codex/gpt-6.2-sol", "test/fallback"],
             )
 

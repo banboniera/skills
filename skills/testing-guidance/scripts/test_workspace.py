@@ -18,10 +18,19 @@ import sandbox
 import workspace
 from common import SCRIPTS, git
 from test_runner import paid_runner
-from test_support import fixture_copy, write
+from test_support import write
 
 if TYPE_CHECKING:
     from runner import Runner
+
+
+def fixture_copy() -> Path:
+    """A trial copy of an empty fixture, committed as run_one's preflight leaves it."""
+    work = workspace.prepare_work({}, Path())
+    workspace.setup_work(
+        workspace.Box(sandbox.View(dict(os.environ), work)), {}, Path()
+    )
+    return work
 
 
 class TrialEnv(unittest.TestCase):
@@ -46,7 +55,6 @@ class Diff(unittest.TestCase):
             self.assertNotIn("+arm copy", diff)
             self.assertEqual(git(work, "diff", "--cached"), "")
             self.assertIn("+edited by agent", git(work, "diff"))
-            self.assertIn("+edited by agent", git(work, "diff", "HEAD"))
             self.assertIn(
                 "?? .omp/rules/added-by-agent.md",
                 git(work, "status", "--porcelain"),
@@ -145,8 +153,8 @@ class Guard(unittest.TestCase):
                 (agent / "skill").symlink_to(linked)
                 before = workspace.guard_snapshot([repo, agent])
                 write(repo / "a.md", "three")
-                self.assertNotEqual(before, workspace.guard_snapshot([repo, agent]))
                 after_repo = workspace.guard_snapshot([repo, agent])
+                self.assertNotEqual(before, after_repo)
                 write(linked / "SKILL.md", "changed!")
                 self.assertNotEqual(after_repo, workspace.guard_snapshot([repo, agent]))
             finally:
@@ -155,9 +163,7 @@ class Guard(unittest.TestCase):
 
 class SandboxGuard(unittest.TestCase):
     def setUp(self) -> None:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = self.root / "repo"
         self.target = write(
             self.repo / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n"
@@ -287,9 +293,7 @@ class Setup(unittest.TestCase):
 
 class ProjectGuidance(unittest.TestCase):
     def setUp(self) -> None:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = self.root / "repo"
         for rel in (
             "AGENTS.md", "CLAUDE.md", ".omp/RULES.md", ".omp/rules/style.md",
@@ -307,9 +311,6 @@ class ProjectGuidance(unittest.TestCase):
             ".omp/skills/neighbour", ".omp/skills/example", ".omp/skills/pdf",
         }  # fmt: skip
 
-    def installed(self, target: Path, context: Path | None = None) -> set[str]:
-        return {str(rel) for rel in guidance.project_guidance(target, context)}
-
     def test_every_kind_of_target_is_left_to_its_arms(self) -> None:
         cases = {
             "skill at its project path": (self.repo / ".omp/skills/example", None, {".omp/skills/example"}),
@@ -321,7 +322,10 @@ class ProjectGuidance(unittest.TestCase):
         }  # fmt: skip
         for label, (target, context, left_out) in cases.items():
             with self.subTest(label):
-                self.assertEqual(self.installed(target, context), self.every - left_out)
+                installed = {
+                    str(rel) for rel in guidance.project_guidance(target, context)
+                }
+                self.assertEqual(installed, self.every - left_out)
 
     def test_neighbours_overwrite_the_fixture_before_setup_and_join_the_fixture_commit(
         self,

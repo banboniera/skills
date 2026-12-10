@@ -8,9 +8,7 @@ from pathlib import Path
 
 class SweepTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def write(self, name, text):
         path = self.root / name
@@ -19,7 +17,7 @@ class SweepTests(unittest.TestCase):
         return path
 
     def manifest(self, name, cases, **defaults):
-        return self.write(name, json.dumps({**defaults, "evals": cases}))
+        self.write(name, json.dumps({**defaults, "evals": cases}))
 
     def cli(self, *args):
         return subprocess.run(
@@ -155,7 +153,7 @@ class SweepTests(unittest.TestCase):
             [{**good, "fixture": 1}],
         ):
             with self.subTest(evals=evals):
-                self.write(".omp/evals/topic/evals.json", json.dumps({"evals": evals}))
+                self.manifest(".omp/evals/topic/evals.json", evals)
                 result = self.cli("--old", "ask first")
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("evals.json", result.stderr)

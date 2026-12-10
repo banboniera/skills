@@ -13,15 +13,19 @@ from test_support import write
 
 
 class CaseSpec(unittest.TestCase):
-    def spec(self, case: dict, eval_set: Path) -> dict:
-        """A new invocation's spec: the hashes are cached per invocation."""
-        for cached in (
+    def setUp(self) -> None:
+        self.caches = (
             evalfile.fixture_id,
             evalfile.eval_set_id,
             evalfile.trial_scripts_id,
-        ):
-            cached.cache_clear()
+        )
+        for cached in self.caches:
             self.addCleanup(cached.cache_clear)
+
+    def spec(self, case: dict, eval_set: Path) -> dict:
+        """A new invocation's spec: the hashes are cached per invocation."""
+        for cached in self.caches:
+            cached.cache_clear()
         return evalfile.case_spec(case, eval_set)
 
     def test_the_spec_follows_everything_the_trial_copy_starts_from(self) -> None:

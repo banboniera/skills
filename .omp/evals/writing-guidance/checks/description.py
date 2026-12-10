@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the description in a SKILL.md frontmatter as omp parses it.
 
-Usage: description.py SKILL.md [--max N] [--contains WORD]...
+Usage: description.py SKILL.md [--contains WORD]...
 
 The frontmatter and its description are read with guidance.py's frontmatter
 and parse_description (from $TRIAL_SCRIPTS, else the testing-guidance skill in
@@ -67,7 +67,6 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("skill")
-    ap.add_argument("--max", type=int)
     ap.add_argument("--contains", action="append", default=[])
     a = ap.parse_args()
     try:
@@ -76,12 +75,7 @@ def main() -> int:
         print(f"{a.skill}: {e}")
         return 1
     print(f"{len(value)} characters: {value}")
-    failures = (
-        [f"longer than {a.max} characters"]
-        if a.max is not None and len(value) > a.max
-        else []
-    )
-    failures += [
+    failures = [
         f"does not contain {w!r}" for w in a.contains if w.lower() not in value.lower()
     ]
     print(*failures, sep="\n")

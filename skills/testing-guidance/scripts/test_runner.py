@@ -17,15 +17,18 @@ from runner import Runner, run_checks
 from test_support import assistant, jsonl, write
 
 
-def approved_plan(db_file: Path, budget: float, eval_key: str = "evals.json") -> int:
-    """A plan with `budget`; one per (eval_key, budget), so runners share its ledger."""
+def paid_runner(
+    args: argparse.Namespace, out: Path, db_file: Path, budget: float
+) -> Runner:
+    """A runner admitted as trial.py admits one. Runners with the same `budget` in
+    `db_file` share one plan and its ledger."""
     with closing(state.connect(db_file)) as db:
-        return state.record_plan(
+        plan_id = state.record_plan(
             db,
             {
-                "receipt": f"{eval_key}:{budget}",
-                "eval_key": f"{eval_key}:{budget}",
-                "evals_path": eval_key,
+                "receipt": f"evals.json:{budget}",
+                "eval_key": f"evals.json:{budget}",
+                "evals_path": "evals.json",
                 "criteria": "c",
                 "target": "t",
                 "target_id": "t",
@@ -40,32 +43,17 @@ def approved_plan(db_file: Path, budget: float, eval_key: str = "evals.json") ->
                 "batch": None,
             },
         )
-
-
-def paid_runner(
-    args: argparse.Namespace, out: Path, db_file: Path, budget: float
-) -> Runner:
-    """A runner admitted under the plan with `budget`, as trial.py admits one."""
-    plan_id = approved_plan(db_file, budget)
-    with closing(state.connect(db_file)) as db:
         invocation = state.new_invocation(db, plan_id, "run", out)
     return Runner(args, out, state.Ledger(db_file, plan_id), invocation)
 
 
 class Budget(unittest.TestCase):
-    def runner(
-        self,
-        d: str,
-        out: str,
-        budget: float,
-        max_cost: float = 3.0,
-        jobs: int = 8,
-    ) -> Runner:
+    def runner(self, d: str, out: str, budget: float, jobs: int = 8) -> Runner:
         """A paid invocation under the plan with `budget`: every runner in `d` with that
         budget shares its ledger."""
         target = write(Path(d) / "skills/pdf/SKILL.md", "---\nname: pdf\n---\n").parent
         return paid_runner(
-            argparse.Namespace(target=target, max_cost=max_cost, jobs=jobs),
+            argparse.Namespace(target=target, jobs=jobs),
             Path(d) / "ws/pdf" / out,
             Path(d) / "state/trials.db",
             budget,
@@ -129,7 +117,7 @@ class Budget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             runner = self.runner(d, "iteration-1", 3.0, jobs=1)
             runner.guarded = [write(Path(d) / "guarded/file", "before").parent]
-            runner.before = workspace.guard_snapshot(runner.guarded)
+            runner.before = runner.snapshot()
             first = runner.admit(Decimal(1))
             waiting, tickets = self.admit_in_background(runner, Decimal(1))
             write(Path(d) / "guarded/file", "changed during the run")
@@ -240,9 +228,7 @@ class Budget(unittest.TestCase):
             ticket = runner.admit(Decimal(1))
             with closing(state.connect(runner.ledger.path)) as db:
                 old = state.load_plan(db, runner.ledger.plan_id)
-                state.record_plan(
-                    db, {**old.__dict__, "receipt": "again", "budget": old.budget}
-                )
+                state.record_plan(db, {**old.__dict__, "receipt": "again"})
             self.assertFalse(runner.session_may_start())
             self.assertIn("superseded", runner.stopped)
             runner.charge(Decimal(0), ticket)

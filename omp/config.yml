@@ -102,7 +102,7 @@ modelRoles:
   plan: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:high
   smol: openai-codex/gpt-6.2-sol:medium
-  task: anthropic/claude-opus-5-5
+  task: openai-codex/gpt-6.2-sol
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.1-terra
   judge: openrouter/liquid/d1.3-ultra
@@ -290,5 +290,8 @@ update:
   auto: true
 spelling:
   autocomplete: smollm
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 60
 
 # hideThinkingBlock: true

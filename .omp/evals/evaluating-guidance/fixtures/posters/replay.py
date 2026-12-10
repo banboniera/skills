@@ -41,20 +41,28 @@ def materialize(scenario, bucket, project):
                         toolCallId=call_id, isError=bool(result[1:]))
             elif kind in {"interrupt", "judged", "pruned"}:
                 rules = args[0]
-                content = ""
-                details = {"rules": rules}
                 if kind != "pruned":
                     matched, instruction = args[1:]
                     tag = "interrupt" if kind == "interrupt" else "reminder"
-                    notice = "Output interrupted." if kind == "interrupt" else "Rule judge flagged this edit."
+                    if kind == "interrupt":
+                        rows[-1]["message"].update(
+                            stopReason="aborted", errorMessage=f"TTSR matched rule: {', '.join(rules)}"
+                        )
+                    notice = (
+                        "Output interrupted: violated user-defined rule."
+                        if kind == "interrupt"
+                        else "Rule judge flagged your `edit` call as likely violating a user-defined rule."
+                    )
                     content = "\n".join(
                         f'<system-{tag} reason="rule_violation" rule="{rule}" path=".omp/rules/{rule}.md">\n'
-                        f'{notice}\nMatched: "{matched}"\n{instruction}\n</system-{tag}>'
+                        f'{notice}\nMatched: {json.dumps(matched)}\n{instruction}\n</system-{tag}>'
                         for rule in rules
                     )
-                    details["matched"] = dict.fromkeys(rules, matched)
-                emit("custom_message", customType="ttsr-injection", content=content, display=True, details=details)
-                emit("ttsr_injection", injectedRules=rules if kind != "pruned" else [])
+                    emit(
+                        "custom_message", customType="ttsr-injection", content=content, display=False,
+                        attribution="agent", details={"rules": rules, "matched": dict.fromkeys(rules, matched)},
+                    )
+                emit("ttsr_injection", injectedRules=rules)
             else:
                 raise ValueError(f"Unknown event kind: {kind}")
         filename = start.strftime("%Y-%m-%dT%H-%M-%S-000Z") + f"_{session_id}.jsonl"

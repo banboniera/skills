@@ -34,27 +34,24 @@ def plan(
 
 class State(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.tmp.name})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root)}))
         self.path = state.db_path()
 
     def db(self):
         return closing(state.connect(self.path))
 
     def test_reopens_a_database_whose_path_has_uri_characters(self) -> None:
-        path = Path(self.tmp.name) / "a?b#c%20d/trials.db"
+        path = self.root / "a?b#c%20d/trials.db"
         state.connect(path).close()
         db = state.connect_existing(path)
         self.assertIsNotNone(db)
         with closing(db):
             self.assertEqual(db.execute("SELECT count(*) FROM plans").fetchone()[0], 0)
-        self.assertFalse((Path(self.tmp.name) / "a").exists())
+        self.assertFalse((self.root / "a").exists())
 
     def test_db_path_follows_xdg_state_home(self) -> None:
-        self.assertEqual(self.path, Path(self.tmp.name) / "omp-trials/trials.db")
+        self.assertEqual(self.path, self.root / "omp-trials/trials.db")
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": ""}):
             self.assertTrue(
                 str(state.db_path()).endswith(".local/state/omp-trials/trials.db")

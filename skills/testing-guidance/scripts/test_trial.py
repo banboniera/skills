@@ -3173,6 +3173,26 @@ class TtsrCases(unittest.TestCase):
         self.assertNotIn("FAIL", out)
         self.assertEqual(self.rule.read_bytes(), original)
 
+    def test_nested_cwd_replay_matches_scope_and_globs_on_different_paths(self) -> None:
+        self.rule.write_text(
+            "---\ncondition: token\nscope: 'tool:edit(src/**)'\n"
+            "globs: ['**/pkg/src/**']\nquestion: Is this a violation?\n---\n"
+        )
+        path = "pkg/src/a.py"
+        absolute = str(self.root / path)
+        code, out = self.cases(
+            {
+                "snippet": "token",
+                "path": path,
+                "paths": ["src/a.py", absolute],
+                "fires": True,
+            },
+            {"snippet": "token", "paths": [absolute], "fires": False},
+            {"snippet": "token", "paths": ["src/a.py"], "fires": False},
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("3/3 passed (scope+prefilter; judge not run)", out)
+
     def test_uses_only_a_verdict_from_exactly_the_intended_rule(self) -> None:
         for names in ((), ("another",), ("example", "second")):
             with (
@@ -3189,10 +3209,26 @@ class TtsrCases(unittest.TestCase):
         with patch.object(
             subprocess, "run", return_value=self.result("example", fires=True)
         ):
-            code, out = self.cases({"snippet": "-token", "path": "src/a.rs"})
-        self.assertEqual(code, 0)
-        self.assertIn("1 cases not scored", out)
-        self.assertIn("1 fire offline", out)
+            code, out = self.cases(
+                {
+                    "snippet": "-token",
+                    "path": "src/a.rs",
+                    "transcript": "one.jsonl",
+                    "line": 7,
+                },
+                {
+                    "snippet": "+token",
+                    "path": "src/b.rs",
+                    "transcript": "two.jsonl",
+                    "line": 4,
+                },
+            )
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 cases not scored", out)
+        self.assertIn("2 fire offline", out)
+        self.assertIn("UNSCORED FIRE: one.jsonl:L7 src/a.rs\n", out)
+        self.assertIn("UNSCORED FIRE: two.jsonl:L4 src/b.rs\n", out)
+        self.assertNotIn("-token", out)
 
     def test_wrong_expectation_fails(self) -> None:
         with patch.object(

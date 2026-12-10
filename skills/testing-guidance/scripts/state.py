@@ -185,11 +185,9 @@ def new_invocation(
 def counted(db: sqlite3.Connection, plan_id: int) -> Decimal:
     """Every settled cost of the plan, plus the cap of every session not settled."""
     rows = db.execute(
-        "SELECT cap, cost FROM sessions WHERE plan_id = ?", (plan_id,)
+        "SELECT coalesce(cost, cap) FROM sessions WHERE plan_id = ?", (plan_id,)
     ).fetchall()
-    return sum(
-        (Decimal(cost if cost is not None else cap) for cap, cost in rows), Decimal(0)
-    )
+    return sum((Decimal(cost) for (cost,) in rows), Decimal(0))
 
 
 class Ledger:
@@ -350,20 +348,19 @@ def dispatch(
     db.execute("BEGIN IMMEDIATE")
     try:
         refused = plan_refusal(db, plan_id, invocation)
-        owner = None
         if refused is None and batch is not None:
             owner = full_run_owner(db, batch)
             if owner is None:
                 db.execute(
                     "UPDATE batches SET full_run = ? WHERE id = ?", (invocation, batch)
                 )
+            elif owner != invocation:
+                refused = FULL_RUN_TAKEN
     except BaseException:
         db.execute("ROLLBACK")
         raise
     db.execute("COMMIT")
-    if refused is not None:
-        return refused
-    return None if owner in (None, invocation) else FULL_RUN_TAKEN
+    return refused
 
 
 def plan_status(db: sqlite3.Connection, plan_id: int) -> dict:
@@ -396,7 +393,7 @@ def replace_summaries(
     """An invocation's summary rows as its latest report scored them."""
     db.execute("BEGIN IMMEDIATE")
     try:
-        db.execute("DELETE FROM run_summaries WHERE invocation = ?", (invocation,))
+        clear_summaries(db, invocation)
         db.executemany(
             "INSERT INTO run_summaries (invocation, plan_id, at, case_id, arm, rep, outcome,"
             " complete, cost, seconds, revision, criteria, evals_sha, model, out)"
@@ -439,10 +436,16 @@ def history(db: sqlite3.Connection, plan_id: int, *, all_plans: bool) -> list[di
     ).fetchall()
     columns: dict[str, dict] = {}
     for inv, out, case, arm, outcome, complete in rows:
-        column = columns.setdefault(inv, {"out": Path(out).name, "cells": {}})
-        cell = column["cells"].setdefault(
-            (case, arm), {"passed": 0, "complete": 0, "incomplete": 0}
-        )
+        column = columns.get(inv)
+        if column is None:
+            column = {"out": Path(out).name, "cells": {}}
+            columns[inv] = column
+        cells = column["cells"]
+        key = (case, arm)
+        cell = cells.get(key)
+        if cell is None:
+            cell = {"passed": 0, "complete": 0, "incomplete": 0}
+            cells[key] = cell
         if complete:
             cell["complete"] += 1
             cell["passed"] += outcome == "pass"

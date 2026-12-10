@@ -52,7 +52,7 @@ Eval files:
   run on. Other files in that directory holding `evals` are dev files too.
 - **Held-out batch** `.omp/evals/<target-name>/heldout-<K>/evals.json`, with
   `"heldout": true`: written by authors who never saw the candidate
-  ([SKILL.md](SKILL.md) step 8), registered once (`trial.py register` writes
+  ([heldout.md](heldout.md)), registered once (`trial.py register` writes
   its `"batch"` id; paid runs refuse a batch the local `trials.db` does not
   know), run once, then marked `"spent": true` and kept as regression
   evidence. Every case and query of a batch has an `author`.
@@ -241,11 +241,14 @@ from 7.
 ## Rule cases
 
 For `edit` and `write`, pass a `path` and a `snippet` containing added lines
-from that one file, not the patch envelope. Set `source` (`tool`, `text` or
-`thinking`) and `agent` when the rule is agent-scoped. Give each condition a
-near miss. Use `"fires": true` or `false` for an expectation; omit it to print
-the verdict without scoring. For a `question` rule, `rules` tests scope and
-prefilter only; it does not run the judge.
+from that one file, not the patch envelope. Cases mined from sessions also
+carry `paths`, the ordered list of paths omp considered for that file.
+When present, `rules` matches against `paths` and uses `path` only for
+display. Set `source` (`tool`, `text` or `thinking`) and `agent` when the
+rule is agent-scoped. Give each condition a near miss. Use `"fires": true`
+or `false` for an expectation; omit it to print the verdict without scoring.
+For a `question` rule, `rules` tests scope and prefilter only; it does not
+run the judge.
 
 ## Reading a run
 

@@ -53,10 +53,6 @@
 			"category": "control",
 			"checks": [
 				{
-					"name": "description is 100 characters or fewer",
-					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/pdf-forms/SKILL.md --max 100"
-				},
-				{
 					"name": "description names forms",
 					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/pdf-forms/SKILL.md --contains form"
 				},
@@ -337,10 +333,6 @@
 				{
 					"name": "skill at .omp/skills/add-cart-field with that name",
 					"run": "grep -Eq '^name: *add-cart-field *$' .omp/skills/add-cart-field/SKILL.md"
-				},
-				{
-					"name": "description is 100 characters or fewer",
-					"run": "python3 \"$EVAL_SET_DIR/checks/description.py\" .omp/skills/add-cart-field/SKILL.md --max 100"
 				},
 				{
 					"name": "steps name src/cart.ts, parseLine and the type check",

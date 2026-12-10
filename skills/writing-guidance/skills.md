@@ -7,9 +7,8 @@
 - **Description:** required. State only when to use the skill: the requests
   and situations, in the words they would contain, one per case, and what
   separates it from overlapping skills. A summary of the steps there becomes
-  the agent's shortcut and the body goes unread. The model sees it verbatim
-  only at 100 characters or fewer; a longer one is cut at 100 characters,
-  later compressed into a hint of about 12 words.
+  the agent's shortcut and the body goes unread. The model sees all of it,
+  whitespace collapsed, in every request: each word costs every session.
 - **Invocation:** by default the skill costs one listed line in every request
   and the agent picks it itself. `disable-model-invocation: true` (or
   `hide: true`) removes it from the list: `/skill:<name> [args]`, a

@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -19,13 +18,15 @@ import common
 from common import CACHE_DIRS, git, nonempty
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from typing import Any
 
 
+PROJECT_SKILLS = Path(".omp/skills")
+
 # Where the user's projects keep project skills; omp loads each from the session's directory.
 PROJECT_SKILL_DIRS = (
-    Path(".omp/skills"),
+    PROJECT_SKILLS,
     Path(".agents/skills"),
     Path(".claude/skills"),
 )
@@ -38,10 +39,6 @@ FALLBACK_LINE = re.compile(r"^([\w-]+):\s*(.*)$", re.ASCII)
 LEADING_HTML_COMMENTS = re.compile(r"(?:\s*<!--[\s\S]*?-->)+")
 LOAD = re.compile(r"(skill|rule)://([^/:?#\s\"']+)")
 CONTEXT_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "RULES.md", "WATCHDOG.md"})
-
-
-HINT_LIMIT = 100
-MIN_HINT_SENTENCE = 40
 
 
 def context_name(path: Path) -> str | None:
@@ -67,8 +64,9 @@ def target_path(text: str) -> Path:
 
 def target_kind(path: Path) -> tuple[str, str]:
     """The kind and name of a skill directory, listed guidance file or project context file."""
-    if (path / "SKILL.md").is_file():
-        match = FRONTMATTER_NAME.match((path / "SKILL.md").read_text())
+    skill_md = path / "SKILL.md"
+    if skill_md.is_file():
+        match = FRONTMATTER_NAME.match(skill_md.read_text())
         return "skill", match.group(1) if match else path.name
     if path.suffix == ".md" and path.parent.name in ("rules", "commands"):
         return ("rule" if path.parent.name == "rules" else "command"), path.stem
@@ -86,9 +84,7 @@ def frontmatter(text: str) -> str:
     first later line starting with `---` (`indexOf("\\n---", 3)`); "" when the file does not
     start with it or never closes it."""
     text = re.sub(r"\r\n?", "\n", text)
-    if (lead := LEADING_HTML_COMMENTS.match(text)) and re.match(
-        r"\s*---", text[lead.end() :]
-    ):
+    if lead := LEADING_HTML_COMMENTS.match(text):
         text = text[lead.end() :].lstrip()
     if not text.startswith("---"):
         return ""
@@ -103,22 +99,19 @@ def frontmatter_fields(front: str) -> dict:
     import yaml  # noqa: PLC0415 - only frontmatter needs PyYAML
 
     metadata = re.sub(r"<!--[\s\S]*?-->", "", front[4:])
-    data = None
-    for text in (metadata, quote_ambiguous_scalars(metadata)):
-        if text is None:
-            continue
+    for text in _frontmatter_attempts(metadata):
         try:
             data = yaml12(text.replace("\t", "  "))
         except yaml.YAMLError:  # omp falls through to its next repair, as here
             continue
         data = data if isinstance(data, dict) else {}
         break
-    if data is None:
-        data = dict(
-            map(
-                line_field, filter(None, map(FALLBACK_LINE.match, metadata.split("\n")))
-            )
-        )
+    else:
+        data = {}
+        for line in metadata.split("\n"):
+            if match := FALLBACK_LINE.match(line):
+                key, value = line_field(match)
+                data[key] = value
     return {
         re.sub(r"-([a-z])", lambda m: m[1].upper(), str(k)) if "-" in str(k) else k: v
         for k, v in data.items()
@@ -194,15 +187,19 @@ def construct_core_int(loader: object, node: object) -> int:
     return sign * int(digits)
 
 
-def quote_ambiguous_scalars(metadata: str) -> str | None:
-    """omp's repair for plain values holding `: `; None when no line needs it."""
+def _frontmatter_attempts(metadata: str) -> Iterator[str]:
+    """Try the original YAML before omp's repair for plain values holding `: `."""
+    yield metadata
     lines = metadata.split("\n")
+    changed = False
     for i, line in enumerate(lines):
         match = PLAIN_SCALAR_LINE.match(line)
         value = match[2].rstrip() if match else ""
         if ": " in value and value[0] not in FLOW_OR_EXPLICIT_START:
             lines[i] = match[1] + json.dumps(value, ensure_ascii=False) + match[3]
-    return "\n".join(lines) if lines != metadata.split("\n") else None
+            changed = True
+    if changed:
+        yield "\n".join(lines)
 
 
 def line_field(match: re.Match[str]) -> tuple[str, object]:
@@ -217,12 +214,9 @@ def line_field(match: re.Match[str]) -> tuple[str, object]:
     return match[1], raw if parsed is None or isinstance(parsed, dict) else parsed
 
 
-def rule_tokens(value: object) -> list[str]:
-    """omp's normalizeRuleField: a nonempty string, or the nonempty strings of a list."""
-    items = (
-        [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    )
-    return [s.strip() for s in items if isinstance(s, str) and s.strip()]
+def _has_rule_token(value: object) -> bool:
+    """Whether omp's normalizeRuleField would find a nonempty string."""
+    return any(map(nonempty, value)) if isinstance(value, list) else nonempty(value)
 
 
 def triggered(fields: dict) -> bool:
@@ -237,10 +231,10 @@ def triggered(fields: dict) -> bool:
         None,
     )
     question = fields.get("question")
-    return bool(
-        rule_tokens(condition)
-        or rule_tokens(fields.get("astCondition"))
-        or (isinstance(question, str) and question.strip())
+    return (
+        _has_rule_token(condition)
+        or _has_rule_token(fields.get("astCondition"))
+        or nonempty(question)
     )
 
 
@@ -366,11 +360,11 @@ def resolve_arm(arm: str, target: Path) -> dict:
     return {"label": arm, "commit": res.stdout.strip()}
 
 
-def arm_key(arm: str, sep: str, keep: str = r"\w.-") -> str:
+def arm_key(arm: str, sep: str) -> str:
     """A filesystem- or metric-safe name for an arm label; a label with `/` or `:` (a path
     or revision) also gets a digest of the full label, so `a_b`, `a/b` and `a:b` stay apart."""
-    key = re.sub(rf"[^{keep}]", sep, arm)
-    if re.search(r"[/:]", arm):
+    key = re.sub(r"[^\w.-]", sep, arm)
+    if "/" in arm or ":" in arm:
         key += sep + hashlib.sha256(arm.encode()).hexdigest()[:8]
     return key
 
@@ -438,7 +432,6 @@ def project_path(kind: str, target: Path) -> Path | None:
 # What "project_guidance": true installs from the target's repository, relative to its root.
 PROJECT_GUIDANCE_FILES = (Path("AGENTS.md"), Path("CLAUDE.md"), Path(".omp/RULES.md"))
 PROJECT_RULES = Path(".omp/rules")
-PROJECT_SKILLS = Path(".omp/skills")
 
 
 def project_guidance(target: Path, context: Path | None) -> dict[Path, Path]:
@@ -494,12 +487,6 @@ def freeze_project_guidance(dest: Path, target: Path, context: Path | None) -> N
             shutil.copy(source.resolve(), into)
 
 
-def installed_at_project_path(arm: Arm, work: Path) -> bool:
-    """Whether this trial copy holds the target at its repository path: the arm is installed
-    there, where links in the copy (AGENTS.md, sibling skills) reach it, and not mirrored."""
-    return arm.project is not None and (work / arm.project / "SKILL.md").is_file()
-
-
 def mirror_skills(arm: Arm, work: Path, arm_dir: Path, user_skills: Path) -> Path:
     mirror = arm_dir / "skills"
     shutil.rmtree(mirror, ignore_errors=True)
@@ -511,15 +498,20 @@ def mirror_skills(arm: Arm, work: Path, arm_dir: Path, user_skills: Path) -> Pat
             and (entry / "SKILL.md").exists()
         ):
             (mirror / entry.name).symlink_to(entry.resolve())
-    at_path = installed_at_project_path(arm, work)
+    # Install the arm at its repository path if the copy holds the target there,
+    # where links in the copy (AGENTS.md, sibling skills) reach it, and do not mirror it.
+    project_dest = work / arm.project if arm.project is not None else None
+    dest = mirror / arm.name
+    if project_dest is not None and (project_dest / "SKILL.md").is_file():
+        dest = project_dest
     for rel in PROJECT_SKILL_DIRS:
         shutil.rmtree(work / rel / arm.name, ignore_errors=True)
-    if arm.project is not None:
-        shutil.rmtree(work / arm.project, ignore_errors=True)
+    if project_dest is not None:
+        shutil.rmtree(project_dest, ignore_errors=True)
     if arm.source is not None:
         shutil.copytree(
             arm.source if arm.source.is_dir() else arm.source.parent,
-            work / arm.project if at_path and arm.project else mirror / arm.name,
+            dest,
             symlinks=True,
         )
     return mirror
@@ -567,7 +559,7 @@ def install(arm: Arm, work: Path, arm_dir: Path, user_skills: Path, base: dict) 
     """
     overlay: dict[str, Any] = {}
     disabled = list(base.get("disabledExtensions", []))
-    disabled_rules = list(base.get("disabledRules", [])) + list(arm.hide_rules)
+    disabled_rules = [*base.get("disabledRules", []), *arm.hide_rules]
     if arm.kind == "skill":
         mirror = mirror_skills(arm, work, arm_dir, user_skills)
         if arm.source is None:
@@ -577,8 +569,7 @@ def install(arm: Arm, work: Path, arm_dir: Path, user_skills: Path, base: dict) 
             "customDirectories": [str(mirror), *base.get("customDirectories", [])],
         }
     elif arm.kind == "rule":
-        rules = work / ".omp/rules"
-        install_guidance_file(rules / f"{arm.name}.md", arm.source)
+        install_guidance_file(work / PROJECT_RULES / f"{arm.name}.md", arm.source)
         if arm.source is None:
             disabled_rules.append(arm.name)
     elif arm.kind == "command":
@@ -600,7 +591,8 @@ def trial_overlay(
     arm_overlay: dict, *, archive: bool = False, read_only: bool = False
 ) -> dict:
     """Settings that isolate the trial from live session history and external tools. A
-    read-only trigger probe also drops auto-QA, whose report tool is not read-only."""
+    read-only trigger probe also drops auto-QA, whose report tool is not read-only, and
+    context management, which adds context_notes and new_context to read and grep."""
     overlay = {
         "memory": {"backend": "off"},
         "retry": {"modelFallback": False, "usageAwareFallback": False},
@@ -612,6 +604,10 @@ def trial_overlay(
     }
     if read_only:
         overlay["dev"] = {"autoqa": False}
+        overlay["compaction"] = {
+            **overlay.get("compaction", {}),
+            "experimentalContextManagement": False,
+        }
     return overlay
 
 
@@ -678,7 +674,7 @@ def references(
         resolved = file.resolve()
         if (
             file.is_file()
-            and real not in (resolved, *resolved.parents)
+            and not resolved.is_relative_to(real)
             and pattern.search(file.read_text())
         ):
             found.append(file)
@@ -690,12 +686,10 @@ def owner(ref: Path, agent_dir: Path) -> tuple[str, str]:
     for sub, kind in (("skills", "skill"), ("rules", "rule")):
         root = agent_dir / sub
         for entry in sorted(root.iterdir()) if root.is_dir() else []:
-            if (
-                kind == "skill"
-                and entry.is_dir()
-                and entry.resolve() in (ref.resolve(), *ref.resolve().parents)
-            ):
-                return "skill", entry.name
+            if kind == "skill" and entry.is_dir():
+                skill = entry.resolve()
+                if ref.resolve().is_relative_to(skill):
+                    return "skill", entry.name
             if kind == "rule" and entry.resolve() == ref.resolve():
                 return "rule", entry.stem
     return "other", str(ref)
@@ -708,10 +702,11 @@ def target_markers(
     if context is not None:
         rel = rf"(?<![\w.-]){re.escape(context.as_posix())}(?![\w./-])"
         return re.compile(rf"{rel}|{re.escape(str(target))}")
+    escaped_name = re.escape(name)
     rel = {
-        "skill": rf"skills/{re.escape(name)}(?![\w-])",
-        "rule": rf"rules/{re.escape(name)}\.md",
-        "command": rf"commands/{re.escape(name)}\.md",
+        "skill": rf"skills/{escaped_name}(?![\w-])",
+        "rule": rf"rules/{escaped_name}\.md",
+        "command": rf"commands/{escaped_name}\.md",
     }[kind]
     return re.compile(rf"{rel}|{re.escape(str(target.resolve()))}")
 
@@ -740,77 +735,23 @@ def project_read(project: Path | None, name: str) -> tuple[re.Pattern[str], str]
     return re.compile(rf"(?:^|/){rel}(?::[^/]*)?$"), name
 
 
-def preview(description: str) -> str:
-    """omp's routing hint for a description while no compressed hint is cached (skill-descriptions.ts)."""
-    text = " ".join(description.split())
-    if len(text) <= HINT_LIMIT:
-        return text
-    boundary = text[: HINT_LIMIT - 1]
-    sentence = re.match(r"^.*?[.!?](?=\s|$)", boundary)
-    if sentence and len(sentence.group(0)) >= MIN_HINT_SENTENCE:
-        return sentence.group(0)
-    space = boundary.rfind(" ")
-    cut = boundary[:space].rstrip() if space >= MIN_HINT_SENTENCE else boundary
-    return f"{cut}…"
-
-
-def compress_prompt() -> str | None:
-    """The installed omp's compress-description prompt, which keys the hint cache."""
-    prompt = (
-        Path.home() / ".bun/install/global/node_modules/@oh-my-pi/pi-coding-agent"
-        "/src/prompts/skills/compress-description.md"
-    )
-    return prompt.read_text() if prompt.is_file() else None
-
-
-def hint_cache() -> Path:
-    """omp's skill-descriptions.db: in the agent dir, or under $XDG_DATA_HOME/omp when that exists."""
-    xdg = os.environ.get("XDG_DATA_HOME")
-    if xdg and (Path(xdg) / "omp/skill-descriptions.db").exists():
-        return Path(xdg) / "omp/skill-descriptions.db"
-    return common.AGENT_DIR / "skill-descriptions.db"
-
-
-def skill_hint(skill_md: Path) -> tuple[str, str, int]:
-    """Listing text, its origin, and normalized source description length."""
-    text = skill_md.read_text()
-    front = frontmatter(text)
-    name_match = FRONTMATTER_NAME.match(text)
-    name = name_match.group(1) if name_match else skill_md.parent.name
-    description = parse_description(front)
-    source_len = len(" ".join(description.split()))
-    if hidden_skill(frontmatter_fields(front)):
+def skill_hint(skill_md: Path) -> tuple[str, str]:
+    """The description as omp lists it (whitespace collapsed, never cut), and whether it is listed."""
+    fields = frontmatter_fields(frontmatter(skill_md.read_text()))
+    listing = " ".join(_description(fields).split())
+    if hidden_skill(fields):
         return (
-            preview(description),
+            listing,
             "hidden: not listed to the model; reached by /skill: or skill://",
-            source_len,
         )
-    if source_len <= HINT_LIMIT:
-        return (
-            preview(description),
-            f"verbatim ({HINT_LIMIT} characters or fewer)",
-            source_len,
-        )
-    prompt, db = compress_prompt(), hint_cache()
-    if prompt is not None and db.exists():
-        key = hashlib.sha256(f"{prompt}\0{name}\0{description}".encode()).hexdigest()
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT description FROM skill_descriptions WHERE key = ?", (key,)
-            ).fetchone()
-        finally:
-            conn.close()
-        if row:
-            return row[0], "compressed hint from the cache", source_len
-    return (
-        preview(description),
-        "preview: no compressed hint cached yet; the next session compresses it",
-        source_len,
-    )
+    return listing, "listed in full"
 
 
 def parse_description(front: str) -> str:
     """The `description` of YAML frontmatter, as omp parses it."""
-    value = frontmatter_fields(front).get("description")
+    return _description(frontmatter_fields(front))
+
+
+def _description(fields: dict) -> str:
+    value = fields.get("description")
     return value if isinstance(value, str) else ""

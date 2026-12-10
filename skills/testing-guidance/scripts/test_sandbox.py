@@ -27,6 +27,7 @@ import common
 import sandbox
 from common import expand_env
 from runner import start_isolation
+from test_support import write
 from workspace import Guidance, freeze_guidance, sandbox_profile
 
 
@@ -34,8 +35,9 @@ def sandbox_available() -> bool:
     try:
         sandbox.require_tools()
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
-            jail = sandbox.Sandbox(Path(d))
-            view = sandbox.View(jail.env({}), Path(d), [Path(d)])
+            scratch = Path(d)
+            jail = sandbox.Sandbox(scratch)
+            view = sandbox.View(jail.env({}), scratch, [scratch])
             res = jail.run(["true"], view, timeout=30)
     except sandbox.Unavailable, OSError:
         return False
@@ -342,9 +344,7 @@ class Broker(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         root = Path(scratch.name)
-        fake = root / "bin/omp"
-        fake.parent.mkdir()
-        fake.write_text(f"#!{sys.executable}\n{FAKE_GATEWAY}")
+        fake = write(root / "bin/omp", f"#!{sys.executable}\n{FAKE_GATEWAY}")
         fake.chmod(0o755)
         path = patch.dict(
             os.environ, {"PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
@@ -446,7 +446,7 @@ class Broker(unittest.TestCase):
         self.addCleanup(broker.close)
         token = broker.issue(Decimal("0.05"))
         grant = broker.grants[token]
-        held = Path(self.log.parent / "held")
+        held = self.log.parent / "held"
         os.mkfifo(held)
         results: list[tuple] = []
         blocked = threading.Thread(
@@ -485,17 +485,16 @@ class Broker(unittest.TestCase):
         token = broker.issue(Decimal(6))
         # A 960 KB context: priced whole as cache writes, it alone would reserve $2.40.
         messages = [{"role": "user", "content": "x" * 960_000}]
-        status = 200
+        request = {
+            "modelId": "p/big",
+            "options": {"sessionId": "conversation"},
+            "context": {"grow": True, "systemPrompt": ["s"], "messages": messages},
+        }
         for _ in range(200):
-            request = {
-                "modelId": "p/big",
-                "options": {"sessionId": "conversation"},
-                "context": {"grow": True, "systemPrompt": ["s"], "messages": messages},
-            }
             status = self.request(broker, token, request)[0]
             if status != HTTPStatus.OK:
                 break
-            messages = [*messages, {"role": "assistant", "content": "y" * 2000}]
+            messages.append({"role": "assistant", "content": "y" * 2000})
         grant = broker.revoke(token)
         self.assertEqual(status, 402)
         self.assertGreaterEqual(grant.spent, Decimal("5.5"))
@@ -554,6 +553,7 @@ class FrozenGuidance(unittest.TestCase):
     def test_the_profile_reads_frozen_guidance_and_no_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             agent = Path(d) / "agent-home"
+            agent.mkdir()
             for name in (
                 "config.yml",
                 "agent.db",
@@ -562,11 +562,8 @@ class FrozenGuidance(unittest.TestCase):
                 "mcp.json",
                 "secret-placeholder.key",
             ):
-                (agent / name).parent.mkdir(parents=True, exist_ok=True)
                 (agent / name).write_text(name)
-            skill = agent / "skills/pdf/SKILL.md"
-            skill.parent.mkdir(parents=True)
-            skill.write_text("frozen")
+            skill = write(agent / "skills/pdf/SKILL.md", "frozen")
             work = Path(d) / "copy/project"
             work.mkdir(parents=True)
             home = Path(d) / "home"

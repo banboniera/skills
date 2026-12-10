@@ -103,11 +103,6 @@ class Box:
             argv, self.jail_view(), timeout=timeout, stdin_text=stdin_text
         )
 
-    def for_checks(self, env: dict[str, str], readonly: Sequence[Path]) -> Box:
-        """Checks run the agent's code: the same sandbox and ports, never the broker."""
-        view = replace(self.view, env=env, readonly=[*self.view.readonly, *readonly])
-        return Box(view, self.jail)
-
 
 def trial_env(overlay: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for omp and checks, with the isolation overlay and trial marker enforced.
@@ -155,8 +150,8 @@ def copy_git_run(
     return subprocess.run(
         [
             "git",
-            *("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"),
-            *("-C", str(work), *args),
+            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-C", str(work), *args,
         ],
         env=env,
         capture_output=True,
@@ -273,8 +268,7 @@ def prepare_work(case: dict, root: Path) -> Path:
     except BaseException:
         shutil.rmtree(scratch, ignore_errors=True)
         raise
-    else:
-        return work
+    return work
 
 
 class SetupError(ValueError):
@@ -396,15 +390,14 @@ def install_scenario(work: Path, source: Path) -> None:
     shutil.copytree(source, folder, symlinks=True, dirs_exist_ok=True)
 
 
-def stand_in_dirs(case: dict) -> list[Path]:
-    """The trial copy's stand-in directories of a case, in its PATH order."""
-    return [STAND_IN_ROOT / stand_in_name(e) for e in case.get("stand_ins") or ()]
-
-
 def stand_in_env(env: dict[str, str], work: Path, case: dict) -> dict[str, str]:
     """`env` with the case's stand-ins first on PATH, in the order it lists them: an
     earlier entry shadows a later one."""
-    if not (dirs := [str(work / d) for d in stand_in_dirs(case)]):
+    dirs = [
+        str(work / STAND_IN_ROOT / stand_in_name(entry))
+        for entry in case.get("stand_ins") or ()
+    ]
+    if not dirs:
         return env
     return {**env, "PATH": os.pathsep.join([*dirs, env.get("PATH", "")])}
 
@@ -419,25 +412,25 @@ def script_box(
 ) -> Box:
     """The box a setup or check `command` runs in: `box` with EVAL_SET_DIR and TRIAL_SCRIPTS
     (and `env`), and the eval set, the trial scripts, the directories the command names
-    beside the eval set and `readonly` shown read-only."""
-    return box.for_checks(
-        script_env(box.env, eval_set) | (env or {}),
-        [
+    beside the eval set and `readonly` shown read-only. The agent sees neither script variable."""
+    view = replace(
+        box.view,
+        env={
+            **box.view.env,
+            "EVAL_SET_DIR": str(eval_set.resolve()),
+            "TRIAL_SCRIPTS": str(common.SCRIPTS),
+            **(env or {}),
+        },
+        readonly=[
+            *box.view.readonly,
             eval_set.resolve(),
             common.SCRIPTS,
             *common.beside_eval_set(command, eval_set),
             *readonly,
         ],
     )
-
-
-def script_env(env: dict[str, str], eval_set: Path) -> dict[str, str]:
-    """EVAL_SET_DIR and TRIAL_SCRIPTS for setup commands and checks; the agent sees neither."""
-    return {
-        **env,
-        "EVAL_SET_DIR": str(eval_set.resolve()),
-        "TRIAL_SCRIPTS": str(common.SCRIPTS),
-    }
+    # Checks run the agent's code: the same sandbox and ports, never the broker.
+    return Box(view, box.jail)
 
 
 def commit_all(work: Path, message: str) -> str:
@@ -486,12 +479,14 @@ def ignored_files(work: Path) -> dict[str, str]:
         start = work / entry
         if skip.intersection(Path(entry).parts):
             continue
-        paths = [start]
         if start.is_dir() and not start.is_symlink():
             paths = []
             for dirpath, dirnames, filenames in os.walk(start):
                 dirnames[:] = [d for d in dirnames if d not in skip]
-                paths += [Path(dirpath) / f for f in filenames]
+                directory = Path(dirpath)
+                paths.extend(directory / name for name in filenames)
+        else:
+            paths = [start]
         for path in paths:
             if path.is_symlink():
                 digest = f"link:{path.readlink()}"
@@ -527,19 +522,20 @@ def save_replay(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(work / rel, dest, follow_symlinks=False)
     head = copy_git(work, "rev-parse", "HEAD").strip()
+    head_moved = head != base
     replay = {
         "tree": tree,
         "base": base,
         "index_tree": index_tree,
         "env": eval_env_hash(case),
-        "head_moved": head != base,
+        "head_moved": head_moved,
         "staged": staged,
         "ignored": {
             "saved": saved,
-            "deleted": sorted(set(ignored_before) - set(after)),
+            "deleted": sorted(ignored_before.keys() - after.keys()),
         },
     }
-    if head != base:
+    if head_moved:
         # The whole history, the arm commit included (a rebase may leave it on no branch).
         copy_git(work, "update-ref", "refs/trial/base", base)
         copy_git(
@@ -606,14 +602,16 @@ def restore_history(work: Path, bundle: Path, replay: dict) -> str:
 def restore_ignored(work: Path, run_dir: Path, ignored: dict) -> None:
     """Put back the gitignored files the run created, changed or deleted."""
     root = os.path.normpath(work.resolve())
-    for rel in [*ignored.get("deleted", []), *ignored.get("saved", [])]:
+    deleted = ignored.get("deleted", ())
+    saved = ignored.get("saved", ())
+    for rel in [*deleted, *saved]:
         inside = os.path.normpath(Path(root) / rel)
         if Path(rel).is_absolute() or not inside.startswith(root + os.sep):
             msg = f"replay.json names a gitignored file outside the copy: {rel}"
             raise ValueError(msg)
-    for rel in ignored.get("deleted", []):
+    for rel in deleted:
         (work / rel).unlink(missing_ok=True)
-    for rel in ignored.get("saved", []):
+    for rel in saved:
         dest = work / rel
         if dest.is_dir() and not dest.is_symlink():
             shutil.rmtree(dest)
@@ -744,12 +742,12 @@ def freeze_guidance(dest: Path, custom: Sequence[str]) -> Guidance:
         copy_entries(common.AGENT_DIR / name, dest / "agent" / name)
     for rel in sandbox.HOME_GUIDANCE:
         copy_entries(Path.home() / rel, dest / "home" / rel)
-    frozen_custom = [dest / "custom" / str(i) for i in range(len(custom))]
+    frozen_custom = tuple(dest / "custom" / str(i) for i in range(len(custom)))
     for directory, into in zip(custom, frozen_custom, strict=True):
         copy_entries(Path(directory).expanduser(), into)
     manifest = {"custom": list(map(str, frozen_custom))}
     (dest / "frozen.json").write_text(json.dumps(manifest, indent=2))
-    return Guidance(dest, tuple(frozen_custom))
+    return Guidance(dest, frozen_custom)
 
 
 def sandbox_profile(work: Path, models_yml: str | None, guidance: Guidance) -> Path:

@@ -31,9 +31,9 @@ class FakeBatch:
                     {
                         q: {
                             "type": "bool",
-                            "bool": answers[(k, questions[q]["instructions"])],
+                            "bool": answers[(k, question["instructions"])],
                         }
-                        for q in questions
+                        for q, question in questions.items()
                     }
                 ),
             )
@@ -58,14 +58,11 @@ class FakeHandle:
             {"model": model, "outcome": "succeeded"},
         ]
 
-    def wait(self) -> dict:
-        return self.value
-
     def __await__(self):
         return self.result().__await__()
 
     async def result(self) -> dict:
-        return self.wait()
+        return self.value
 
     def cancel(self) -> None:
         pass
@@ -73,8 +70,7 @@ class FakeHandle:
 
 class Grade(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.out = Path(self.tmp.name)
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         runs = []
         for arm in ("without", "with"):
             d = self.out / "runs/e1" / f"{arm}-1"
@@ -111,9 +107,6 @@ class Grade(unittest.TestCase):
             "runs": runs,
         }
         (self.out / "index.json").write_text(json.dumps(index))
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
 
     def test_state_hides_the_arm(self) -> None:
         state = grade.state(self.out / "runs/e1/with-1", "pdf-forms", [])
@@ -223,9 +216,9 @@ class Grade(unittest.TestCase):
         self.assertEqual(grading["second_model"], "q/other")
         self.assertEqual({m for _, m in calls}, {"@council-sol"})
         opinions = [
-            json.loads(p)["expectation"]
+            body["expectation"]
             for p, _ in calls
-            if "expectation" in json.loads(p)
+            if "expectation" in (body := json.loads(p))
         ]
         self.assertEqual(
             opinions,
@@ -325,13 +318,13 @@ class Grade(unittest.TestCase):
                 return Refused(answer, "p/exec")
             return Blocked(answer, "q/other")
 
-        async def run() -> None:
-            await asyncio.wait_for(
-                grade.grade(self.out, uncertain_batch, completion, second="@same"), 0.5
-            )
-
         with self.assertRaises(ValueError):
-            asyncio.run(run())
+            asyncio.run(
+                asyncio.wait_for(
+                    grade.grade(self.out, uncertain_batch, completion, second="@same"),
+                    0.5,
+                )
+            )
         self.assertEqual(starts, MAX_MODEL_CALLS)
         self.assertEqual(cancelled, MAX_MODEL_CALLS - 1)
         self.assertFalse(any(self.out.glob("runs/*/*/grading.json")))
@@ -340,7 +333,7 @@ class Grade(unittest.TestCase):
         judge_batch, opinions, _ = self.fakes("q/other")
 
         class Failing(FakeHandle):
-            def wait(self) -> dict:
+            async def result(self) -> dict:
                 msg = "rate limited"
                 raise RuntimeError(msg)
 
@@ -469,12 +462,6 @@ class Grade(unittest.TestCase):
                 super().__init__(value, "q/other")
                 self.first = first
 
-            def wait(self) -> dict:
-                if self.first and not more_work.is_set():
-                    msg = "the oldest completion waits for work beyond the first eight"
-                    raise AssertionError(msg)
-                return self.value
-
             async def result(self) -> dict:
                 nonlocal active
                 await first_wave.wait()
@@ -499,15 +486,14 @@ class Grade(unittest.TestCase):
             )
             return Counted(value, first=starts == 1)
 
-        async def run() -> None:
-            await asyncio.wait_for(
+        asyncio.run(
+            asyncio.wait_for(
                 grade.grade(
                     self.out, uncertain_batch, completion, second="@council-sol"
                 ),
                 0.5,
             )
-
-        asyncio.run(run())
+        )
         self.assertEqual(peak, MAX_MODEL_CALLS)
 
 
