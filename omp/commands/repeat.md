@@ -5,97 +5,106 @@ argument-hint: "[--max N] [/command args… | task]"
 
 # Repeat
 
-Done when one fully covered round keeps no change or only insignificant ones,
-or the round cap is reached; held approvals were asked once, and the report
-shows every round.
+Use fresh reviewers until a fully covered round keeps nothing or only
+insignificant changes, or the round cap is reached.
 
 Arguments: {{ args | tojson }}
 
 ## Target
 
-- A leading `--max N` (positive integer) sets the round cap; default 10. Later
-  entries, a `--max` included, belong to the workflow.
-- The rest is the workflow: `/<name>` with its arguments, or a plain task. For
-  `/<name>`, follow `.omp/commands/<name>.md` in the project, else
-  `commands/<name>.md` in the agent directory (`PI_CODING_AGENT_DIR`, default
-  `~/.omp/agent`), filling its argument placeholders from the remaining
-  entries, each entry kept whole.
-- Nothing left: repeat the last workflow the user started in this
-  conversation, with its arguments and later scope corrections; skip
-  questions and advisor notes in between. A command shows there as its
-  expanded body: match it to a command file, and take its arguments from
-  where that body substituted them. For an earlier `/repeat`, take the
-  workflow its ledger records.
-- If the cap is invalid, the workflow is `/repeat`, or the workflow or an
-  argument it needs cannot be resolved, ask and start no round.
+- A leading `--max N` sets a positive round cap (default 10). Later entries,
+  including `--max`, belong to the workflow.
+- Treat the rest as a task or `/<name>` plus arguments. Read
+  `.omp/commands/<name>.md` first, then fall back to `commands/<name>.md`
+  under `PI_CODING_AGENT_DIR` (default `~/.omp/agent`). Fill its placeholders
+  without splitting argument entries.
+- Without a task, replay the last workflow the user started here, with its
+  arguments and later scope corrections. Skip questions and advisor notes.
+  Match an expanded command to its file and recover substituted arguments;
+  for an earlier `/repeat`, use its ledger.
+- If the cap is invalid, the target is `/repeat`, or the workflow or its
+  required arguments cannot be resolved, ask before starting.
 
-Keep the ledger in a new `local://repeat-<N>.md`, N the first unused number;
-record the workflow, its arguments and the cap first.
+Resolve the workflow's scope, input (including the selected report for
+`/review-resolve`) and checkout route before dispatching reviewers. Keep that
+scope across rounds unless the user changes it. Honor the workflow's stops
+for missing inputs, prerequisites or authority; they stop the loop too.
+Start a ledger in `local://repeat-<N>.md` (first unused N) with the workflow,
+arguments, resolved scope and cap.
 
 ## Rounds
 
-The workflow's own pass limit, early stop and report end a round, not the
-repeat. Its approval questions wait for the end, except one every round
-needs to run at all (paid trials): ask it once before round 1, for the whole
-cap. Checks it reserves for the end run once, at the end.
+The wrapped workflow's ordinary pass limit and report end a round, not
+the loop. On a user stop, report what remains without starting another
+round or End action. On a workflow-wide hold, do not start another round
+or enter End to make decisions or edits; do only the checks or handoff the
+workflow permits before reporting. Before round 1, identify which actions
+need approval and at what step. Ask once for advance approvals covering the cap
+only where that approval procedure permits batching. Before any round action
+that requires approval (including paid trials), obtain it at the required
+step; the cap is not approval. Defer approvals and checks only when the
+workflow permits it. For `/review-resolve`, finish judging the whole selected
+review, then settle its decision gate before any edits or implementation
+dispatch, even for independent fixes. Neither later rounds nor End reopen
+an unanswered decision or reset the workflow's approval-call limit. Set up
+the chosen checkout before the first round that needs it; if isolated, use
+it for all round work and defer patch-back until after final checks.
 
-1. Dispatch fresh read-only `task` subagents whose slices cover every
-   maintained file in scope: tests, fixtures, manifests and SQL included.
-   Brief them with the workflow's procedure and bar, the user's constraints
-   and their slice. Ask for each candidate's location, evidence and benefit,
-   and the files they read and skipped. Leave out earlier findings, verdicts,
-   declines and round numbers.
-2. Judge each candidate against the live code by the workflow's bar. Apply
-   and verify what meets it, one writer per file. Every change that meets it
-   is applied however small, test-only included; significance in step 4
-   decides only whether another round runs. Decline one below the bar, with
-   the bar's reason. Keep an earlier decline of a re-proposed item unless its
-   evidence is new. Hold only work gated by the workflow or standing rules,
-   with its dependents; apply the rest in this round.
-3. When another writer's change blocks a check, run a narrower check or
-   record the blocker, and go on; do not sleep or poll for their work.
+1. Dispatch fresh read-only `task` subagents. Cover every maintained file
+   in scope, including tests, fixtures, manifests and SQL. Give each its
+   slice, the resolved input and checkout, the workflow's procedure and bar,
+   and user constraints. Request candidate locations, evidence, benefits,
+   and files read or skipped.
+   Omit earlier findings, verdicts, declines and round numbers.
+2. Judge candidates against the code in the chosen checkout and the workflow.
+   Keep earlier declines unless evidence changes. If a required decision
+   remains open and blocks all edits, record the round and report the blocker.
+   Skip the approval and edit steps under End. Otherwise plan checks and
+   capture any needed baseline before editing. Apply and verify every
+   qualifying change the workflow allows now, with one writer per file.
+   Significance affects only whether to run again.
+3. If another writer blocks a check, narrow it or record the blocker;
+   never sleep or poll for their work.
 4. Append the round to the ledger: subagent IDs, files covered and missed,
    changes kept with proof and their effect, declined and held items with
    reasons, and the first verdict that applies:
-   - **Incomplete:** a subagent failed or a maintained file in scope went
-     unread, whatever was kept. Cover the gap next round.
-   - **Clean:** everything covered, nothing kept.
-   - **Insignificant:** everything covered, and the kept changes together fix
-     no reachable defect; change no behavior; remove no file, dependency,
-     code path, duplicated rule, test, assertion or fixture; add no test for
-     an untested outcome; and raise no metric the workflow measures (a
-     testing-guidance goal metric, for one). Examples: names, wording,
-     comments, formatting, reordering, reshaping lines inside one function,
-     reworking this repeat's own edits without fixing a defect in them; such
-     polish stays insignificant even when the workflow asked for it. Name
-     what stayed the same.
-   - **Productive:** any other round that kept a change. Name its effect; a
-     one-line or test-only change can be productive.
+   - **Incomplete:** a reviewer failed or any maintained file went unread.
+     Cover the gap next round, regardless of changes kept.
+   - **Clean:** complete coverage, nothing kept.
+   - **Insignificant:** complete coverage; the changes fix no reachable
+     defect, change no behavior, remove no file, dependency, code path,
+     duplicated rule, test, assertion or fixture, add no test for an
+     untested outcome and improve no measured workflow metric. Names,
+     wording, formatting, reordering and polishing this repeat's own edits
+     without fixing defects are insignificant. Name what stayed the same.
+   - **Productive:** any other complete round that kept a change. Name its
+     effect, even for one-line or test-only changes.
 
-   Declined, held and repeated items, withdrawn or reverted edits and other
-   writers' edits are not kept changes.
-5. On Clean or Insignificant, or at the cap, go to End. Otherwise, once this
-   round's edits and checks have returned and its ledger entry is written,
-   dispatch the next round in a separate call, in this turn, with no chat
-   reply. If no fresh subagent can run, go to End as blocked.
+   Exclude other writers' work and declined, held, repeated or reverted items
+   from kept changes.
+5. On Clean, Insignificant, the cap, or no available fresh subagent, go to
+   End. Otherwise finish edits, checks and the ledger entry before
+   dispatching the next round in a separate call, in this turn, without
+   a chat reply.
 
-An advisor note, during the loop or after the report, is evidence: check it
-against the live code and the ledger. If it proves a verdict wrong (a file
-went unread, a change called insignificant fits a term above), correct the
-ledger; then, if the last round is no longer Clean or Insignificant and the
-cap is not reached, resume the loop, keeping answered approvals as answered.
-A finding about an earlier round that a later fully covered round reviewed
-reopens nothing. Answer with the full updated report, not only a reply to the
-note.
+Check advisor notes against the ledger and the code in the chosen checkout.
+Correct a disproved verdict unless a later complete round covered the finding.
+If the last verdict is no longer Clean or Insignificant and the cap allows it,
+resume only if the workflow may still proceed, without reopening answered
+approvals. Return the full updated report.
 
 ## End
 
-1. Recheck held items against the live code. Ask once, in one `ask` form in
-   the workflow's format, else one radio group per item with file:line,
-   evidence, old → new effect and **Leave unchanged**. Only a submitted
-   selection approves; with no way to ask, list the choices.
-2. Apply approved items under the workflow's rules, without a new round.
-3. Run the workflow's final checks after the last edit.
+1. Recheck only items the workflow permits deferring against the code in
+   the chosen checkout. Ask once, in the workflow's format, else one radio
+   group per item with file:line, evidence, old → new effect and **Leave
+   unchanged**. Only a submitted selection approves; with no way to ask,
+   list the choices. Do not re-ask nondeferred decisions.
+2. If any items were approved, capture their needed pre-edit evidence before
+   applying them under the workflow's rules, without a new round.
+3. Complete the workflow's final checks after the last relevant edit.
+   Reuse results that still cover that state; finish required checkout
+   handoff before reporting.
 
 ## Report
 

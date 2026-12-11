@@ -7,55 +7,64 @@ argument-hint: "<targets…> [--focus <words>]"
 
 Arguments: {{ args | tojson }}
 
-Remove comments that add nothing. Keep useful comments and API descriptions
-as short as their facts allow. Change no executable code.
+Trim comments and authored API descriptions without changing code or meaning.
 
-1. **Resolve targets.** Before `--focus`, each argument is a target; after it,
-   every argument is focus, even if it names an existing path. Without it,
-   arguments starting with `@` and arguments that name existing files or
-   folders are targets; the rest is focus. Strip a leading `@` from targets.
-   If any target is missing or none was given, ask before editing. Include
-   tests and hand-authored code fixtures. Leave ordinary Markdown files
-   alone, including any HTML comments in them. Authored API descriptions
-   are eligible in any format. Leave commented-out code and non-doc output
-   (such as CLI help) unchanged, even if they share a doc comment or string.
-2. **Check what consumes the text.** Preserve directives, type annotations
-   and their attachment, licenses, required docs, executable examples, and
-   original wording or line positions a consumer relies on. Find the consumer
-   or project rule before treating a hand-authored fixture as pinned; its
-   path alone is not a reason to hold it. A check that only requires a fresh
-   export does not pin the old wording.
-   A file is a migration when a project migrator applies it (typically a
-   numbered file under `migrations/`); other schema files are ordinary
-   source. Before editing a migration, establish that it is editable under
-   `rule://applied-migration-edits`: even prose can change the checksum.
-   Naming a target isn't approval to edit a merged migration. Hold unproven
-   cases; don't add a migration or reset a database for prose.
-   For derived docs, confirm the source is in scope and its generator is
-   available. Check for stale or dirty outputs before overwriting them; use
-   temporary exports to separate your changes from existing drift when needed.
-   Hold the source edit if regeneration would include unrelated changes or
-   overwrite existing work.
-3. **Trim in context.** Report existing false claims with evidence; don't
-   correct them or delete them for being false. Leave the false passage
-   verbatim, even if it repeats another comment.
-   Delete filler, or a duplicate when the same claim survives for the same
-   reader; a correct account elsewhere is not a duplicate of a false claim.
-   Read the surviving home and the surrounding text; don't leave a dangling
-   reference. Before shortening,
-   name the facts to keep: who, under what conditions, must or may do what,
-   with what effect, and why. Preserve qualifiers, exceptions, links and
-   rationale; add no claims or change what causes an effect. Leave
-   already-tight text alone.
-4. **Verify prose parity.** Compare your patch against the pre-edit text.
-   Preserve token separation and significant line breaks. Regenerate affected
-   checked-in or published docs, including outputs outside the targets.
-   Compare old and new at every affected published location, including
-   summaries and deletions. The same facts must remain in the same fields;
-   API structure and link destinations must stay the same. Use the narrow
-   checks that cover the affected syntax, types, lint and docs. Allow one
-   repair and recheck; undo only your own edits whose parity remains unproven.
+## Resolve scope
 
-Report what you trimmed, what you held or did not inspect and why, false
-claims or code issues with evidence, and regeneration and check results.
-Leave edits unstaged unless the user asks for a commit.
+Before `--focus`, every argument is a target; after it, every argument is
+focus, even if it is an existing path. Without `--focus`, arguments starting
+with `@` and existing files or folders are targets; the rest is focus. Strip
+one leading `@` from targets. If any target is missing or none was given,
+ask before editing.
+
+Include tests and hand-authored code fixtures. Leave ordinary Markdown
+(including HTML comments), commented-out code and non-doc output such as CLI
+help unchanged. Authored API descriptions qualify in any format.
+
+## Decide what can change
+
+- Read the surrounding text and find its consumers. Preserve directives and
+  type annotations with their attachment, licenses, required docs, executable
+  examples, and any wording or line positions a consumer depends on. A fixture
+  path alone does not pin text; find the consumer or rule. A check requiring
+  a fresh export does not pin the old wording.
+- Even prose can change a migration checksum. Leave migrations applied to a
+  shared database alone. If the project has never been deployed to a shared
+  environment, trim a merged migration only with explicit approval for that
+  file. If its status is unclear, leave it alone. Never add a migration or
+  reset a database for prose.
+- Leave false claims verbatim and report them with evidence. Otherwise delete
+  filler. Delete a duplicate only if the same claim survives for the same
+  reader; check the surviving text and references. Before shortening, identify
+  who must or may do what, when, with what effect, and why. Preserve conditions,
+  exceptions, links and rationale; add no claims or change causation.
+
+## Preflight derived docs
+
+Before editing prose with derived outputs, confirm its source is in scope
+and its official generator is available. Regenerating the full output set
+must not include unrelated drift or overwrite existing work. Before any
+generator run, even a temporary pre-edit export, identify its inputs,
+destinations and effects. Use a local export that cannot overwrite any
+existing work. When needed, compare the export with existing outputs to
+find stale or locally modified outputs. If these checks fail, leave the
+affected source passages unchanged and proceed only with independent edits.
+Identify syntax, type, lint and doc checks before editing.
+
+## Edit and verify
+
+Apply only cleared trims. Compare with the
+pre-edit text, preserving token separation and significant line breaks.
+Regenerate affected checked-in or published artifacts locally, even outside
+the targets. Compare every affected published location, including summaries
+and deletions: facts stay in the same fields, and API structure and link
+destinations stay unchanged. Run narrow syntax, type, lint and doc checks that
+cover the edits. Allow one repair and recheck; if parity remains unproven,
+undo only your affected source and derived edits, then verify the remaining
+changes and their outputs before reporting.
+
+## Report
+
+List what you trimmed, what you held or did not inspect and why, false claims
+or code issues with evidence, and regeneration and check results. Leave edits
+unstaged unless the user asks for a commit.

@@ -1,24 +1,30 @@
 # Reviewing unit tests
 
-Read the code under test and the project's test setup first, then the tests. Judge each test by the standard in SKILL.md: would it fail if the rule it names broke?
+For review only, leave the working code and tests unchanged. Read the unit,
+its promises and the project's test setup before the tests. Review in both
+directions:
 
-Review in two directions:
-
-- From the tests: check each test against the standard.
-- From the code: list every rule each unit promises (each branch and boundary of a function; what a component shows and calls back with for each user action and each result of what it awaits; what a hook returns over time and cleans up; each request a store sends and what the caller gets back), and find the test that proves each one. A rule with no test is a finding. Compare each rule with the code to find the code's own bugs.
+- For each test, apply [the standard](../SKILL.md#the-standard): would a regression in the rule it names fail the test?
+- For each promised rule, find the test that proves it and check the implementation against the promise. Report missing tests and code bugs separately.
 
 ## What to look for
 
 Rank findings by how likely each is to let a real regression through:
 
-1. **False greens:** an `expect` inside a `.then`, `.catch` or callback that may never run; a promise not awaited, so the test ends before its assertion; an absence (`queryBy...`, `not.toHaveBeenCalled()`, an empty list) with no anchor before it; `toHaveBeenCalled()` or `objectContaining` where the promise is the exact value; `toContain` or `toBeTruthy` on a value with a known exact form; a mock that returns the answer the test then asserts, so the unit's logic never runs; expected values computed with the unit's own logic; test data where values that could be swapped are equal (an id that equals the owner id).
-2. **Tests that assert a bug:** expectations read back from the implementation instead of the promise. Compare each expectation with the unit's docs, types and callers. The code bug is a finding too.
-3. **Rules nobody tests:** boundary values and the values just past them; invalid input and what it must not trigger; the failure of each awaited call; each branch of conditional rendering; pending states; cleanup on unmount; each request parameter's cases.
-4. **Flakiness risks:** real timers and sleeps; the real clock or time zone deciding the outcome; mock implementations, globals or timers left for the next test; order-dependent state.
-5. **Weak or costly tests:** `fireEvent` where a user interaction is meant; `getByTestId` or `container.querySelector` where a role or label exists; manual `act` around Testing Library calls; snapshots standing in for assertions; tests of React or a library rather than the code; mocks of the unit's own helpers.
+1. **False greens:** skipped or unawaited assertions; absence without proof the relevant state was reached; partial or truthy checks of exact outcomes; mocks that supply the result instead of running the unit; expectations copied from the unit; equal inputs that hide swapped values.
+2. **Tests that assert a bug:** expectations conflict with the docs, types or callers.
+3. **Missing coverage:** boundaries and their neighbors, refused input and forbidden side effects, awaited failures, conditional rendering, pending states, cleanup and request variants.
+4. **Flakiness:** real timers, sleeps or time zones; mocks, globals, timers or other state that leaks across tests.
+5. **Weak or costly tests:** event shortcuts, implementation selectors, unnecessary `act`, snapshots in place of behavior assertions, tests of library behavior or mocks of the unit's own helpers.
 
-Confirm a suspicion when it is cheap: temporarily break the rule in the code (invert a condition, drop a parameter, change a boundary), run the test to see it still pass, then revert, so the review leaves nothing changed.
+When cheap, confirm a suspected gap on an isolated copy. Apply the run
+prerequisites in [Find the promise](../SKILL.md#find-the-promise) before the
+baseline or mutation run. First confirm the test passes on the unmodified
+copy. Then break one rule in that copy (invert a condition, drop a parameter
+or change a boundary) and rerun the same test: a pass confirms the gap.
+If the copy or baseline is unavailable, report what you found by inspection;
+don't say you reproduced it.
 
 ## Report
 
-For each finding give the test (file:line), or for an untested rule the code (file:line), what it would let through, how you confirmed it, and the concrete fix. List bugs in the code separately from problems with the tests. Change the tests only if the user asked for changes; then follow SKILL.md to write them.
+For each finding, give the test's file and line (or the code's for a coverage gap), the regression it could miss, the evidence and the concrete fix. List code bugs separately. Edit tests only if asked, following [SKILL.md](../SKILL.md).

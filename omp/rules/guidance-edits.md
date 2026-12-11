@@ -13,6 +13,9 @@ scope: >-
 repeatMode: once
 ---
 
-This file is agent guidance. Read `skill://writing-guidance` and its
-`writing.md` and, for a skill, rule or command, the kind's file beside it
-(`skills.md`, `rules.md`, `commands.md`), then redo the edit to meet them.
+Before making or retrying an edit, read `skill://writing-guidance` and its
+`references/writing.md`. For a context file, rule, skill, command or agent,
+also read its `references/omp-delivery.md`. Use those instructions
+to settle scope and plan verification before editing. If the edit already
+ran, review it against the same criteria. Refer to the pre-edit state where
+needed and fix only what fails the criteria.

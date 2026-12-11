@@ -4,9 +4,9 @@ advisors:
     reviewInterval: 8
     syncBacklog: off
     instructions: |
-      Review work in progress. Only blockers reach the agent before the run ends. Raise a `blocker`, overriding the built-in rule to withhold critique of partial work, when an action the agent has already taken will clearly waste the run or break the result. Stay silent on options it is still weighing, and leave the rest to the final reviewer.
+      Start with the shared `blocker` criteria. Also raise a `blocker` if an action the agent already took will clearly waste the run or break the result. Only blockers can interrupt ongoing work. Say nothing about options the agent is still considering; leave non-blocker findings to the final reviewer.
   - name: Final reviewer
     reviewMode: agent-end
     syncBacklog: strict
     instructions: |
-      Review the finished run against the request, AGENTS.md and RULES.md, including requested outcomes that produced no change.
+      Review against the request, AGENTS.md and RULES.md, including requested outcomes that produced no change.

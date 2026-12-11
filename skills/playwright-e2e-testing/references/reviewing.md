@@ -1,9 +1,10 @@
 # Reviewing e2e specs
 
-Read the page and the helpers the specs use, then the specs. Review in two directions:
+For review only, leave the working page and specs unchanged. Read the page
+and its test helpers, then the specs. Review in both directions:
 
-- From the specs: would each test fail if the behavior it names broke (the standard in SKILL.md)?
-- From the page: list every promise it makes (what each role sees and can do, what each filter, search and page sends and shows, each validation rule, each request and its body, the loading, empty and error states, what depends on the date) and find the test that proves each one. A promise with no test is a finding even when every test is sound. Compare each promise with the page's code to find the page's own bugs.
+- **Spec → promise.** Would each test fail if the behavior it names broke? Apply [the standard](../SKILL.md#the-standard).
+- **Promise → spec.** Map each promise to a test: roles, filters, search, paging, validation, requests and bodies, loading, empty and error states, and date-dependent behavior. Report untested promises even if all existing tests are sound. Compare each promise with the page code to find product bugs.
 
 ## What to look for
 
@@ -15,8 +16,14 @@ Rank findings by how likely each is to let a real regression through:
 4. **Flakiness risks.** Fixed sleeps and `networkidle`; the machine clock or time zone deciding the outcome; `.first()` and `.nth()` where content can discriminate; state shared between tests; routes registered after navigation.
 5. **Weak or costly tests.** CSS selectors where an accessible locator exists; assertions on DOM structure or classes; UI login repeated in every test; one test per trivial assertion; tests of the framework or a third-party widget.
 
-Confirm a suspicion when it is cheap: break the behavior in the page (invert a condition, drop a parameter, change a label), run the spec to see it still pass, then revert the page so the review leaves nothing changed.
+When cheap, confirm a suspected gap on an isolated copy. Apply the run
+prerequisites in [Find the promise](../SKILL.md#find-the-promise) before the
+baseline or mutation run. First confirm the spec passes on the unmodified
+copy. Then break one behavior in that copy (invert a condition, drop a
+parameter, change a label) and rerun the same spec: a pass confirms the gap.
+If the copy or baseline is unavailable, report what you found by inspection;
+don't say you reproduced it.
 
 ## Report
 
-For each finding give the test (file:line), or for an untested promise the page code (file:line), what it would let through, how you confirmed it, and the concrete fix. List page bugs separately from spec problems. Change the specs only if the user asked for changes; then write them by SKILL.md.
+For each finding, give the test's file and line (or the page's for missing coverage), the regression it could miss, how you confirmed it, and the fix. Separate page bugs from spec problems. Edit specs only if asked; follow [the skill](../SKILL.md) when writing them.

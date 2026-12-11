@@ -26,15 +26,13 @@ scope:
 interruptMode: never
 ---
 
-Check the handler you just wrote.
-
 - Catch only the specific exception type you expect, at the level that can act
   on it: show the user feedback, return a typed fallback, retry a
   known-transient operation, or translate it to a domain error.
-- Unexpected errors must propagate to whatever reports them. Do not
-  log-and-continue.
-- Not swallowing: a handler that re-raises, wraps (`raise X from e`), or hands
-  the failure to the caller.
-- If ignoring a specific failure is correct, catch that exact type and write why
-  on the line.
-- A temporary probe or mutation you revert before finishing needs no change.
+- Let unexpected errors reach the code that reports them: re-raise them,
+  wrap them (`raise X from e`), or pass them to the caller. Do not log them
+  and continue.
+- If a specific failure should be ignored, catch that exact type and state
+  why on the same line.
+- You may leave a temporary probe or mutation as-is if you revert it before
+  finishing.

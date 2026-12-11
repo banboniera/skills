@@ -1,76 +1,112 @@
 ---
 name: writing-guidance
-description: "Use when creating, pruning or moving agent guidance: AGENTS.md, RULES.md, rules, skills, commands."
+description: "Use when asked to create, fix, shorten, restructure or move agent guidance (AGENTS.md, CLAUDE.md, RULES.md, rules, skills, commands) or to make a correction stick for future agents. Not for only explaining why guidance failed (evaluating-guidance) or for trials (testing-guidance)."
 ---
 
 # Writing guidance
 
-Goal: every line is true, rests on its authority, and sits in the one home
-that reaches the agents who need it before they decide; nothing else stays.
-Read [writing.md](writing.md) first, and the file for the kind you write:
-[skills.md](skills.md), [rules.md](rules.md) or [commands.md](commands.md).
+Change what a future agent decides, using the narrowest home that reaches it
+before the decision; writing nothing is a valid result. Keep three claims
+apart until each is checked: the file is valid, it reaches the deciding
+agent in time, and the agent then acts correctly.
 
-1. **Evidence.** Name the failure the guidance fixes, or the procedure to
-   capture, with its source: session lines, the user's correction, the
-   request. Take a procedure from the transcript as it happened. Add guidance
-   only for a failure seen twice, one costly failure (security, tenancy,
-   money, data loss, irreversible operations) or a user request.
-2. **Existing guidance.** Search what loads where the failure happened
+Read [writing.md](references/writing.md) first. Read
+[omp-delivery.md](references/omp-delivery.md) before creating or changing a
+context file, rule, skill, command or agent, or changing who receives
+guidance, when, or how it is invoked.
+
+For “Why is X here?” or another assessment-only request, answer with the
+verdict, evidence and home per
+[evaluating-guidance](skill://evaluating-guidance)'s Audit. Do not edit.
+
+1. **Evidence.** Name the decision: the agent that makes it, when, the
+   desired action, and a nearby case where the guidance must not apply.
+   Cite the failure or observed procedure from the transcript, user
+   correction or request. Add guidance only for a failure seen twice, one
+   costly failure (security, tenancy, money, data loss, irreversible
+   operations), or a user request.
+2. **Existing guidance.** Search what loads where the decision happens
    (`~/.omp/agent/`, the project's `.omp/`, context files on the path,
-   imports, the worker's assignment). When the cause of a failure is unknown,
-   trace it per [evaluating-guidance](skill://evaluating-guidance) first. If
-   something covers the topic, check whether it reached the deciding agent
-   before the decision: `omp ttsr test` shows a rule match, the session shows
-   delivery and reads. If it arrived, fix the text that was wrong or unclear
-   instead of adding a second home. On a contradiction, cite both lines; fix
-   the one a verified policy or fact contradicts, report it when out of
-   scope, ask when authority is unclear.
-3. **Prune and place.** Apply [Where it belongs](writing.md#where-it-belongs)
-   to every fact in scope. Prefer a check whose failure names the fix, or a
-   code change that removes the trap, over prose; write nothing when agents
-   already act right. When the user names the home ("add to AGENTS.md"),
-   write it there and recommend the better home in the report.
-   - **Cleanup or rewrite** ("remove what isn't needed", "rewrite from
-     scratch"): list the decisions agents get wrong without guidance, from
-     the project's code, checks, policy and incidents. Then split the old file
-     into facts and record each one's verdict (keep, correct, move to a named
-     home, delete with the reason, ask the user) and evidence. Write the
-     destinations first, then the target from the facts that stay, under
-     headings chosen for them.
-   - **Shorten only:** apply the [shortening check](writing.md#each-line);
-     report placement defects without fixing them.
-   - **"Why is X here?":** answer with its verdict and home; change nothing
-     until asked.
-4. **Draft**, then reread it as an agent that never saw this conversation and
-   fix what it could not follow. Check every fact, permission and reason per
-   [Facts and authority](writing.md#facts-and-authority).
-5. **Check** with the kind's checks and
-   `python3 "$(realpath skill://writing-guidance/scripts/audit.py)"` from the
-   project root; resolve or justify each lead. Every path, command, link,
-   `skill://` or `rule://` URL, skill, agent, tool and model named exists;
-   frontmatter is valid YAML. Before moving, renaming or deleting text, search
-   guidance, docs, code comments, tests, scripts and eval sets for its file
-   name, `#anchor`s, its heading named in prose, its `skill://`/`rule://` name
-   and a distinctive phrase; repoint or remove each hit and check the
-   destinations. A test or eval pinning a heading or sentence moves with the
-   text; it is never a reason to keep it. Leave a one-line pointer only where
-   agents still look, never an alias. After reversing a policy or correcting a
-   fact, find every eval case that encodes the old one: run
-   `python3 "$(realpath skill://testing-guidance/scripts/sweep.py)" --root . --old '<regex>'`
-   with an `--old` for each wording of the old policy (prompt, expectation,
-   check), then rewrite each dev-set hit with the change and rerun until no
-   dev-set hit remains. Never edit a held-out batch (`heldout-<K>/`); report
-   its hits to the user ([Policy changes](skill://testing-guidance/evals.md#criteria)).
-6. **Measure.** For guidance that shapes behavior, extend its dev set and run
-   the free dry run of [testing-guidance](skill://testing-guidance).
-   Recommend a paid trial with its estimate; run it only with approval.
-   Context files (`AGENTS.md`, `CLAUDE.md`, `RULES.md`) use its context
-   target and
-   [placement run](skill://testing-guidance/micro-tests.md#placement-of-always-loaded-guidance);
-   `WATCHDOG.md` gets a dry run only.
+   imports, the worker's assignment). If the target is a synced or generated
+   copy, change its source. When the cause of a failure is unknown, trace it
+   with evaluating-guidance's Scope and Audit, without entering its Fix
+   section. If something covers the topic, check with the
+   [probes](references/omp-delivery.md#probes) whether it reached the
+   deciding agent before the decision; if it did, plan to correct it in
+   place. Cite both sides of any contradiction and name the verified fact or
+   policy that rules one out. Report out-of-scope fixes; ask if authority is
+   unclear. Do not edit yet.
+3. **Plan before editing.** Settle what can change and whose approval is
+   needed. List the checks that will prove the final state and record what
+   the change must preserve: for a cleanup, move or rewrite, the commands,
+   paths, conditions, exceptions, approval and safety gates, audiences and
+   entry points the text carries, and its starting size.
+   - **Shorten only** (“trim”, “tighten”): use the
+     [shortening check](references/writing.md#each-line). Report placement
+     defects without fixing them.
+   - **Cleanup or rewrite** (“remove what isn't needed”, “fix the order”):
+     identify ordering fixes first per [Procedures](references/writing.md#procedures).
+     Use code, checks, policy and incidents to decide what to keep, correct,
+     move, drop or ask about. Plan a rewrite if the outline gets in the way.
+     If nothing needs changing, say why.
+
+   Use [Where it belongs](references/writing.md#where-it-belongs) for placement.
+   Prefer a check whose failure names the fix or a code change that removes
+   the trap. If the user names the home, use it and report a better home if
+   one exists. Before moving, renaming or deleting text, search guidance,
+   docs, code comments, tests, scripts and dev evals for its filename, anchors,
+   headings, `skill://` or `rule://` name, and a distinctive phrase.
+
+   For a policy reversal or factual correction, search each old phrase
+   literally. For dev cases, run:
+
+   ```sh
+   rg --hidden --no-ignore -nF -g '!**/confirm-*/**' -- '<old wording>' \
+     .omp/evals
+   ```
+
+   For confirmation batches use `-lF -g '**/confirm-*/**'`
+   instead: report matching filenames without opening, printing or editing
+   their contents.
+
+   Before editing behavior-shaping guidance, record the shipped revision,
+   contract, comparison arms and any baseline the edit would invalidate.
+   Follow [testing-guidance](skill://testing-guidance) for dev cases and
+   approval before paid authoring. Check the candidate after it exists.
+4. **Draft.** Apply ordering fixes before cutting and clarifying text.
+   Write the replacement text at its destination before removing the
+   original. Update the references found in step 3, including tests and
+   dev evals that pin the old text, and confirm each check still exercises the
+   moved text rather than passing on nothing. Leave a one-line pointer only
+   where agents still look, never an alias. Check every fact, permission and
+   reason per [Facts and authority](references/writing.md#facts-and-authority).
+   Reread the draft as an agent who never saw this conversation. Walk the
+   normal path, stops, exceptions and handoffs. Fix missing inputs and unsafe
+   ordering. Confirm that everything recorded in step 3 survives in the
+   draft or at its destination. Rerun any sweep and resolve remaining
+   dev-set hits.
+5. **Check** the file and its delivery:
+   - Run the kind's checks in [omp-delivery.md](references/omp-delivery.md)
+     and `python3 "$(realpath skill://writing-guidance/scripts/audit.py)"`
+     from the project root. It lists always-loaded sizes, dangling paths,
+     anchors and `skill://` or `rule://` names, and files beside a
+     `SKILL.md`; resolve or justify each lead. Validate YAML frontmatter and
+     verify every named path, command, link, URL, skill, agent, tool and model.
+   - Run the [probes](references/omp-delivery.md#probes) from the deciding
+     agent's working directory and role. A listing proves discovery, not
+     arrival; say which one you observed.
+6. **Measure.** For behavior-shaping guidance, run the final free `check`
+   per testing-guidance. For lines moved out of `AGENTS.md` or `RULES.md`,
+   plan a trial of `old=<rev>` against `with` whose `control` cases are
+   unrelated work and whose `target` cases need the moved fact; that paid
+   run needs its own approval of cases, model and cap. A
+   baseline that passes without the text supports proposing a cut, never
+   dropping a requirement the user set. Report which measurements did not
+   run and why.
 7. **Report** what changed and why; for a cleanup, each fact's verdict, home,
    evidence, and the size before and after; each contradiction and which text
    holds; each permission written with the user's words it rests on; checks
-   and measurements with results; and when it reaches agents: a skill body on
-   the next read, descriptions, rules and commands in the next session, a
-   worker at its next spawn. Leave changes uncommitted unless asked.
+   and measurements with results, and which of the three claims each
+   supports; and when it reaches agents: a skill body on the next read,
+   descriptions, rules and commands in the next session, a worker at its
+   next spawn. Leave changes uncommitted unless asked.

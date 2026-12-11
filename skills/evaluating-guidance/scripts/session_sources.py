@@ -1,6 +1,7 @@
 """Project scope, transcript references, and review state."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -78,12 +79,21 @@ def project_roots(project):
         check=False,
         capture_output=True,
         text=True,
-    ).stdout
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if listing.returncode:
+        if listing.stderr.startswith("fatal: not a git repository (or "):
+            return {project}
+        msg = (
+            f"git worktree list failed for {project} (exit {listing.returncode}): "
+            f"{listing.stderr.strip()}"
+        )
+        raise ValueError(msg)
     return {
         project,
         *(
             Path(item[9:]).resolve()
-            for item in listing.split("\0")
+            for item in listing.stdout.split("\0")
             if item.startswith("worktree ")
         ),
     }
@@ -112,8 +122,12 @@ def decode(raw):
     return obj if isinstance(obj, dict) else None
 
 
+def open_journal(path):
+    return (gzip.open if path.suffix == ".gz" else open)(path, "rb")
+
+
 def header(path):
-    with path.open("rb") as lines:
+    with open_journal(path) as lines:
         for raw in islice(lines, 6):
             if (obj := decode(raw)) and obj.get("type") == "session":
                 return obj
@@ -129,17 +143,9 @@ def is_running(path, running):
     return running is not None and path.resolve().with_suffix("") == running
 
 
-def candidates(root, roots, since=None, until=None, *, use_mtime=True):
-    """Narrow by bucket, arrival time and header before scanning payloads."""
-    if not root.is_dir():
-        return
-    cutoff = (
-        datetime.fromisoformat(since).replace(tzinfo=UTC).timestamp()
-        if since and use_mtime
-        else None
-    )
+def project_buckets(root, roots):
     prefixes = {pair for project in roots for pair in bucket_prefixes(project)}
-    buckets = [
+    return [
         bucket
         for bucket in root.iterdir()
         if bucket.is_dir()
@@ -154,6 +160,59 @@ def candidates(root, roots, since=None, until=None, *, use_mtime=True):
             for prefix, suffix in prefixes
         )
     ]
+
+
+def journal_times(path):
+    """The earliest and latest record times of a plain or gzipped journal."""
+    earliest = latest = None
+    with open_journal(path) as lines:
+        for raw in lines:
+            if (obj := decode(raw)) and isinstance(obj.get("timestamp"), str):
+                stamp = timestamp(obj["timestamp"])
+                earliest = stamp if earliest is None else min(earliest, stamp)
+                latest = stamp if latest is None else max(latest, stamp)
+    return earliest, latest
+
+
+def archived(root, roots, since, until, excludes):
+    """Sessions `omp gc --archive` moved beside the history root as .jsonl.gz, with
+    their task transcripts, whose records reach into [since, until): the scan cannot
+    read them, so they block."""
+    archive = root.parent / "archive" / "sessions"
+    if not archive.is_dir():
+        return
+    for bucket in project_buckets(archive, roots):
+        for path in sorted(bucket.glob("*.jsonl.gz")):
+            cwd = header(path).get("cwd")
+            if excluded(path, archive, excludes) or (
+                cwd and not any(Path(cwd).resolve().is_relative_to(p) for p in roots)
+            ):
+                continue
+            children = (
+                child
+                for child in Path(str(path).removesuffix(".jsonl.gz")).rglob("*.jsonl*")
+                if child.name.endswith((".jsonl", ".jsonl.gz"))
+                and not child.name.startswith("__")
+                and child.name != "changes.jsonl"
+            )
+            for journal in (path, *children):
+                earliest, latest = journal_times(journal)
+                # Without readable times a journal cannot show it lies outside the window.
+                if earliest is None or (earliest < until and latest >= since):
+                    yield path
+                    break
+
+
+def candidates(root, roots, since=None, until=None, *, use_mtime=True):
+    """Narrow by bucket, arrival time and header before scanning payloads."""
+    if not root.is_dir():
+        return
+    cutoff = (
+        datetime.fromisoformat(since).replace(tzinfo=UTC).timestamp()
+        if since and use_mtime
+        else None
+    )
+    buckets = project_buckets(root, roots)
     for path in sorted(
         p
         for bucket in buckets
@@ -235,7 +294,6 @@ class Record:
 
 def read_records(path):
     records, bad = [], []
-    version = set()
     before = path.stat()
     with path.open("rb") as lines:
         for number, raw in enumerate(lines, 1):
@@ -249,8 +307,6 @@ def read_records(path):
                 except argparse.ArgumentTypeError:
                     bad.append(number)
                     continue
-            if writer := (obj.get("runtime") or {}).get("version"):
-                version.add(writer)
             records.append(
                 Record(
                     {
@@ -267,7 +323,6 @@ def read_records(path):
     return (
         records,
         bad,
-        version,
         (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size),
     )
 
@@ -518,11 +573,10 @@ def checkpoint(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return None
 
 
 def save_checkpoint(path, obj):
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=".record-", delete=False
     ) as handle:

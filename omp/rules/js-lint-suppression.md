@@ -14,8 +14,8 @@ scope:
 interruptMode: never
 ---
 
-This comment switches lint off for a whole file, a range, a rule group or every
-rule. A lint finding is a defect report: fix the code.
+Fix the lint finding; do not disable lint for a whole file, a range, a rule
+group, or every rule.
 
 - If one rule is wrong for one line, suppress that rule on that line and give
   the reason:

@@ -2,16 +2,18 @@
 """Extract evidence for a guidance audit, without judging incidents."""
 
 import argparse
+import fcntl
 import os
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from session_facts import KNOWN_CUSTOM, KNOWN_TYPES, AuditScope, extract, genuine_prompt
 from session_sources import (
     Record,
+    archived,
     candidates,
     checkpoint,
     checkpoint_path,
@@ -67,15 +69,12 @@ def projects_for(paths):
     return projects
 
 
-def scan_window(args, projects, root):
+def scan_window(args, reviews):
     now = datetime.now(UTC)
     until = args.until or timestamp(now.isoformat())
     since = args.since
     if since is None:
-        previous = [
-            checkpoint(checkpoint_path(project, root)).get("until")
-            for project in projects
-        ]
+        previous = (review and review["until"] for review in reviews.values())
         cutoff = timestamp((now - timedelta(days=14)).isoformat())
         since = min(timestamp(end) if end else cutoff for end in previous)
     if since >= until:
@@ -161,18 +160,25 @@ def agent_paths(children, root, excludes, running):
 def inspect_transcript(path, head, scope):
     facts = []
     calls = {}
-    records, bad, versions, changed = read_records(path)
+    records, bad, changed = read_records(path)
     first = next((row for row in records if row.kind == "session"), None)
     window = scope.window
-    selected = (
-        bool(bad) or changed or any(window[0] <= row.ts < window[1] for row in records)
-    )
+    since, until = window
+    selected = bool(bad) or changed
+    versions, models = set(), set()
+    for row in records:
+        if since <= row.ts < until:
+            selected = True
+            if writer := (row.data.get("runtime") or {}).get("version"):
+                versions.add(writer)
+            if row.kind == "model_change" and (model := row.data.get("modelId")):
+                models.add(model)
     # Read older parents to resolve calls and branches even if only a child is in window.
     gaps = []
     if first and first.data.get("cwd"):
         facts, calls, gaps = extract(records, first, scope)
     if not selected:
-        return None, facts, calls, versions
+        return None, facts, calls, versions, models
     missing_header = not head or not head.get("cwd") or not head.get("id")
     info = {
         "path": str(path),
@@ -208,16 +214,22 @@ def inspect_transcript(path, head, scope):
             "basis": "inferred",
             "ref": {key: value for key, value in digest.ref.items() if key != "entry"},
         }
-    return info, facts, calls, versions
+    return info, facts, calls, versions, models
 
 
 def merge_facts(transcripts):
     """Keep local packet refs; count invariant records in a fork family once."""
-    identifiers = {info["path"]: info["transcript_id"] for info, _ in transcripts}
-    parents = {
-        info["transcript_id"]: identifiers.get(info["copied_from"], info["copied_from"])
+    counts = Counter(info["transcript_id"] for info, _ in transcripts)
+    identifiers = {
+        info["path"]: id_
+        if (id_ := info["transcript_id"]) and counts[id_] == 1
+        else info["path"]
         for info, _ in transcripts
-        if info["transcript_id"] and info["copied_from"]
+    }
+    parents = {
+        identifiers[info["path"]]: identifiers.get(source, source)
+        for info, _ in transcripts
+        if (source := info["copied_from"]) and counts[source] <= 1
     }
 
     def family(id_):
@@ -230,7 +242,7 @@ def merge_facts(transcripts):
     seen = {}
     for info, rows in transcripts:
         occurrences = defaultdict(int)
-        lineage = family(info["transcript_id"] or info["path"])
+        lineage = family(identifiers[info["path"]])
         for fact in rows:
             ref = fact["refs"][0]
             local = (ref["entry"], fact["kind"], fact["ts"])
@@ -275,20 +287,48 @@ def add_transcript(manifest, transcripts, info, rows):
         manifest["blocking"].append(info["path"])
 
 
+def review_history(projects, root):
+    return {
+        str(project): (
+            {key: review.get(key) for key in ("until", "omp_versions", "models")}
+            if (review := checkpoint(checkpoint_path(project, root))) is not None
+            else None
+        )
+        for project in projects
+    }
+
+
+def write_packets(out, manifest, session_groups, budget):
+    directory = out / "packets"
+    directory.mkdir(mode=0o700)
+    for name, group in session_groups.items():
+        duplicates = iter(group)
+        main, main_context, transcripts = next(duplicates)
+        for duplicate, _, rows in duplicates:
+            manifest["blocking"].append(
+                f"duplicate session id {name}: {main} and {duplicate}"
+            )
+            transcripts.extend(rows)
+        manifest["sessions"][name] = {
+            "packets": packets(directory, name, transcripts, budget, main),
+            "main_context": main_context,
+        }
+
+
 def scan(args):
     root = session_root(args.sessions)
     projects = projects_for(args.project)
     roots = set().union(*(project_roots(project) for project in projects))
-    window = scan_window(args, projects, root)
+    reviews = review_history(projects, root)
+    window = scan_window(args, reviews)
     running = running_session()
     cutoff = live_cutoff(root, roots, window, running, args.exclude)
     if cutoff:
         window = (window[0], cutoff["until"])
     out = audit_out(args.out)
-    packet_dir = out / "packets"
-    packet_dir.mkdir(mode=0o700)
     manifest = {
-        "projects": list(map(str, projects)),
+        "projects": list(reviews),
+        "previous_review": reviews,
         "roots": sorted(map(str, roots)),
         "since": window[0],
         "until": window[1],
@@ -313,7 +353,8 @@ def scan(args):
         for name in names
         if Path(name).name == "RULES.md"
     }
-    versions = set()
+    versions, models = set(), set()
+    session_groups = defaultdict(list)
     if not root.is_dir():
         manifest["blocking"].append(f"session history not found: {root}")
     use_mtime = not (args.sessions or os.environ.get("GUIDANCE_SESSIONS"))
@@ -340,20 +381,25 @@ def scan(args):
             scope = AuditScope(
                 name, agent, window, rules_md, parent, links, inventory_paths
             )
-            info, rows, calls, writers = inspect_transcript(path, item, scope)
+            info, rows, calls, writers, model_ids = inspect_transcript(
+                path, item, scope
+            )
             parent_by_path[str(path)] = calls
             if info and (path != main or recent):
                 main_context = info.pop("main_context", main_context)
                 add_transcript(manifest, transcripts, info, rows)
                 versions.update(writers)
-        if not transcripts:
-            continue
-        manifest["sessions"][name] = {
-            "packets": packets(packet_dir, name, transcripts, args.budget, str(main)),
-            "main_context": main_context,
-        }
-        all_transcripts.extend(transcripts)
+                models.update(model_ids)
+        if transcripts:
+            session_groups[name].append((str(main), main_context, transcripts))
+            all_transcripts.extend(transcripts)
+    write_packets(out, manifest, session_groups, args.budget)
+    manifest["blocking"] += [
+        f"archived session in window: {path}"
+        for path in archived(root, roots, *window, args.exclude)
+    ]
     manifest["omp_versions"] = sorted(versions)
+    manifest["models"] = sorted(models)
     write_bundle(out, manifest, all_transcripts)
 
 
@@ -415,23 +461,31 @@ def record(args):
         raise ValueError(msg)
     reject_outside_sessions(reviews, manifest["sessions"])
     path = checkpoint_path(project, root)
-    previous = checkpoint(path).get("until")
-    if previous and start > timestamp(previous):
-        msg = f"cannot record a gap after {previous}"
-        raise ValueError(msg)
-    if previous and end <= timestamp(previous):
-        print(f"review is already recorded through {previous} UTC")
-        return
-    save_checkpoint(
-        path,
-        {
-            "project": str(project),
-            "since": start,
-            "until": end,
-            "sessions": len(expected),
-            "recorded_at": now.isoformat(),
-        },
-    )
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with os.fdopen(
+        os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_WRONLY, 0o600), "wb"
+    ) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = (checkpoint(path) or {}).get("until")
+        previous_end = timestamp(previous) if previous else None
+        if previous_end and start > previous_end:
+            msg = f"cannot record a gap after {previous}"
+            raise ValueError(msg)
+        if previous_end and end <= previous_end:
+            print(f"review is already recorded through {previous} UTC")
+            return
+        save_checkpoint(
+            path,
+            {
+                "project": str(project),
+                "since": start,
+                "until": end,
+                "sessions": len(expected),
+                "recorded_at": now.isoformat(),
+                "omp_versions": manifest.get("omp_versions"),
+                "models": manifest.get("models"),
+            },
+        )
     print(f"recorded through {end} UTC: {path}")
 
 

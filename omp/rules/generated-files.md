@@ -24,10 +24,13 @@ scope:
   tool:edit(**/Cargo.lock), tool:write(**/Cargo.lock)"
 ---
 
-- Change the source and rerun the project's generator: the OpenAPI export for
-  schemas and clients, the router or i18n plugin for its output, the package
-  manager for lockfiles, the build for `dist`/`.next`/`.astro`/`target`/`cdk.out`.
-  The project's `AGENTS.md` or scripts name the command.
-- Never patch installed dependencies in `node_modules`/`.venv`; fix the caller,
+- For installed dependencies in `node_modules`/`.venv`, fix the caller,
   upgrade, or use the package manager's patch mechanism (`patches/`).
-- If this path is hand-written despite its name, continue.
+  Never patch the installed files.
+- If the path is hand-written despite its name, continue with the edit.
+- Otherwise find the source and generation command in the project's
+  `AGENTS.md` or scripts before changing anything. Change the source, then
+  run the generator: the OpenAPI export for schemas and clients, the router
+  or i18n plugin for its output, the package manager for lockfiles, the build
+  for `dist`/`.next`/`.astro`/`target`/`cdk.out`. Check the generated result.
+  Correct the source or generator, not the output, if it is still wrong.

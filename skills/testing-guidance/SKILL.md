@@ -1,213 +1,53 @@
 ---
 name: testing-guidance
-description: Use to measure an omp skill, rule, command or context file with trials, trigger tests or benchmarks.
+description: Use to measure whether an omp skill, rule, command, agent definition or context file changes agent behavior for the better, with paired trials, trigger probes and rule-match tests.
 ---
 
 # Testing guidance
 
-Goal: a verdict backed by runs, within the budget the user approved: the
-guidance makes agents act right more often than the comparator, breaks nothing
-that worked, loads when it should, and wins on held-out cases from authors who
-never saw it.
+Test whether the agent received the guidance before deciding, did better work, and stayed within the cost limit. These are separate findings.
 
-If the sandbox cannot start, ask the user; only they decide on
-`--no-sandbox`.
-
-Eval files ([evals.md](evals.md), [Layout](evals.md#layout) for where every
-file goes): the **dev set** `.omp/evals/<name>/evals.json`, which you write
-and iterate on, and **held-out batches**
-`.omp/evals/<name>/heldout-<K>/evals.json`, which other authors write after
-the candidate is frozen and which decide once. Never write, pick or brief
-from a held-out case: an author who knows the candidate writes cases it passes.
+For **saved results**, match the suite, arms and plan to the request, then read the report. Don't start another run. For **measurement only**, leave the guidance and suite unchanged unless asked to correct them.
 
 ```sh
-T="$(realpath skill://testing-guidance/scripts/trial.py)"
-R="$(realpath skill://testing-guidance/scripts/report.py)"
+T="$(realpath skill://testing-guidance/scripts/trials.py)"
 ```
 
-For a context file (`AGENTS.md`, `CLAUDE.md`, `.omp/RULES.md`, `WATCHDOG.md`),
-pass `--target` relative to the eval's `fixture` or `repo`, or an absolute
-source path if more than one matches. Each arm installs its copy at that path
-after `setup`, and `without` removes the file. Omit trigger queries. The dry
-run checks installation, not prompt delivery; `WATCHDOG.md` is dry-run only
-because trials disable advisors.
+1. **Define success before editing.** Record the shipped revision (`git rev-parse HEAD`), the behavior the user wants, the smallest worthwhile family gain (`min_effect`), the largest acceptable `max_cost_ratio`, and any routing counts required to ship. For new guidance compare `without` against `with`; for changes compare `old=<rev>` against `with`. The old arm restores all repo-backed guidance: verify the profiles match outside the target or report a whole-stack comparison. Test necessity against `without` in a separate plan.
 
-1. **Dev set.** Write or extend it per [evals.md](evals.md): its composition
-   counts, trigger queries for a listed skill or description-only rule, and
-   every criterion checked against the approved behavior
-   ([Agreement](evals.md#criteria)). State the goal as counts the benchmark
-   reports, e.g. "gates pass; `with` passes ≥ 80% of routine dev runs; on the
-   held-out batch `with` beats the comparator on 2 more cases than it loses;
-   4/4 should-load queries load and 4/4 near misses do not".
-2. **Validate and dry-run, free.** For a skill, run `hint` and report the
-   listed description, or that the skill is hidden; for a triggered rule, run
-   `rules`. Read every `setup`: the dry run executes it. Run `run --dry-run`
-   on the planned arms into a fresh `--out` (it checks the trigger queries
-   too) until it prints `dry run ok: …`. Fix every refusal; close or name each
-   composition gap.
-3. **Approve.** Before the first edit, record the shipped revision
-   (`git rev-parse HEAD`, `<rev>` below). Arms, comparator first:
-   - new guidance: `without`, `with`;
-   - changed guidance: `old=<rev>`, `with`, plus `without` when the question
-     is whether it is needed;
-   - a renamed or merged target: `old=<rev>:<repo-relative path>` of its
-     predecessor, `with`.
+2. **Build the suite.** Follow [cases.md](references/cases.md) for `.omp/evals/<name>/suite.json`. Use models other than the one under test. Split families evenly between local incidents and real-world sources; don't derive cases from earlier eval sets. Prove criteria distinguish a correct result from plausible wrong ones.
 
-   To improve guidance, the first paid run measures the comparator (and
-   `without`) before any candidate exists; if `without` already meets the
-   goal, propose deleting the target.
-   Estimate the sessions (pilot; that first run; per iteration, dev evals ×
-   arms × reps plus queries × reps per arm with the target; the held-out
-   authors; the held-out run, batch evals × 2 arms × reps plus its queries),
-   the grading calls (outside the approved budget) and the wall-clock time at
-   8 sessions in flight. Print the plan with `approve` without `--answer`:
-   pass it the access and cap options the runs will use (`--no-sandbox`,
-   `--sandbox-ro`, `--hide-references`, `--max-cost`); it shows what the plan
-   pins and a `Receipt:`. Paste the plan into one `ask`, and ask for: the
-   goal, one `provider/id` model, reps, iterations (default 3), one total
-   budget, the time. Record the reply with the preview's receipt:
+3. **Check for free.** Run `python3 "$T" check --suite <suite.json> --model <provider/id>` with the planned `--arm` arguments. Require `check ok`. For unused unpriced roles, give `check` and `plan` the same `--agent-dir` with only the required roles; leave host gateway credentials alone. Use the network-isolated sandbox for setup, checks and trials. If isolation, credentials or command guards block the work, report the block; don't bypass it.
+
+4. **Fund and approve the whole operation.** Set `--cap` for the busiest session in either arm. The gateway must cover settled spend, outstanding holds, and the next request at cache-miss rates (serialized input bytes plus output allowance). Use catalog prices and the largest comparable prompt, tool results and call count. Leave room for history growth. A $0.11 bill does not mean a $0.50 cap can admit the next call.
+
+   Count cases, routing probes, repetitions and detector controls at the full cap. Add the separate pilot, authoring, calibration, grading, confirmation and any retries to the user's total ceiling. The trial ledger does not cap external calls. If the operation won't fit, simplify the workload or reduce the design symmetrically before approval. Don't count on cache hits, drop controls, or lower a cap below what the workload needs.
 
    ```sh
-   python3 "$T" approve --evals <evals.json> --target <path> --model <provider/id> \
-     --arm <comparator> --arm with --reps 3 --iterations 3 --budget <USD> \
-     --goal "<the goal>" --receipt <receipt> --answer "<the user's reply, quoted>"
+   python3 "$T" plan --suite <suite.json> --model <provider/id> \
+     --arm old=<rev> --arm with --reps <N> --cap <USD/session> --budget <USD>
    ```
 
-   It prints `approved: plan <id>`; every paid `run` and `triggers` under
-   this approval passes `--plan <id>` and spends from that plan's one
-   budget. A run may narrow the plan (fewer arms, cases, reps; less access),
-   never widen it, and `old=<rev>` arms install the commit pinned at
-   approval. `trial.py ledger --evals <evals.json>` shows each plan, its
-   answer and the budget settled, reserved and left.
+   Show the plan, receipt and itemized costs in one `ask`. Only the user's reply to that plan authorizes spending, including through a subagent or judge. A general ceiling is not approval; don't delegate approval or treat an author's cases as approved. Record the reply with the same `plan` arguments plus `--receipt <receipt> --answer "<reply>"`. Changed inputs, model, caps, budget or design need a new plan and approval. Never pool results across plans.
 
-   - Only the user's reply to this plan approves: ask again for each plan
-     and held-out batch; an earlier or general answer approves nothing, and
-     a newer approval of an eval file supersedes its older plans.
-     "Cost doesn't matter" lifts a ceiling; it approves no case, criterion,
-     goal or model. Never offer an option that delegates the approval, and
-     never tell a subagent its cases count as approved.
-   - `--budget` is the expected spend plus the in-flight margin `approve`
-     prints: every session in flight reserves its whole cap, and no session
-     starts on less.
-   - Any change after a result (cases, expectations, checks, fixtures,
-     `setup`, reps, goal) is a new plan: show it, approve again, run both arms
-     again; never pool results from before and after. A fixed check replays
-     free with `recheck` (step 5).
-   - Wording micro-tests ([micro-tests.md](micro-tests.md)) need the same
-     approval.
-4. **Pilot, then run.** Once per plan, before its first paid run, run `run
-   --limit 1 --reps 1` and compare its cost and time per session with the
-   estimate; if a session costs far more (a whole repository, a build), make
-   the fixture smaller first. Then start `run` as a background `bash` job
-   with `notify: "^Cases done"`, into a fresh `--out`; one `run` runs the
-   cases and probes the trigger queries under every arm with the target:
+5. **Pilot, then run.** On a dev suite, run the heaviest representative case in both arms: `run --plan <id> --out <pilot> --case <case> --reps 1`. Require both sessions to finish without a cap refusal or truncated answer. Compare their spend and time with the estimate. If the cap or fixture needs changing, replan before spending more. Do not pilot a sealed batch.
 
-   ```sh
-   cache="${XDG_CACHE_HOME:-$HOME/.cache}/omp-trials/<name>"
-   python3 "$T" run --target <path> --evals <evals.json> --model <provider/id> \
-     --plan <id> --out "$cache/iteration-<N>-run" \
-     --arm old=<rev> --arm with   # new guidance: --arm without --arm with
-   ```
+   Check `ledger --plan <id>` after the pilot settles. `left` must cover **every full-run session at its cap**. Start `python3 "$T" run --plan <id> --out <fresh-dir>` in the background with `notify: "^Cases done"`. The runner reserves the whole batch before launch; each session still enforces its own cap. Keep the guidance, suite and scripts fixed. Preserve exit statuses. On failure inspect the saved error before retrying only affected sessions, into a fresh directory, under explicit retry approval.
 
-   - Exit 1: the budget left a run unstarted, an arm loaded the wrong copy,
-     or an input of later runs changed. Fix the cause, then, within the
-     approval, rerun the affected cases with `--eval <id>` and unfinished
-     probes with `triggers --arm <arm>`, each into a fresh `--out`; until
-     then that evidence is incomplete. On a held-out batch, report the gap
-     and ask the user before any rerun.
-   - Never pipe a paid command into `tail` or `head`, and chain paid
-     commands only with `&&`: a pipe hides the exit status and the next
-     command spends anyway.
-   - Arms are frozen at the start. Leave the eval file's directory, its
-     fixtures and `scripts/` alone while a run goes: a change stops the runs
-     not yet started. With `--no-sandbox` any change in the target's
-     repository stops them; run from your own `git worktree` when another
-     session edits it (`agent://peers`, `git status`).
-   - A change to `scripts/` mid-evaluation is its own change, with tests;
-     never compare runs on the old harness with runs on the new.
-   - Take a blocked operation (a credential file, the guard) to the user;
-     rewording the command around it is not a fix.
-5. **Grade** at `run`'s `Cases done` line (its probes may still be running),
-   or once it exits, in a Python eval cell; aggregate after it exits with
-   `python3 "$R" <run --out> [--previous <earlier run --out>]`. First read
-   failed checks against their output and `diff.patch`, starting with those
-   failing in every arm; fix only a check that mis-scores the approved
-   behavior, replay it once `run` exits with
-   `python3 "$T" recheck <run --out> --evals <evals.json>`, then grade. Set
-   `second` to a model role of another vendor than `--model` (`@council-sol`
-   for an Anthropic model). With no such role, leave `second` out: uncertain
-   verdicts stay unadjudicated and their runs incomplete; report that.
+6. **Grade and report.** Use scripted checks for observable actions. For answer expectations, calibrate the judge on the reference and wrong answers. With approval for those calls, run this Python eval cell:
 
    ```python
    from pathlib import Path
    exec(read("skill://testing-guidance/scripts/grade.py"))
-   await grade(Path("<run --out>"), judge_batch, completion, second="@council-sol")
+   await grade(Path("<run-dir>"), judge_batch, completion, second=second)
    ```
 
-   A case passed only when the report says so, not when its checks pass.
-6. **Analyze** every flag in `benchmark.md` against the runs:
-   - `Gates: fail`: read the failing transcripts. A failure the guidance
-     caused blocks the candidate; a check fault gets step 5's recheck; a
-     fixture or session fault is a new plan. A failure none of these explains
-     still blocks; never rerun until it passes.
-   - `Gates: incomplete` or "Evidence incomplete in": complete the evidence;
-     incomplete never counts as a pass.
-   - `worse in with than <comparator>`: read both arms' runs before calling
-     it a regression; three reps show only large drops.
-   - "Loaded in with" below every run on a case meant to load the guidance:
-     fix the trigger first; content results mean little until it loads.
-   - A near miss that loads the target only through a skill linking to it is
-     still a miss.
-   - `without` touched the target's files: the baseline leaked; rerun with
-     `--hide-references` or treat those runs as contaminated.
-   - Categories: no gain on routine and challenge cases is no evidence for
-     the change; a gain on a few held-out cases is directional, not proof.
-   - "same in with and <comparator>", "never passes", "varies within an
-     arm": the criterion does not separate the arms, has never passed, or
-     needs more reps.
-   - Compare iterations only on the same approval, complete runs and one
-     model: `trial.py history --plan <id>` shows each invocation's passes
-     per case and arm, never pooled across invocations.
-   - `eval_feedback.json` lists weak and missing expectations; changing one
-     is a new plan.
-   - Read the transcripts (`session/*.jsonl`) of failing and costly runs for
-     steps the guidance wastes; code every run rewrote belongs in `scripts/`.
-7. **Iterate to the goal** on the dev set. A check-or-measure request runs
-   the approved files, reports and changes nothing. To improve, make one
-   change per iteration per [writing-guidance](skill://writing-guidance),
-   answering a failure seen in two cases or a real incident (a line that
-   paraphrases one case's fixture fits only that case), then `run` again
-   into a fresh `--out`, without the pilot.
-   Stop at the first of: goal met (go to step 8; never polish past it),
-   approved iterations spent, a change that did not raise the goal metric
-   (revert it), budget left covering only step 8. Never rerun an unchanged
-   target on an unchanged approved file; its results stand.
-8. **Held-out decision**, for every change you keep, per
-   [heldout.md](heldout.md): authors who never saw the candidate write a
-   batch, drafted while the dev set iterates (its steps 2–4 start once step 3
-   is approved); it is approved like step 3 and runs once. Keep the shipped
-   version (for new guidance, add nothing) unless the candidate passes every
-   gate, every held-out query is conclusive, and it meets the goal against
-   the comparator; keeping it otherwise is the user's call.
+   Set `second` to a role on another vendor than the trial model, or `None`. Unresolved judgments remain incomplete. Run `python3 "$T" report <run-dir>` after grading.
 
-   Wording micro-tests, check-or-measure requests and regression cases from
-   a real incident with a scripted check need no batch; the report says "no
-   held-out decision", or "held out not measured" when the budget cannot
-   cover it.
+7. **Interpret the evidence.** Read failing and discordant transcripts. A failed control, stop or proceed case blocks adoption unless its check was wrong; fix a bad check under a new plan. Late or missing delivery calls for fixing placement before judging the text. An invalid detector voids routing; an indirect load on a near miss is still a false load. If `without` touched the target, exclude that contaminated comparison. Incomplete evidence is not a pass; inconclusive evidence is not equivalence.
 
-## Report
+8. **Iterate only on dev evidence.** For a failure in two families or one real incident, make one change per [writing-guidance](skill://writing-guidance), recheck, and obtain approval to rerun both arms. Don't rerun unchanged inputs for a better score. Revert an iteration that didn't improve the agreed measure. Stop at the contract, iteration limit, or confirmation reserve. If `without` suffices, propose removing the guidance; only the user can drop their requirement.
 
-1. The verdict: `benchmark.md`'s Gates line quoted verbatim; goal met or
-   not, on which model; the held-out batch, its authors' models and whether
-   they were independent; how the arms differ (loaded, pass rates by
-   category, cases better or worse than the comparator, trigger sides as
-   counts); money and time spent of the budget; why the iterations stopped.
-   An approved behavior no run measured makes the verdict "not done:
-   untested <behavior>".
-2. The benchmark table and each flag with its explanation.
-3. Open composition gaps; criteria that disagreed with the approved behavior
-   and what was decided.
-4. The changes per iteration.
-5. What stays unmeasured (rule judges, outputs only a person can judge, other
-   models).
-6. The path to `report.html`.
+9. **Confirm before claiming improvement.** Use [confirm.md](references/confirm.md) for a sealed batch run once. For a measurement-only request or a scripted incident regression, report **no confirmation**. A dev result is exploratory.
+
+Quote the verdict from `report.md` and link it. Give the split, trial model, author independence, gate results, family wins/losses, delivery and routing counts, spend and time. Name changes, why iteration stopped, composition gaps, disputed criteria and what wasn't measured (including other models or unsupported judges). Don't generalize beyond the tested families.

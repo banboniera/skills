@@ -1,5 +1,4 @@
-# Run with `uvx ruff@0.17.6 check` and `uvx ruff@0.17.6 format`.
-required-version = "==0.17.6"
+required-version = "==0.17.7"
 target-version = "py314"
 # Eval sets: fixtures are trial copies of other trees, and their scripts run inside trials.
 # Markdown: skill and rule bodies are what the evals measure; their examples stay as written.

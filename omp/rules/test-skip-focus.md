@@ -14,11 +14,10 @@ scope:
 interruptMode: never
 ---
 
-A failing test is information: fix the code, or fix the test if it asserts the
-wrong behavior.
+Never `.only`/`fit`/`fdescribe`: they silently disable the rest of the suite.
 
-- Never `.only`/`fit`/`fdescribe`: they silently disable the rest of the suite.
-- Never `.skip`/`xfail`/`@skip`/`test.fixme` to make a run pass.
-- A platform or environment condition (no display, no serial device) is fine
-  only with a precise condition and reason, e.g.
-  `skipUnless(shutil.which("x"), "needs x")`.
+If the platform or environment lacks a test prerequisite (no display, no
+serial device), guard that test with a precise condition and reason, e.g.
+`skipUnless(shutil.which("x"), "needs x")`. Otherwise fix the code, or fix
+the test if it asserts the wrong behavior. Never use
+`.skip`/`xfail`/`@skip`/`test.fixme` to make a run pass.

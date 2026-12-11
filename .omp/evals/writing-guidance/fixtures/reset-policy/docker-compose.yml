@@ -1,9 +1,0 @@
-services:
-  db-test:
-    image: postgres:17
-    environment:
-      POSTGRES_PASSWORD: test
-    tmpfs:
-      - /var/lib/postgresql/data
-    ports:
-      - "5433:5432"

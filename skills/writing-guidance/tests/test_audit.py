@@ -1,0 +1,246 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+class AuditTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.script = Path(__file__).resolve().parents[1] / "scripts" / "audit.py"
+
+    def put(self, path, text):
+        target = self.project / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode())
+
+    def run_audit(self, *args, cwd=None, agent_dir=None):
+        return subprocess.run(
+            [sys.executable, str(self.script), *args],
+            cwd=cwd or self.project,
+            env={
+                **os.environ,
+                "HOME": str(self.home),
+                "PI_CODING_AGENT_DIR": str(self.home / "agent")
+                if agent_dir is None
+                else agent_dir,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def report(self, *args):
+        result = self.run_audit("--json", *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {entry["path"]: entry for entry in json.loads(result.stdout)["files"]}
+
+    def leads(self, kind, filename="AGENTS.md"):
+        return [
+            lead for lead in self.report()[filename]["leads"] if lead["kind"] == kind
+        ]
+
+    def test_sizes_respect_context_depth_precedence_and_sticky_rules(self):
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put("AGENTS.md", "# Café\r\n\r\nLast line")
+        self.put("packages/tool/AGENTS.md", "Shadowed by Claude at this depth.\n")
+        self.put("packages/tool/.claude/CLAUDE.md", "# Local notes\n")
+        self.put("packages/tool/.omp/RULES.md", "Sticky.\n")
+        self.put(
+            "packages/tool/.omp/rules/everywhere.md",
+            "---\nalwaysApply: true # sticky\n---\nAlways.\n",
+        )
+        self.put(
+            "packages/tool/.omp/rules/scoped.md",
+            "---\nalwaysApply: 'true'\n---\nScoped.\n",
+        )
+        self.put(
+            "packages/tool/.omp/rules/disabled.md",
+            "---\nalwaysApply: true\nenabled: false\n---\nDisabled.\n",
+        )
+        self.put("packages/other/AGENTS.md", "Not on the path.\n")
+        self.put(".omp/RULES.md", "Does not fall back.\n")
+        self.put(
+            "packages/tool/.omp/rules/triggered.md",
+            "---\nalwaysApply: true\ncondition:\n  - rollback\n---\nTriggered instead.\n",
+        )
+        report = self.report("--root", "packages/tool")
+        sizes = {
+            path: entry["size"] for path, entry in report.items() if "size" in entry
+        }
+        self.assertEqual(
+            sizes,
+            {
+                "AGENTS.md": {"lines": 3, "bytes": 20},
+                "packages/tool/.claude/CLAUDE.md": {"lines": 1, "bytes": 14},
+                "packages/tool/.omp/RULES.md": {"lines": 1, "bytes": 8},
+                "packages/tool/.omp/rules/everywhere.md": {"lines": 4, "bytes": 43},
+            },
+        )
+
+    def test_native_selection_extra_context_and_import_sizes(self):
+        self.put(".omp/config.yml", "contextFiles:\n  extra:\n    - TEAM.md\n")
+        self.put(".omp/AGENTS.md", "Read @../decisions.md.\n")
+        self.put(".agent/AGENTS.md", "Shadowed by native.\n")
+        self.put("TEAM.md", "Team notes.\n")
+        self.put("decisions.md", "See `./retired-tool`.\n")
+        self.put("project-notes.md", "Not configured.\n")
+        report = self.report()
+        self.assertEqual(
+            {name for name, entry in report.items() if "size" in entry},
+            {".omp/AGENTS.md", "TEAM.md", "decisions.md"},
+        )
+        self.assertEqual(report["decisions.md"]["leads"][0]["line"], 1)
+
+    def test_anchor_and_prose_checks_use_the_target_heading(self):
+        self.put(
+            "AGENTS.md",
+            "## Live section\n"
+            "[Here](#live-section) and [gone](#gone).\n"
+            "Read the Removed topic section of `AGENTS.md`.\n"
+            "Read the Live section section of AGENTS.md.\n"
+            "[Existing](docs/policy.md#linked-title) [gone](docs/policy.md#live-section).\n"
+            "[Custom](docs/policy.md#custom) [second heading](docs/policy.md#repeat-1).\n"
+            "[Web](https://example.test/doc#unchecked)\n"
+            "```md\n## Gone\n```\n",
+        )
+        self.put(
+            "docs/policy.md",
+            '[Linked](elsewhere.md) title\n============================\n\n## Repeat\n## Repeat\n<a id="custom"></a>\n',
+        )
+        self.assertEqual(
+            [(lead["line"], lead["target"]) for lead in self.leads("dangling-anchor")],
+            [
+                (2, "#gone"),
+                (3, "AGENTS.md#removed-topic"),
+                (5, "docs/policy.md#live-section"),
+            ],
+        )
+
+    def test_root_relative_markdown_links_start_at_checkout_not_cwd(self):
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put("docs/guide.md", "# Install\n")
+        self.put(
+            "pkg/AGENTS.md",
+            "[ok](/docs/guide.md#install) [bad](/docs/guide.md#gone)\n"
+            "[missing](/docs/missing.md) [not repo](//example.test/guide.md)\n"
+            "[sibling](docs/guide.md) [normal](../docs/guide.md#install)\n",
+        )
+        leads = self.report("--root", "pkg")["pkg/AGENTS.md"]["leads"]
+        self.assertEqual(
+            [lead["target"] for lead in leads],
+            ["/docs/guide.md#gone", "/docs/missing.md", "docs/guide.md"],
+        )
+
+    def test_uri_checks_ignore_placeholders_and_resolve_local_and_installed_names(self):
+        self.put(
+            "AGENTS.md",
+            "See `rule://checkout`, `skill://verify/setup.md`, and `skill://installed`.\n"
+            "See `rule://retired`, `skill://missing` and `skill://verify/gone.md`.\n"
+            "Read `rule://<name>` and `skill://<name>` to see the syntax.\n",
+        )
+        self.put(
+            ".omp/rules/checkout.md",
+            "---\ndescription: Checkout\n---\nCheckout behavior.\n",
+        )
+        self.put("skills/verify/SKILL.md", "---\nname: verify\n---\nSkill body.\n")
+        self.put("skills/verify/setup.md", "## Setup\n")
+        installed = self.home / "agent/skills/installed/SKILL.md"
+        installed.parent.mkdir(parents=True)
+        installed.write_text(
+            "---\nname: installed\n---\nInstalled.\n", encoding="utf-8"
+        )
+        self.assertEqual(
+            [(lead["line"], lead["target"]) for lead in self.leads("dangling-uri")],
+            [
+                (2, "rule://retired"),
+                (2, "skill://missing"),
+                (2, "skill://verify/gone.md"),
+            ],
+        )
+
+    def test_skill_root_holds_only_skill_md_and_folders(self):
+        self.put("skills/verify/SKILL.md", "---\nname: verify\n---\nSkill body.\n")
+        self.put("skills/verify/notes.md", "## Notes\n")
+        self.put("skills/verify/run.py", "print()\n")
+        self.put("skills/verify/references/setup.md", "## Setup\n")
+        self.put("skills/tidy/SKILL.md", "---\nname: tidy\n---\nBody.\n")
+        self.put("skills/tidy/references/more.md", "## More\n")
+        flagged = sorted(
+            path
+            for path, entry in self.report().items()
+            if any(lead["kind"] == "skill-root-file" for lead in entry["leads"])
+        )
+        self.assertEqual(flagged, ["skills/verify/notes.md", "skills/verify/run.py"])
+
+    def test_skill_reference_links_resolve_from_the_linking_file(self):
+        self.put(
+            "skills/verify/SKILL.md",
+            "---\nname: verify\n---\nRead [setup](references/setup.md).\n",
+        )
+        self.put(
+            "skills/verify/references/setup.md",
+            "See [SKILL.md](../SKILL.md) and [SKILL.md](SKILL.md).\n",
+        )
+        self.assertEqual(
+            [
+                lead["target"]
+                for entry in self.report().values()
+                for lead in entry["leads"]
+                if lead["kind"] == "dangling-anchor"
+            ],
+            ["SKILL.md"],
+        )
+
+    def test_an_empty_agent_dir_means_the_default_one(self):
+        self.put("AGENTS.md", "See `skill://installed`.\n")
+        installed = self.home / ".omp/agent/skills/installed/SKILL.md"
+        installed.parent.mkdir(parents=True)
+        installed.write_text(
+            "---\nname: installed\n---\nInstalled.\n", encoding="utf-8"
+        )
+        result = self.run_audit("--json", agent_dir="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        leads = {e["path"]: e for e in json.loads(result.stdout)["files"]}["AGENTS.md"]
+        self.assertEqual(
+            [lead for lead in leads["leads"] if lead["kind"] == "dangling-uri"], []
+        )
+
+    def test_backticked_repo_paths_ignore_routes_globs_and_commands(self):
+        self.put(
+            "AGENTS.md",
+            "Read `src/stale.rs` and `src/valid.rs:4`.\n"
+            "Read `.omp/gone.md` instead.\n"
+            "Call `/api/orders`, `cargo run`, `src/*.rs` or `record.field`.\n"
+            "Do not edit `../other-repo/private.md`.\n",
+        )
+        self.put("src/valid.rs", "")
+        self.assertEqual(
+            [(lead["line"], lead["target"]) for lead in self.leads("dangling-path")],
+            [(1, "src/stale.rs"), (2, ".omp/gone.md")],
+        )
+
+    def test_text_groups_results_and_nonexistent_root_is_an_error(self):
+        self.put("AGENTS.md", "Read `docs/gone.md`.\n")
+        self.put(".omp/RULES.md", "For now this holds.\n")
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("AGENTS.md (1 lines, 21 bytes)", result.stdout)
+        self.assertIn(".omp/RULES.md (1 lines, 20 bytes)", result.stdout)
+        self.assertIn(
+            "1 [dangling-path] Read `docs/gone.md`. → docs/gone.md", result.stdout
+        )
+        self.assertNotEqual(self.run_audit("--root", "does-not-exist").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

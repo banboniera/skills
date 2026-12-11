@@ -1,2 +1,0 @@
-# Files under src/ui/ that may import values from src/db/.
-src/ui/admin/SeedPanel.tsx  # dev-only panel that seeds a local database

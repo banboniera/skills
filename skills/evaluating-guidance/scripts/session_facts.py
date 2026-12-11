@@ -1169,10 +1169,10 @@ class Extractor:
     def inspect_task(self, row, extra=()):
         if self.since <= row.ts < self.until:
             for child, (status, handle) in task_status(row.message).items():
-                self.tasks[child].append((row, status, extra, handle))
+                self.tasks[child, row.branch].append((row, status, extra, handle))
 
     def emit_tasks(self):
-        for child, snapshots in self.tasks.items():
+        for (child, _), snapshots in self.tasks.items():
             snapshots.sort(key=lambda snap: snap[0].ref["line"])
             status = snapshots[-1][1]
             row, refs = None, []

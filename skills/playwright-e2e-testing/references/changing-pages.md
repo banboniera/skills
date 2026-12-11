@@ -1,46 +1,88 @@
 # Changing a page, and specs that start failing or flaking
 
-Done when the specs assert the requested behavior, every other promise is still tested, and each changed expectation is listed with its reason.
+For an authorized change, finish when the specs prove the requested behavior,
+preserve the rest of the coverage, and each changed expectation has a reason.
+For investigation only, start at failure or flake triage below and report
+without editing.
 
 ## Before the change
 
-Run the page's specs and keep the result as the baseline for failures that were already there. Find everything that depends on the behavior you change: specs that assert it (search for the route, the labels and button names, the API paths and parameters), other pages that share the component or the API call, and helpers or shared mocks that encode the old contract.
+1. Establish the requested promise and approvals, including any external
+   contract change. Find the affected specs (search for the route, labels
+   and button names, API paths and parameters), other pages that share the
+   component or API call, and helpers or shared mocks that encode the old
+   contract. Choose the baseline and final checks for these paths before
+   editing any of them.
+2. Follow [Find the promise](../SKILL.md#find-the-promise) before the first
+   test command. On the unchanged page, run the relevant specs and record
+   failures already present. Keep that baseline separate from failures
+   introduced during the change. Reuse equivalent evidence already obtained
+   for this state; if the baseline is blocked, report the gap.
 
 ## Test first
 
-Change the specs before any edit to the page, however small the change. Write or update each test to the requested promise and run it: it must fail on the assertion about the behavior, not on a mistyped locator, an unmocked request or a timeout on the wrong page. Then change the page and see it pass. Test the boundary on both sides: when a role gains a control, test that it has it and can use it (the request it sends), and that it still lacks the neighboring ones.
+Before editing the page, write or update the specs to the requested promise.
+Test both sides of the boundary. When a role gains a control, check that it
+can see and use the control, that using it sends the expected request, and
+that neighboring controls already denied to the role remain unavailable.
+On the unchanged page, confirm the spec fails on the behavior under change,
+not on a mistyped locator, an unmocked request or a timeout on the wrong page.
+If it fails for the wrong reason, fix the check first. If it passes, confirm
+that it exercises the promise. If the promise already holds, report it
+rather than changing the page to manufacture a difference.
+
+Change the page only after confirming the relevant failure, then rerun the
+specs to confirm they pass. An existing failure counts as red if it already
+shows that the page breaks the exact promise the fix must restore.
 
 ## Traps when changing a page
 
 - **Showing a control is not allowing the action.** When a role gains a button, check the route guard, the API call and any backend check; when it loses one, check that the URL behind it is closed too.
 - **A changed request shape changes every mock that answers it.** Update the shared mock or fixture once, and search for specs that assert the old query or body.
 - **Renamed labels and texts break locators across the suite.** Search for the old text; a spec that still passes after a rename may assert an absence that is now trivially true.
-- **Screenshot and ARIA snapshot baselines change only on purpose.** Run `--update-snapshots` for the affected specs only, and read each updated baseline before keeping it: the update accepts whatever the page shows, regressions included.
+- **Screenshot and ARIA snapshot baselines change only on purpose.** After establishing red and implementing the authorized change, triage the differences. Run `--update-snapshots` only for specs whose promised output changed. Read each updated baseline before keeping it: the update accepts whatever the page shows, regressions included. Verify with a normal run after the update.
 - **A loading or error path the change adds needs its own test** with a held or failing response.
 
 ## When existing specs fail after the change
 
 Sort every failure into one of three kinds before editing anything:
 
-- **The old promise.** The test asserts exactly the behavior the task changes. Update it to the requested promise in the same change and keep everything else it covered: when a role gains a control, the test that expected it hidden now uses it and checks the request, while the controls that stay hidden keep their assertions. Never delete it or loosen it to "page renders".
+- **The old promise.** Update the changed expectation and keep the rest of the coverage. If a role gains a control, replace its hidden assertion with use of the control and a request check; keep assertions for controls that stay hidden. Do not delete the test or reduce it to a render check.
 - **A regression.** The test asserts something the task did not ask to change: fix the page, not the test.
 - **A test of implementation details.** The test pins a CSS class, a DOM structure, an element's position or an internal request order the page never promised. Rewrite it to assert the promise instead of re-pinning the details.
 
-Change a test's expectation only when you can tie it to the requested change.
-
 ## When a spec fails and you did not just change the page
 
-Open the trace (`npx playwright show-trace <trace.zip>`, or rerun with `--trace on`) to see the page, network calls and console at each step. Find what changed since the spec last passed: `git log -p` on the page, its components, the API client, the shared helpers and mocks, the config and the dependencies. Sort the failure into the three kinds above:
+Open the trace (`npx playwright show-trace <trace.zip>`) to see the page,
+network calls and console at each step. If a trace is needed, follow
+[Find the promise](../SKILL.md#find-the-promise) before rerunning with
+`--trace on`. Find what changed since the spec last passed: `git log -p` on
+the page, its components, the API client, the shared helpers and mocks, the
+config and the dependencies. After a Playwright upgrade, read the release
+notes between the two versions (browser builds, removed selector engines,
+changed defaults) before deciding whether the app or the test is affected.
+After a UI library upgrade, report a changed accessible role or name:
+assistive technology users see it too.
 
-- intended change: update the spec and cite the commit;
-- regression: report it with the commit that caused it; fix it only if the user asked for a fix;
-- test of implementation details: rewrite it to its promise.
+Classify the failure using the three kinds above before editing. For
+investigation only, report the classification and cause. For a requested fix:
 
-After a Playwright upgrade, read the release notes between the two versions (browser builds, removed selector engines, changed defaults) and decide for each failing spec whether the app or the test is affected. After a UI library upgrade, report a changed accessible role or name: assistive technology users see it too.
+- Intended change: update the spec and cite the commit.
+- Regression: report the commit that caused it and follow [Before the change](#before-the-change) and [Test first](#test-first) to fix the page.
+- Test of implementation details: rewrite the spec to check the page's promise.
 
 ## When a spec flakes
 
-Find the cause; do not fix a flake with retries or a raised timeout. Reproduce it with `--repeat-each=20`, with `--workers=1` versus many, and with the failing run's trace (`trace: 'on-first-retry'` records it in CI). `failOnFlakyTests` makes CI report flakes instead of passing them.
+Find the cause; do not fix a flake with retries or a raised timeout. Use the
+failing run's trace when available (`trace: 'on-first-retry'` records it in
+CI). If you need a reproducer, follow
+[Find the promise](../SKILL.md#find-the-promise) before running the affected
+spec with `--repeat-each=20`, once with `--workers=1` and once with many.
+Record which condition reproduces the failure. If it does not recur, report
+what you observed rather than claiming a cause or fix.
+`failOnFlakyTests` makes CI report flakes instead of passing them.
+
+Apply a fix only when requested.
 
 | Symptom | Usual cause | Fix |
 | --- | --- | --- |
@@ -52,14 +94,18 @@ Find the cause; do not fix a flake with retries or a raised timeout. Reproduce i
 | A click does nothing | The page is not interactive yet (hydration) | Wait for the state the user waits for; the product should disable the control until it works |
 | A drag or click lands in the wrong place | Coordinates from `boundingBox()` and the mouse | `locator.dragTo()` or a locator action; assert the outcome, not the gesture |
 
-Prove the fix with `--repeat-each` on the spec.
+For investigation only, report and stop. For a page fix, follow
+[Before the change](#before-the-change) and [Test first](#test-first); for a
+spec fix, preserve the promise. Repeat the reproducer with `--repeat-each`
+on the spec after the fix.
 
 ## Report
 
-List:
+If you made changes, use [Finish](../SKILL.md#finish) after the last relevant
+edit; reuse checks already run on that state.
 
-- the tests you added, each confirmed failing before the change;
-- every test whose expectation changed, with the reason (reviewers read this list as the change to the contract);
-- any control or page a role gained or lost;
-- regressions found, and for a flake its cause;
-- the runs before and after.
+- Tests added and confirmed failing before the change.
+- Each changed expectation and its reason.
+- Each control or page a role gained or lost.
+- Regressions found and the cause of any flake.
+- Before and after runs.

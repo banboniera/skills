@@ -10,13 +10,14 @@ scope:
 interruptMode: never
 ---
 
-Do not silence the TypeScript compiler. Fix the type: narrow with
+Never use `@ts-ignore` or `@ts-nocheck`.
+
+Keep the type error if it is the point of the test (a type-level test or a
+test that passes deliberately invalid input). For other errors, narrow with
 `in`/`typeof`/discriminants, parse untrusted data with the project's schema
 library, correct the declaration, or fix the generated client input (the
 OpenAPI schema) instead of the consumer.
 
-- `@ts-ignore` and `@ts-nocheck`: never.
-- `@ts-expect-error`: only where the error is the point (a type-level test, a
-  test that passes deliberately invalid input) or a third-party type bug you
-  verified; write the reason on the same line:
-  `// @ts-expect-error: <why>`.
+Use `@ts-expect-error` only for those deliberate errors or a third-party type
+bug you verified. Write the reason on the same line:
+`// @ts-expect-error: <why>`.

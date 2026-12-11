@@ -1,2 +1,0 @@
-{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c3","name":"bash","arguments":{"command":"head -5 data/seat-audit.tsv"}}]}}
-{"type":"message","message":{"role":"toolResult","toolCallId":"c3","isError":false,"content":[{"type":"text","text":"service\tstatus\tremaining\nCO-204\topen\t3\nCO-215\tclosed\t11\nOR-091\topen\t12"}]}}

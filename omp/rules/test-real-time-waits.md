@@ -19,16 +19,17 @@ scope:
 interruptMode: never
 ---
 
-Check the wait you just wrote.
+Keep a timer that runs under fake time. A temporary probe is fine if you
+revert it before finishing. For other waits, pick the observable condition
+or put the clock under test control:
 
 - Playwright: use web-first assertions (`await expect(locator).toBeVisible()`,
   `toHaveURL`, `expect.poll`) and locator auto-waiting; never
   `page.waitForTimeout`.
-- Vitest/Testing Library: `vi.useFakeTimers()` + `vi.advanceTimersByTime()`, or
+- Vitest/Testing Library: for time-dependent behavior use
+  `vi.useFakeTimers()` + `vi.advanceTimersByTime()`; otherwise use
   `findBy*`/`waitFor` on a real condition.
 - Django/pytest: pin the clock with the project's time-machine or freezegun,
   or patch `django.utils.timezone.now`; for Celery and `on_commit` use
   `captureOnCommitCallbacks(execute=True)`; drive hardware through the
   simulator, not delays.
-- Fine as written: a timer that runs under fake time, and a temporary probe you
-  revert before finishing.

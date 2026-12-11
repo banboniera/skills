@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Find static leads for a project guidance review. Never edit or run the guidance."""
+"""Find dangling references in project guidance. Never edit or run the guidance."""
 
 import argparse
-import ast
-import bisect
 import json
 import os
 import re
-from collections import defaultdict
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -28,23 +25,6 @@ SKIP_DIRS = {
     "gold",
 }
 WALK_DOT_DIRS = PROVIDERS | {".github", ".circleci", ".devcontainer"}
-SOURCE_SUFFIXES = {
-    ".rs",
-    ".py",
-    ".ts",
-    ".tsx",
-    ".js",
-    ".jsx",
-    ".go",
-    ".java",
-    ".cs",
-    ".c",
-    ".h",
-    ".cpp",
-    ".hpp",
-    ".swift",
-    ".kt",
-}
 
 CODE = re.compile(r"(?<!`)`([^`]+)`(?!`)")
 LINK = re.compile(r"\]\(\s*<?([^\s<>()]+)>?(?:\s+\"[^\"]*\")?\s*\)")
@@ -62,111 +42,6 @@ HEADING_TITLE = r'(?:[`"“]([^`"”\n]+)[`"”]|((?:(?!\bthe\b)[\w /:()&-]){1,7
 PROSE_HEADING = re.compile(
     rf"\bthe\s+{HEADING_TITLE}\s+(?:section|heading)\s+(?:of|in)\s+`?({MD_NAME})\b",
     re.IGNORECASE,
-)
-EVAL_HEADING = re.compile(
-    rf"\b(?:the|under)\s+{HEADING_TITLE}\s+(?:heading|section)\b", re.IGNORECASE
-)
-EVAL_PHRASE = re.compile(
-    r"\b(?:quote|phrase|wording|guidance says)(?:\s+the)?(?:\s+exact)?(?:\s+(?:phrase|wording))?\s*:?\s*[`\"“]([^`\"”\n]+)[`\"”]",
-    re.IGNORECASE,
-)
-MD_FRAGMENT = re.compile(rf"\b{MD_NAME}#([\w%.-]+)\b", re.IGNORECASE)
-JSON_STR = r'"(?:[^"\\]|\\.)*"'
-JSON_TOKEN = re.compile(rf"(?P<key>{JSON_STR})\s*:|(?P<value>{JSON_STR})|[{{}}\[\],]")
-EVAL_FIELDS = {
-    "prompt",
-    "baseline_prompt",
-    "prior_prompts",
-    "expectations",
-    "criteria",
-    "criterion",
-    "checks",
-}
-NON_PROSE_FIELDS = {"run", "setup", "fixture", "path", "id"}
-
-AUTHORITY = re.compile(
-    r"(?i:\b(?:laws?|regulations?|statutes?|compliance|legal (?:requirements?|obligations?|mandates?|reasons)|legally required)\b)"
-    r"|(?i:\brequired by\s+(?:the\s+)?)[`*]?[A-Z][\w.-]+"
-)
-CITATION = re.compile(
-    r"https?://|\]\((?!#)[^)]*\)|\[[^\]]+\]\[[^\]]+\]|\bsource\s*:\s*\S|"
-    r"\b(?:ISO(?:/IEC)?|RFC|NIST SP|CFR|U\.S\.C\.)\s+\d|"
-    r"\b(?:law|act|article|regulation|statute)\s+(?:\([^)]*\)\s*)?(?:no\.\s*)?\d",
-    re.IGNORECASE,
-)
-HARNESS = re.compile(
-    r"\b(?:rules?\b[^.;!?]{0,70}\b(?:fire|fires|arrive|arrives|injects?|is injected|are injected)|"
-    r"(?:context(?: files?)?|skills?|rules?|AGENTS\.md|omp)\b[^.;!?]{0,60}\bloads?\s+into|"
-    r"subagents?\s+(?:(?:do not|never|normally|only|always|can|cannot|still)\s+)?(?:sees?|receives?|inherits?|gets?)|"
-    r"[a-z]*(?:interruptMode|repeatMode)|ttsr\.[\w.]+|ttsr (?:rules? )?(?:fires?|arrives?|injects?|runs?|starts?))\b",
-    re.IGNORECASE,
-)
-APPROVAL = re.compile(
-    r"\b(?:needs?|requires?|gets?|obtain|with|without|must (?:ask for|have))\s+"
-    r"(?:(?:the|explicit|user(?:[\u2019']s)?|owner(?:[\u2019']s)?)\s+)*approval\b|"
-    r"\b(?:without asking|ask first|ask (?:the user )?before|may restart|allowed to|"
-    r"(?:only|unless) (?:when |if )?(?:the )?user (?:explicitly )?(?:approves|asks|authorizes))\b",
-    re.IGNORECASE,
-)
-TIME = re.compile(
-    r"(?<![\w/-])(?:currently|for now|new|recently|until further notice)\b(?![-(])",
-    re.IGNORECASE,
-)
-
-TERM = re.compile(r"[.\w-]+(?:[/.:][.\w-]+)*")
-STRONG = re.compile(r"[a-z][A-Z]|[a-z0-9]_[a-z0-9]|::|[\w.-]/[\w.-]")
-MIN_WORD_LENGTH = 6
-MIN_SHARED_WORDS = 2
-STOP_WORDS = frozenset(
-    {
-        "already",
-        "always",
-        "another",
-        "before",
-        "between",
-        "changes",
-        "changing",
-        "change",
-        "command",
-        "contains",
-        "context",
-        "current",
-        "default",
-        "example",
-        "existing",
-        "failure",
-        "following",
-        "guidance",
-        "instead",
-        "matching",
-        "module",
-        "names",
-        "never",
-        "output",
-        "project",
-        "renamed",
-        "replace",
-        "repository",
-        "required",
-        "review",
-        "script",
-        "section",
-        "selected",
-        "settings",
-        "should",
-        "skills",
-        "source",
-        "target",
-        "tests",
-        "theirs",
-        "through",
-        "trigger",
-        "unless",
-        "verify",
-        "whether",
-        "without",
-        "writing",
-    }
 )
 PATH_TOKEN = re.compile(r"[.\w-]+(?:/[.\w-]+)*/?")
 PATH_SUFFIX = re.compile(r"(?::\d+(?:-\d+)?(?::\d+)?|#L\d+(?:-L\d+)?)$")
@@ -262,10 +137,6 @@ def slug(text):
     return re.sub(r"[^\w\s-]", "", text.casefold().strip()).replace(" ", "-")
 
 
-def normalized(text):
-    return " ".join(text.replace("`", "").casefold().split())
-
-
 def ancestors(start, boundary):
     return (
         start,
@@ -317,88 +188,6 @@ def extra_context(config):
     )
 
 
-def source_comments(path):
-    suffix = path.suffix
-    if suffix not in SOURCE_SUFFIXES or path.is_symlink() or not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if suffix == ".py":
-        try:
-            tree = ast.parse(text)
-        except SyntaxError, ValueError:
-            return
-        for node in ast.walk(tree):
-            if isinstance(
-                node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-            ) and (doc := ast.get_docstring(node)):
-                yield doc
-        return
-    if suffix == ".rs":
-        pattern = r"^\s*//(?:!|/(?!/))([^\n]*)|/\*(?:!|\*(?!\*))([\s\S]*?)\*/"
-    elif suffix == ".go":
-        pattern = r"^\s*// ?([^\n]*)"
-    else:
-        pattern = r"^\s*///([^\n]*)|/\*\*(?!\*)([\s\S]*?)\*/"
-    yield from (
-        match[match.lastindex] for match in re.finditer(pattern, text, re.MULTILINE)
-    )
-
-
-def terms(text):
-    for token in TERM.finditer(text):
-        word = token[0].strip(".-")
-        key = word.casefold()
-        strong = bool(STRONG.search(word))
-        if strong or (
-            key.isalpha() and len(key) >= MIN_WORD_LENGTH and key not in STOP_WORDS
-        ):
-            yield key, strong
-
-
-def eval_strings(path):
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
-    if path.suffix not in {".json", ".jsonl"}:
-        yield from Document(text.splitlines(), 0).prose
-        return
-    newlines = [match.start() for match in re.finditer("\n", text)]
-    active = [False]
-    field = False
-    for token in JSON_TOKEN.finditer(text):
-        if token["key"]:
-            name = json.loads(token["key"])
-            field = name in EVAL_FIELDS or (active[-1] and name not in NON_PROSE_FIELDS)
-        elif token["value"]:
-            if field:
-                yield (
-                    bisect.bisect_left(newlines, token.start()) + 1,
-                    json.loads(token["value"]),
-                )
-        elif token[0] in "{[":
-            active.append(field)
-        elif token[0] in "}]":
-            if len(active) > 1:
-                active.pop()
-        else:
-            field = active[-1]
-
-
-def eval_mentions(text):
-    yield from (
-        (match[1] or match[2], "heading") for match in PROSE_HEADING.finditer(text)
-    )
-    for match in EVAL_HEADING.finditer(text):
-        title = match[1] or match[2]
-        if match[1] or not title.islower() or " " in title:
-            yield title, "heading"
-    yield from ((match[1], "phrase") for match in EVAL_PHRASE.finditer(text))
-    yield from ((match[1], "anchor") for match in MD_FRAGMENT.finditer(text))
-    yield from (
-        (target[1:], "anchor")
-        for target in LINK.findall(text)
-        if target.startswith("#")
-    )
-
-
 class Audit:
     def __init__(self, cwd):
         self.cwd = cwd
@@ -417,7 +206,6 @@ class Audit:
         self.filenames = set()
         self.rules = {}
         self.skills = {}
-        self.eval_files = []
 
     def doc(self, path):
         if path not in self.docs:
@@ -600,11 +388,6 @@ class Audit:
                 self.guidance.add(path)
                 if parent.name == "rules" and self.enabled(path):
                     self.scoped[path] = path
-            is_eval = ".omp/evals/" in self.display(path) and path.suffix in {
-                ".json", ".jsonl", ".md", ".txt", ".yaml", ".yml"
-            }  # fmt: skip
-            if is_eval and path.is_file():
-                self.eval_files.append(path)
         self.guidance.update(self.always)
 
     def repo_path(self, text, source):
@@ -681,7 +464,7 @@ class Audit:
         for link in links:
             name, _, fragment = link.partition("#")
             name = unquote(name)
-            if not fragment or (
+            if (not name and not fragment) or (
                 name
                 and (
                     "://" in name
@@ -690,8 +473,20 @@ class Audit:
                 )
             ):
                 continue
-            found = self.local_path(name, path, relative_only=True) if name else path
-            if unquote(fragment) not in self.anchors_for(found):
+            if name.startswith("/"):
+                target = self.root / name[1:]
+                found = (
+                    target
+                    if target.resolve().is_relative_to(self.root) and target.is_file()
+                    else None
+                )
+            else:
+                found = (
+                    self.local_path(name, path, relative_only=True) if name else path
+                )
+            if (name and found is None) or (
+                fragment and unquote(fragment) not in self.anchors_for(found)
+            ):
                 yield link
         for match in PROSE_HEADING.finditer(wrapped):
             if match.start() < len(line):
@@ -709,47 +504,7 @@ class Audit:
             if repo_path := self.repo_path(match[1], path):
                 yield "dangling-path", repo_path
 
-    def placement_index(self, files):
-        needed = {
-            key
-            for path in self.always
-            for _, line in self.doc(path).prose
-            for key, _ in terms(line)
-        }
-        index = defaultdict(set)
-        for path in set(files) | self.scoped.keys() if needed else ():
-            if path in self.always:
-                continue
-            home = self.scoped.get(path)
-            if home:
-                doc = self.doc(path)
-                snippets = (doc.field("description"), *(line for _, line in doc.prose))
-            else:
-                snippets = source_comments(path)
-                home = path
-            for snippet in snippets:
-                for key, _ in terms(snippet):
-                    if key in needed:
-                        index[key].add(home)
-        return index
-
-    def placement(self, line, index):
-        if ATX.match(line) or URI.search(line) or LINK.search(line):
-            return None
-        matches = defaultdict(dict)
-        for key, strong in terms(line):
-            if len(homes := index.get(key, ())) == 1:
-                matches[next(iter(homes))][key] = strong
-        plausible = [
-            path
-            for path, hits in matches.items()
-            if any(hits.values()) or len(hits) >= MIN_SHARED_WORDS
-        ]
-        if len(plausible) == 1:
-            return self.display(plausible[0])
-        return None
-
-    def guidance_leads(self, path, index):
+    def guidance_leads(self, path):
         document = self.doc(path)
         for number, source in document.prose:
             if not (line := source.strip()):
@@ -760,114 +515,61 @@ class Audit:
             wrapped = (
                 f"{line} {following}" if following and following[0].islower() else line
             )
-            prose = CODE.sub(lambda match: " " * len(match[0]), wrapped)
-            for kind, pattern, subject in (
-                ("outside-authority", AUTHORITY, wrapped),
-                ("harness-behavior", HARNESS, wrapped),
-                ("approval", APPROVAL, wrapped),
-                ("time-relative", TIME, prose),
-            ):
-                match = pattern.search(subject)
-                if not match or match.start() >= len(line):
-                    continue
-                if pattern is AUTHORITY and (
-                    CITATION.search(wrapped)
-                    or (
-                        following.startswith(("[", "Source:", "https://", "http://"))
-                        and CITATION.search(following)
-                    )
-                ):
-                    continue
-                yield {
-                    "line": number,
-                    "kind": kind,
-                    "text": wrapped if match.end() > len(line) else line,
-                }
             for kind, target in self.references(path, line, wrapped):
                 yield {"line": number, "kind": kind, "text": line, "target": target}
-            if path in self.always and (target := self.placement(line, index)):
-                yield {
-                    "line": number,
-                    "kind": "placement",
-                    "text": line,
-                    "target": target,
-                }
 
-    def eval_leads(self):
-        if not self.eval_files:
-            return
-        bodies = [
-            normalized("\n".join(line for _, line in self.doc(path).prose))
-            for path in self.guidance
-        ]
-        anchors = set().union(*(self.doc(path).anchors for path in self.guidance))
-        for path in self.eval_files:
-            findings = []
-            for number, text in eval_strings(path):
-                for target, kind in dict.fromkeys(eval_mentions(text)):
-                    if kind == "phrase":
-                        needle = re.compile(
-                            rf"(?<!\w){re.escape(normalized(target))}(?!\w)"
-                        )
-                        found = any(needle.search(body) for body in bodies)
-                    else:
-                        found = (
-                            unquote(target) if kind == "anchor" else slug(target)
-                        ) in anchors
-                    if not found:
-                        findings.append(
-                            {
-                                "line": number,
-                                "kind": "stale-eval-reference",
-                                "text": text,
-                                "target": target,
-                            }
-                        )
-            if findings:
-                yield {"path": self.display(path), "leads": findings}
+    def skill_root_leads(self):
+        skills = {home for home in self.scoped.values() if home.name == "SKILL.md"}
+        for skill in sorted(skills):
+            for entry in sorted(skill.parent.iterdir()):
+                if entry.is_file() and entry.name != "SKILL.md":
+                    yield (
+                        self.display(entry),
+                        {
+                            "line": 0,
+                            "kind": "skill-root-file",
+                            "text": f"{entry.name} sits beside SKILL.md; "
+                            "move it into references/, scripts/ or assets/",
+                        },
+                    )
 
     def report(self):
         self.context()
-        files = list(project_files(self.root))
-        self.catalog(files)
-        index = self.placement_index(files)
+        self.catalog(project_files(self.root))
         result = []
         for path in self.guidance:
-            leads = list(self.guidance_leads(path, index))
+            leads = list(self.guidance_leads(path))
             entry = {"path": self.display(path), "leads": leads}
             if path in self.always:
                 doc = self.doc(path)
                 entry["size"] = {"lines": len(doc.lines), "bytes": doc.size}
             if leads or "size" in entry:
                 result.append(entry)
-        result.extend(self.eval_leads())
-        return sorted(result, key=lambda entry: entry["path"])
+        entries = {entry["path"]: entry for entry in result}
+        for path, lead in self.skill_root_leads():
+            entry = entries.setdefault(path, {"path": path, "leads": []})
+            entry["leads"].insert(0, lead)
+        return sorted(entries.values(), key=lambda entry: entry["path"])
 
 
 HELP = """\
-Scope: project guidance only. The root is the session directory; when inside a
-checkout, scan the whole checkout for narrower homes. Context sizes count raw
-lines/bytes: one conventional file per ancestor depth, project contextFiles.extra
-lists and local @ imports, the nearest nonempty .omp's RULES.md, and untriggered
-rules with literal alwaysApply: true. This is static discovery, not effective
-omp config; provider overrides, plugins, profile overlays and containment dedup
-can differ.
+Scope: project guidance only. The root is the session directory; inside a
+checkout, the whole checkout is scanned. Build, vendor, cache and eval fixture
+directories are skipped; directory symlinks are not walked except conventional
+skill roots.
 
-Placement: one strong token (qualified/camel/snake identifier or path) or two
-shared prose words of six or more letters, each unique to one home. Homes are
-project scoped rules/skills, Rust or C-style doc comments and Python docstrings.
-Existing Markdown/skill/rule pointers are not placement leads. Build, vendor,
-cache and eval fixture directories are skipped; directory symlinks are not walked
-except conventional skill roots.
+Sizes: raw lines/bytes of always-loaded files: one conventional context file per
+ancestor depth, project contextFiles.extra lists and local @ imports, the nearest
+nonempty .omp's RULES.md, and untriggered rules with literal alwaysApply: true.
+This is static discovery, not effective omp config; provider overrides, plugins,
+profile overlays and containment dedup can differ.
 
-Other leads: keyword matches for authority claims without nearby links or named
-citations, harness behavior, approval gates (trace their text to the user's words),
-and time-relative words. Fenced examples and frontmatter are skipped. References:
-local Markdown fragments, named sections, skill:// and rule:// names in conventional
-project/user stores, and literal backticked paths. External links, globs, API
-routes and backticked parent-relative paths are skipped. Eval prompts/criteria in
-.omp/evals (fixtures skipped) look for explicit headings, fragments and quoted
-phrases absent from project guidance.
+Leads: dangling local Markdown fragments and named sections, skill:// and rule://
+names missing from conventional project/user stores, and literal backticked
+paths that do not exist. External links, globs, API routes and backticked
+parent-relative paths are skipped, as are fenced examples and frontmatter.
+Project skills report every file beside SKILL.md (line 0): a skill root holds
+only SKILL.md and folders.
 
 Leads are not verdicts. Exit 0 even when leads exist; usage or tool failures are
 nonzero. No files are modified, no guidance is executed, no models are called.
@@ -876,7 +578,7 @@ nonzero. No files are modified, no guidance is executed, no models are called.
 
 def main():
     parser = argparse.ArgumentParser(
-        description="List read-only leads for misplaced or stale project guidance.",
+        description="List always-loaded sizes and dangling references in project guidance.",
         epilog=HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

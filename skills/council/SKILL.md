@@ -1,90 +1,92 @@
 ---
 name: council
-description: >-
-  Independent answers from the council models, anonymous cross-review, then a
-  decision on the evidence. Run with /skill:council or from /implement.
+description: "For requests that explicitly call for an independent council: /skill:council <decision>, or a command that invokes Council."
 disable-model-invocation: true
 ---
 
 # Council
 
-Goal: a decision backed by at least two independent answers to the same brief,
-their anonymous cross-reviews, and your own check of every claim it turns on.
+Turn at least two independent answers to one brief into a decision: cross-review
+the answers anonymously, then verify the claims the decision depends on.
 
-The request is the skill's argument or the text a calling procedure supplies.
-If it is empty, ask what the council should decide and stop.
+Use the skill argument or the request supplied by the calling procedure. If
+neither gives a request, ask what the council should decide and stop.
 
-You chair. Members: `council-opus`, `council-neon`, `council-sol`,
-`council-astra`. Never set `model` or `effort` on their task items; their agent
-files set them.
+Before dispatching members, settle the brief, which phases the caller wants,
+and what members may do to gather evidence. Members gather and assess evidence
+in Answer, Review and follow-ups; these phases do not authorize implementation.
+Get any required approval before assigning work that needs it; otherwise omit
+that work. If the caller requests Answer → Review → Decide, return the findings
+and unresolved questions to the caller's decision gate without entering Act.
 
-Write the brief, every task, every `ask` and the report in the repository's
-names (tables, columns, routes) and the user's words. Replace each term members
-bring from researched products with the repository name, or write that name
-beside it.
+You chair `council-opus`, `council-neon`, `council-sol` and `council-astra`.
+Never set `model` or `effort` on their tasks; their agent files set them.
+
+Use the repository's names (tables, columns, routes) and the user's words in
+the brief, tasks, `ask` and report. Replace terms from other products with the
+repository's equivalents or pair each term with its equivalent.
 
 ## Running members
 
-These rules apply to every member spawn: answers, reviews, follow-ups and
-respawns.
-
-**Watch, then wait.** A member can stall without failing, and `wait` blocks
-until it ends. Once the `task` call returns, and before any `wait`, start one
-async `bash` call with `timeout: 3600` on the IDs the call returned:
+A stalled member can block `wait`. After every `task` call that spawns
+members (including reviews, follow-ups and retries), start one async `bash`
+call with `timeout: 3600` on all returned IDs before any `wait`:
 
 ```bash
 source "$(realpath skill://council/scripts/watch.sh)" <id> <id> ...
 ```
 
-Do your own research while members run. If the watcher job ends while a member
-still runs, stop that member with `write proc://<id>/kill` and start the
-watcher again on the IDs still running.
+Research independently while members run. If the watcher exits with members
+still running, stop the member it could not stop with `write proc://<id>/kill`.
+Check whether the member stopped. If not, report the member as blocked and do
+not wait on it again. Either way, restart the watcher on the other IDs still
+running, if any.
 
-- **Failures:** a member the watcher killed is out for the rest of this
-  council; it stalls again when respawned. Respawn any other failure once.
-  Write a member stopped by its request budget once: `Write your final answer
-  now from what you have.` A member out of quota, or failing twice, stays out.
-- **Messages:** until the decision, send members only a change the user makes
-  to the request. Never ask a running member to hurry or wrap up; the watcher
-  stops it.
-- **User changes:** a change to what the answers must cover:
-  - during step 1, send it to each running member, ending "Your final message
-    still holds the whole answer."; rerun each finished member with the
-    changed brief, since a reply to a message replaces its answer in
-    `agent://<id>:raw`;
-  - during review or a follow-up, return to step 1 with the changed brief and
-    drop the old reviews and disputes.
-
-  A change only to what reviewers check goes to the running reviewers.
-- **Quorum:** fewer than two answers to the current brief: report the failure
-  and stop.
+- **Failures:** if a member stops at its request budget, send
+  `Write your final answer now from what you have.` once via
+  `write agent://<id>`. Once the attempt is resolved, don't respawn a member
+  stopped by the watcher, one out of quota, or one that failed twice.
+  Respawn other failures once in the same phase and watch the new IDs.
+- **Messages:** before the decision, send only the budget message above or a
+  change from the user. Leave stalled or slow members to the watcher.
+- **Changes to the brief:** hold any affected work whose approval no longer
+  applies. Before sending changed work to members or rerunning a round,
+  resolve any approval the change requires or leave that work out.
+  During Answer, send the change to every still-running member, ending
+  `Your final message still holds the whole answer.` Rerun finished members
+  against the changed brief: a reply to a message replaces their answer
+  in `agent://<id>:raw`. Use only answers to the revised brief.
+  If the user changes what the council is deciding after Answer, stop the
+  superseded round, discard its reviews and disputes, then restart Answer
+  with the changed brief before deciding or acting. If only review criteria
+  change, send the change to the running reviewers and check finished reviews
+  against the revised criteria before relying on them.
 
 ## 1. Answer
 
-The brief is the shared `context` of the member tasks: the request, what
-members can't find alone (the user's decisions, constraints, paths, repo
-rules), and what the answer must cover.
+Share one brief as the `task` call's `context`: the request, what the members
+can't find on their own (user decisions, constraints, paths, repo rules) and
+what the answer must cover.
 
-- Leave out your view.
-- Name no sources, products or alternatives, not even as examples: members
-  choose their own research.
-- Say what the answer must cover, not its wording: an exact phrase or one-line
-  format makes members drop their evidence.
-- For a request to rewrite or redesign something that exists, write the brief
-  from the goal and the test that decides what belongs, and hand over the
-  existing version as a source of candidates and dependencies. Never ask for
-  a verdict per part of it: members then audit the old parts and keep its
-  outline.
+- Leave out your view and don't suggest sources, products or alternatives,
+  even as examples. Members choose their own research.
+- State what the answer must cover. Don't prescribe wording or require a
+  one-line answer; that can crowd out evidence.
+- For a rewrite or redesign, give the goal and the test for what belongs.
+  Provide the existing version so members can identify candidates and
+  dependencies. Don't ask them to judge it section by section; that would
+  preserve its outline.
 
-Spawn one `task` call, one item per member, task `Answer the request.` Keep the
-returned agent IDs and watch them.
+In one `task` call, give each member `Answer the request.` and watch the
+returned IDs. Finish the round, including any allowed retries, before counting
+answers. If fewer than two independent answers to the current brief come
+back, report the failure and stop before Review or Act.
 
 ## 2. Review
 
-Run it whenever two or more answers came back, also when they agree or a
-member failed. Build the call in Python eval so reviewers get each answer byte
-for byte; never retype answers or use `read` without `:raw`, which cuts lines
-and names the author.
+Cross-review every set of two or more answers, even if they agree or a member
+failed. Build the call in Python eval: pass answers verbatim from `:raw`,
+without author names. A normal `read` may truncate lines or expose authors.
 
 ```python
 import random
@@ -104,20 +106,20 @@ print(label)
 print(await tool.task({"context": BRIEF, "tasks": tasks}))
 ```
 
-Watch the reviewer IDs the call prints.
+Watch the reviewer IDs the call prints. Finish the review attempts before
+entering Decide; there is no minimum number of completed reviews.
 
 ## 3. Decide
 
-Reviews are evidence, not votes. Check each reported error against its answer,
-and verify every disagreement that would change the decision. If every review
-failed, verify the deciding claims yourself. Then check what every answer
-shares: a premise all of them took from the brief or the existing artifact
-gets no review, so test it against the goal before merging. Check the merged
-result as a whole; parts that are right alone can lose coverage together.
+Use reviews as evidence, not votes. Check reported errors against the answers
+and verify disagreements that could change the decision. If no review came
+back, verify the deciding claims yourself. Test shared premises against the
+goal too: cross-review misses assumptions all members took from the brief or
+existing artifact. Check the combined result for coverage.
 
-**Follow-up**, only for a deciding disagreement your own check leaves open
-(conflicting evidence, a source or run you can't reach). A question only the
-user can settle (product policy, priorities) goes to `ask` in step 4 instead.
+Follow up only on deciding disagreements your checks couldn't resolve (for
+example, conflicting evidence or a source you can't reach). Route choices
+only the user can make to Act, or to the calling procedure's decision gate.
 
 1. Write each open dispute as the claim, the evidence for each side, and what
    would settle it, with answers named by their review labels.
@@ -134,20 +136,26 @@ Done when every deciding claim is verified or reported as unverified.
 
 ## 4. Act
 
-When the request calls for changes:
+Use `ask` for deciding questions only the user can answer, even if they asked
+for advice rather than changes. Give options, evidence and a preselected
+recommendation. For advice only, report without making changes.
 
-- **Obvious** (one correct change, settled by evidence, in scope): make it, or
-  send it with `write agent://<id>` to the member whose answer covered it. One
-  owner per file; verify the result.
-- **Otherwise** (design choice, conflicting evidence, breaking,
-  cross-repository or irreversible): `ask` with options and evidence, your
-  recommendation preselected.
+When the request calls for changes, resolve design choices and ask the user
+to decide where conflicting evidence requires their judgment. Ask before any
+breaking, cross-repository or irreversible change. Use the same `ask` format.
+Do not make or delegate work while a required decision or approval is pending.
 
-Commit only if the user asked.
+When the evidence identifies one correct change within scope and that change
+has approval or is already authorized, choose the final checks and record any
+baseline they need before editing. Make the change yourself or assign it via
+`write agent://<id>` to the member whose answer covered it, with the
+authorized scope and checks. Give each
+file one owner. Verify the result after the last relevant edit and before
+reporting it as done. Commit only if the user asked.
 
 ## 5. Report
 
-Answer in the requested format. Start each recommendation with what goes wrong
-in the product without it, then its evidence. Then add only dissent that
-changed or qualifies the decision, unresolved disputes, missing members or
-reviews (name members the watcher stopped), and changes made or pending.
+Use the requested format. Start each recommendation with what goes wrong in
+the product without it, then give the evidence. Include dissent only if it
+changes or qualifies the decision. Note unresolved disputes, missing members
+or reviews (name members the watcher stopped), and changes made or pending.

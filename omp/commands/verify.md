@@ -1,8 +1,7 @@
 ---
-description:
-  Find bugs in a file or folder by checking every caller, reproduce them, and
-  fix them. Asks first only about breaking, cross-repo, irreversible data, or
-  unproven fixes. No commit.
+description: >-
+  Find, reproduce, and fix file or folder bugs. Ask before unproven, product,
+  breaking, cross-repo, or irreversible data fixes. No commit.
 argument-hint:
   "<path> [focus: wrong results | errors | races | data loss | timeouts |
   consumers]"
@@ -10,144 +9,131 @@ argument-hint:
 
 # Verify
 
-Find bugs in $1, reproduce each one, and fix them. A bug means code that is
-wrong for its real callers and reachable inputs. Finding nothing is valid.
-Decide everything yourself except the fixes requiring approval below. Work
-through to the final report without progress updates.
+Find bugs in $1, reproduce them, and fix proven or approved defects. A bug
+is wrong behavior for real callers and reachable inputs. No progress updates.
 
 Focus (narrows the work, never relaxes these rules): $@[2]
 
-## Scope
+## Scope and baseline
 
-- `$1` must be a file or folder in a git repo. Ask if it is missing or ambiguous.
-  If it is outside a git repo, stop and say so.
-- Verify the target, not the whole repo. Also handle bugs encountered in callers
-  you read and occurrences of the same bug elsewhere in the repo.
-- Include uncommitted target changes. Fixes elsewhere in the repo also apply to
-  uncommitted code. Never stash or discard the user's changes.
+- The first argument must name one file or folder in a git repo. Later
+  arguments are focus. If the target is missing or ambiguous, ask and stop;
+  if outside a git repo, explain and stop.
+- Check the named file or folder, not the whole repo. Include bugs encountered
+  in callers you read and other occurrences of the same bug in this repo.
+- Use the current tree, including uncommitted changes, as the baseline.
+  Before changing it, identify required and targeted checks and preserve the
+  pre-edit state or capture evidence you cannot recover later. Record
+  pre-existing check failures you observe; never stash or discard user work.
 
 ## Find
 
-Check every maintained target file for all of these:
+Check every maintained target file within the focus for wrong results,
+reachable input errors (including malicious inputs at exposed boundaries),
+swallowed or wrong errors, invalid state transitions, lost or duplicated
+data, cross-user or cross-tenant exposure, races, missing transactions,
+missing external timeouts or failure handling, and consumer mismatches.
+Include tests that cannot catch the failures they claim to guard. Style,
+naming, and hardening unreachable inputs are not bugs.
 
-- wrong results;
-- mishandled reachable inputs, including malicious inputs at exposed trust
-  boundaries even when legitimate callers never send them;
-- errors swallowed or surfaced wrongly;
-- broken state transitions;
-- data lost, duplicated, or exposed to the wrong user or tenant;
-- races and missing transactions;
-- external calls without timeouts or failure handling;
-- mismatches with consumers.
+For each candidate, trace callers and inputs, including tests, config and
+string references. For external contracts (exports, routes, response fields,
+events, queues, env vars, config keys), also check consumers on unmerged
+branches (`git branch -a --no-merged`, then `git grep` each) and in every
+other git repo in the same parent folder.
 
-Style, naming, and hardening against unreachable inputs are not bugs.
-
-For each candidate:
-
-1. Trace callers and inputs through this repo, including tests, config, and
-   string references. For external contracts (package exports, routes, response
-   fields, events, queues, env vars, config keys), also search unmerged branches
-   (`git branch -a --no-merged`, then `git grep` each) and every other git repo
-   in the same parent folder. Check how those consumers use the contract.
-2. Confirm dependency, framework, or platform behavior at the pinned version:
-   defaults, timeouts, retries, isolation, escaping, and deprecations. Use
-   context7 `query-docs` or official docs through `web_search` and `read`. If
-   unclear, read the installed package source. Do not rely on memory.
+Verify relevant dependency, framework or platform behavior at the pinned
+version (defaults, timeouts, retries, isolation, escaping, deprecations).
+Use Context7 `query-docs` or official docs via `web_search` and `read`;
+read installed source if unclear.
 
 ## Reproduce
 
-Before fixing, write and run each candidate's regression test through the
-public interface. Use a probe only when a test cannot express the scenario.
-Classify the evidence:
+Before any fix, reproduce through a public-interface regression test. Use a
+probe only if a test cannot express the scenario. Before writing or running
+the reproduction, check whether it would perform an action that needs
+approval. If so, reproduce in isolation. If isolation is unavailable,
+record what you cannot prove and do not perform the action. Classify:
 
-- **Proven:** fails for the intended reason, the input is reachable from a real
-  caller, consumer, or exposed trust boundary, and the expected result follows
-  from a contract, docs, a dependent consumer, or stated code intent.
-- **Suspected:** fails with assumed reachability or expected behavior; still
-  passes after checking the test and setup; or cannot reproduce on demand.
-  State each assumption and the evidence needed to settle it.
-- **Dropped:** docs, source, or real callers contradict the candidate.
+- **Proven:** fails for the intended reason; the input is reachable from a real
+  caller, consumer or exposed boundary; the expectation follows from a contract,
+  docs, consumer behavior or stated code intent.
+- **Suspected:** reachability or expected behavior is assumed, the test
+  still passes after checking the setup, or the failure isn't reproducible.
+  Name each assumption and what would settle it.
+- **Dropped:** docs, source or real callers contradict it.
 
-A failing test alone does not prove a bug. Keep classified test expectations
-fixed. If the test is wrong, correct it and classify the candidate again.
+Keep classified expectations fixed; if an expectation was wrong, correct
+the test and classify again. If nothing is proven or suspected, remove your
+dropped-candidate tests, clean up, and report "No bugs found" with coverage.
 
-If nothing is proven or suspected, remove your dropped-candidate tests, report
-"No bugs found" with coverage, and stop.
+## Approval
 
-## Ask only when needed
+Skip fixes that need unavailable secrets, access or config; don't invent them.
+Decide the rest yourself except where approval is required:
 
-A fix requires approval if any of these applies:
+- Suspected bugs or fixes that need a product decision.
+- Changes to previously working consumer behavior: removed or renamed fields,
+  required inputs, stricter validation, changed status or error codes, new
+  response enum values, stored formats or published exports. Compare actual
+  before/after behavior, even when restoring the documented contract.
+- Changes to another repo.
+- Irreversible rewrites or deletions of existing data, including migrations
+  and backfills.
 
-- The bug is suspected or the right behavior needs a product decision.
-- It changes consumer-visible behavior that previously worked: removed or
-  renamed fields, new required inputs, stricter validation, changed status or
-  error codes, new response enum values, stored formats, or published exports.
-  Restoring a documented contract does not waive this gate: compare the actual
-  before/after behavior, including behavior that was buggy.
-- It changes another repo.
-- It irreversibly rewrites or deletes existing data, including through a
-  migration or backfill.
+After reproduction and before the first fix pass, use one `ask` for all
+still-unapproved gated fixes. Give each a radio group with file:line,
+failure, caller/input, evidence, and any assumptions and how to settle them.
+List reasonable fixes, then "Leave unfixed". Preselect the recommendation
+without labeling it; state each option's behavior change, consumer breaks,
+affected repos and irreversible data effects as applicable.
 
-If no fix requires approval, start fixing. Otherwise, after reproduction and
-before any fixes, make one `ask` call: one form with a radio group per gated
-fix. Each group gives:
-
-1. File:line, failure, triggering caller/input, and evidence. For suspected bugs,
-   include the assumptions and what would settle them.
-2. The reasonable fixes, then "Leave unfixed". Preselect your recommendation;
-   preselection marks it, so don't label it. Each option states its behavior
-   changes, consumer breaks, affected repos, and irreversible data changes as
-   applicable.
-
-Only a fix the user selected and submitted, or approved in chat, is
-authorized. "Leave unfixed", an unanswered group, cancellation, a result that
-says the form timed out, or no way to ask leaves that bug unfixed. Continue
-with the other fixes.
+Only a submitted selection or approval in chat authorizes the exact gated
+fix. Obtain it before the first call that can make the gated change,
+including through a check, wrapper or worker. Leave it unfixed if declined,
+unanswered, canceled, timed out or there's no way to ask. Continue with the
+remaining fixes.
 
 ## Fix
 
-- Fix every proven bug needing no approval and every approved fix. Approved
-  fixes may change other repos under these same rules.
-- Fix shared code rather than patching one caller; update all affected callers
-  and tests that assert the buggy behavior.
-- A fix is complete when its regression test passes or its probe stops showing
-  the defect. If the test never failed or only a probe exists, also exercise
-  the fix as a user would and retain public-interface test coverage.
-- Reproduce bugs discovered during fixes too. Collect newly gated fixes; after
-  the first pass, ask about them using the same format and apply approved ones.
-- Skip fixes needing unavailable secrets, access, or config values. Never
-  invent them.
+- Fix every proven ungated bug and every approved fix, including approved
+  cross-repo changes. Fix shared code and update all affected callers and
+  tests that assert buggy behavior.
+- Run the regression test or probe again to prove the fix. For probe-only
+  fixes or tests that never failed, also exercise the fix as a user would
+  and retain public-interface regression coverage.
+- Reproduce and classify bugs found while fixing. Batch newly gated fixes
+  after the first pass in the same form and apply only approved ones.
 
 ## Checks and cleanup
 
-- Run fast checks (linter, type checker, formatter check, compiler) after each
-  fix or small group.
-- Run slow checks (test suites, builds, end-to-end runs) once at the end,
-  covering every changed file.
+Before project checks, remove tests you added for dropped, declined, skipped or
+reverted candidates. Keep regression coverage for fixed bugs, including
+approved suspected and probe-only fixes; a passing probe test isn't scratch.
 
-All checks passed before you started; every failure is yours. Change behavior
-assertions only for an intentional behavior change. Rewrite tests pinned only
-to changed internals (private helpers, own-module mocks, internal call order)
-against the behavior they protect. Never weaken other observable assertions.
-Fix every other regression; revert a fix that cannot land without one.
-After each correction, rerun fast checks and any already-run slow checks
-covering the corrected files. Repeat until every check passes without warnings.
+Run fast checks (lint, types, format checks, compiler) after each fix or small
+group. Remove temporary files from check inputs before final checks. Keep
+isolated baseline evidence until check failures and warnings have been
+classified. Run slow checks (suites, builds, end-to-end runs) once at the end,
+covering every changed file.
 
-Choose test cleanup by the final disposition, not the filename:
+If a failure or warning might predate your edits, verify against the pre-edit
+baseline without altering user work; report confirmed baseline failures
+separately. Change behavior assertions only for intentional changes; rewrite
+tests tied to replaced internals against the behavior they protect. Don't
+weaken other observable assertions. Allow two correction-and-recheck cycles
+per regression or new warning; rerun affected fast checks and any already-run
+slow checks. If it persists, revert only the fix that introduced it and
+verify the remaining fixes before reporting.
 
-- **Fixed:** retain regression coverage, including public-interface tests for
-  approved suspected or probe-only fixes. A passing probe test is not scratch.
-- **Unfixed** (dropped, declined, skipped, or reverted): remove the reproduction
-  tests you introduced for that candidate.
-
-Remove temporary files and stop only processes you started. Leave changes
-uncommitted and unstaged. Do not change git state; delete files with `rm`, not
-`git rm`.
+After checks and any baseline comparisons, remove remaining temporary files.
+Stop only processes you started. Leave changes unstaged and uncommitted;
+do not change git state. Delete files with `rm`, not `git rm`.
 
 ## Report
 
-1. List each applied fix: file:line, the failing scenario, and the regression
-   test or probe that proves it.
+1. List each applied fix: file:line, failing scenario and observed test or probe
+   result. Distinguish approved but unreproduced bugs from proven fixes.
 2. List applied fixes that break consumers, change other repos, or irreversibly
    change data, with file:line and impact. If none, say "No breaking changes".
 3. List skipped or reverted bugs with reasons. Omit bugs the user declined.

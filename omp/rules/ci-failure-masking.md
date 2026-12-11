@@ -17,7 +17,10 @@ scope:
 interruptMode: never
 ---
 
-- Fix the failing command, or make the condition it tolerates explicit (check
-  the exit code you expect, test for the file first).
-- `|| true` is acceptable only for a command whose failure is a documented,
-  expected state (e.g. "already exists"); comment why.
+Fix the failing command unless the failure means a specific state the script
+is meant to tolerate. Detect that state explicitly where possible: test for
+the file first or check the expected exit code, and let other failures fail
+the step.
+
+Use `|| true` only when the command cannot fail for any reason other than
+the documented, expected state (e.g. "already exists"). Comment why.

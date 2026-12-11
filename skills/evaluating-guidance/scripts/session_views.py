@@ -772,11 +772,12 @@ def show(args):
     agents = {path: item["agent"] for path, item in transcripts.items()}
     no_baseline = {key: set() for key in CONTEXT_FIELDS}
     sections = defaultdict(list)
+    scoped = args.session or args.agent
     for fact in facts(args.directory):
         if args.kind and fact["kind"] != args.kind.upper():
             continue
         location = fact
-        if args.session or args.agent:
+        if scoped:
             location = next(
                 (
                     item
@@ -791,14 +792,17 @@ def show(args):
             )
             if location is None:
                 continue
-        if pattern is not None and not pattern.search(json_text(fact)):
+        selected = (
+            fact_at(fact, location)
+            if scoped and (pattern is not None or not args.json)
+            else fact
+        )
+        if pattern is not None and not pattern.search(json_text(selected)):
             continue
         if args.json:
             print(json_text(fact), end="")
         else:
-            sections[location["file"]].append(
-                line_text(fact_at(fact, location), no_baseline, agents)
-            )
+            sections[location["file"]].append(line_text(selected, no_baseline, agents))
     for path, rows in sections.items():
         print(f"## {agents[path]} · {path}")
         print("".join(rows), end="")
@@ -806,14 +810,27 @@ def show(args):
 
 def fact_at(fact, location):
     if location is fact:
-        return fact
-    return {
-        **fact,
-        **location,
-        "failed_stages": location.get("failed_stages"),
-        "protocol": location.get("protocol"),
-        "other_outcomes": location.get("other_outcomes"),
+        if "occurrences" not in fact and "other_refs" not in fact:
+            return fact
+        return {
+            key: value
+            for key, value in fact.items()
+            if key not in {"occurrences", "other_refs"}
+        }
+    selected = {
+        key: value
+        for key, value in fact.items()
+        if key
+        not in {
+            "occurrences",
+            "other_refs",
+            "failed_stages",
+            "protocol",
+            "other_outcomes",
+        }
     }
+    selected.update(location)
+    return selected
 
 
 def transcript_index(manifest):

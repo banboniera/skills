@@ -1,4 +1,0 @@
-session: evening-2026-11-17-04
-opened: data/bay-queue.csv
-loaded: shuttle-manifest
-status: exit 0

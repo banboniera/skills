@@ -33,11 +33,12 @@ scope:
   tool:write(**/astro.config.*)"
 ---
 
-This edit touches lint, type-check, or test configuration. Loosening it (turning
-a rule off or down to warn/info, adding ignores/excludes, disabling strictness,
-adding retries, raising timeouts) hides defects for every future change.
+Fix the code that fails the check. Do not turn rules off or down to warn/info,
+add ignores/excludes, disable strictness, add retries or raise timeouts to
+make the code pass.
 
-- Fix the code that fails the check.
-- Change the config only when the task is about the config itself, the change
-  makes it stricter or more correct, or it fixes a broken tool setup; say so in
-  the summary.
+Compare the proposed setting with the previous one before editing. If the
+edit already ran, compare before deciding whether to keep it. Change config
+only if the task is about the config itself, the change makes the check
+stricter or more correct, or it fixes a broken tool setup. Say which reason
+applies in the summary.

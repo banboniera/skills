@@ -5,23 +5,12 @@ description: Add, review, fix or deflake Playwright e2e/browser tests, or change
 
 # Testing pages with Playwright
 
-A page promises what a user can see and do at a URL: the data it shows for each query, the controls each role gets, what each form accepts and rejects, the requests it sends, and how it behaves while waiting and when the backend fails. Write e2e tests that fail when any of that breaks. Every task uses this file; also read the reference for the task.
+Write e2e tests that fail when a page breaks a promise: what users can see, what they can do, or which requests their actions send.
 
-| Task | Read |
-| --- | --- |
-| Add specs for pages and flows that already exist | this file |
-| Change a page's behavior, or a spec starts failing or flaking | this file and [references/changing-pages.md](references/changing-pages.md) |
-| Review existing specs | this file and [references/reviewing.md](references/reviewing.md) |
-
-## The standard
-
-Each test states one promise, sets up the smallest situation where it makes a visible difference, and asserts the outcome exactly. Keep a test only if it would fail when the code behind its promise is deleted or inverted.
-
-- Take expected values from the promise (the page's docs, comments, ticket, API contract), not from the component: a value read off the code passes on the bug. Where promise and code disagree, follow [When a test exposes a bug](#when-a-test-exposes-a-bug).
-- Test both sides of every rule: the role that gets a control and the role that must not; valid and invalid input; backend success and failure; the row a filter keeps and the row it drops; the date just before a boundary and the date on it.
-- Assert the visible outcome (text, rows, URL, enabled state) and, with a mocked backend, the exact request: method, path, query and body. The mock answers a wrong request too.
-- Assert what must not happen: invalid input and a cancelled dialog send nothing; a denied role has no control and cannot reach the page by URL; a failed save leaves the old data on screen.
-- Before every negative assertion (`toBeHidden()`, `not.toBeVisible()`, `toHaveCount(0)`, an empty list of recorded requests), assert something that proves the page reached that state; the negative alone passes on a page that never rendered or is still loading.
+- Adding specs for existing behavior: follow this file. If a spec exposes a page bug, follow [When a test exposes a bug](#when-a-test-exposes-a-bug) without editing the page.
+- Changing behavior: read [Changing a page](references/changing-pages.md#before-the-change) before editing specs or page code.
+- Investigating a failing or flaky spec: start with [failure triage](references/changing-pages.md#when-a-spec-fails-and-you-did-not-just-change-the-page) or [flake diagnosis](references/changing-pages.md#when-a-spec-flakes), not Test first.
+- Reviewing specs: read the standard below and follow [Reviewing e2e specs](references/reviewing.md); skip the writing steps unless edits were requested.
 
 ## Find the promise
 
@@ -30,29 +19,66 @@ Before writing, read:
 - the route and its guards, the page component and the components it composes, the API calls it makes (paths, query parameters, bodies), where it reads the user's role, how it formats dates and numbers, and any docs, tickets or API schemas for it;
 - `playwright.config.ts` (`baseURL`, `webServer`, `projects`, and `use` options such as `timezoneId`, `locale`, `storageState`), the suite's helpers and fixtures, two or three neighboring specs, and the test command (AGENTS.md, CLAUDE.md, CI config).
 
-Determine the suite kind: a mocked-backend suite answers the page's API calls with `page.route` and asserts the requests; a real-backend suite seeds data through the API and asserts what comes back. Reuse the project's helpers for signing in, mocking and recording requests; extend them only when several specs need the same thing.
+Identify which backend the suite uses. A mocked-backend suite answers API calls with `page.route` and checks the requests. A real-backend suite seeds data through the API and checks the results. Reuse the project's sign-in, mocking and request-recording helpers. Extend a helper only when several specs need the same change.
+
+Before the first run, trace the chosen command through its wrappers, server, setup and fixtures to the effective targets and data it touches. For a real backend, verify which target the test will seed or modify. Get any required approval for that exact target and action before running, including a baseline, retry or review check. If the target cannot be established, hold the run and say what is unverified. Recheck if the command, configuration or target changes.
 
 Test what the page adds, not the browser, the framework or a third-party widget's internals. Leave formatting and logic that need no browser to unit tests.
 
+## The standard
+
+Name each test for one promise. Set up the smallest case where it matters; the test should fail if the code behind that promise is removed or inverted.
+
+- Take expected values from the page's docs, comments, ticket or API contract, not the component under test. If they disagree, follow [When a test exposes a bug](#when-a-test-exposes-a-bug).
+- Test both sides of each rule: allowed and denied roles, valid and invalid input, backend success and failure, rows kept and dropped by a filter, the date before and on a boundary.
+- Assert the exact visible outcome and, with a mocked backend, the exact request (method, path, query and body); a mock can answer a wrong request too.
+- Assert what must not happen: invalid input and cancel send nothing; denied roles get neither the control nor the page at its URL; failed saves leave the old data on screen.
+- Before asserting absence (`toBeHidden()`, `not.toBeVisible()`, `toHaveCount(0)`, no recorded requests), assert positive evidence that the page reached the target state. Absence alone can pass before the page renders or finishes loading.
+
 ## Behaviors and their traps
 
-**Locators.** Prefer `getByRole` with the accessible name, then `getByLabel`, `getByPlaceholder`, `getByText`, and `getByTestId` where the project uses test ids. Use CSS or XPath only for a third-party widget with no accessible surface, with a comment. When a locator matches several elements, scope it (`dialog.getByRole(...)`, `row.getByRole(...)`) or filter it (`.filter({ hasText })`, `.filter({ has })`); use `.first()` or `.nth()` only when order is the promise, and then assert the order. A control with no accessible name (an icon-only button) is an accessibility bug: name it in the product instead of reaching for CSS.
+**Locators.** Prefer `getByRole` with the accessible name, then `getByLabel`, `getByPlaceholder`, `getByText`, and `getByTestId` where the project uses test ids. Use CSS or XPath only for a third-party widget with no accessible surface, with a comment. When a locator matches several elements, scope it (`dialog.getByRole(...)`, `row.getByRole(...)`) or filter it (`.filter({ hasText })`, `.filter({ has })`); use `.first()` or `.nth()` only when order is the promise, and then assert the order. A control with no accessible name (an icon-only button) is an accessibility bug. For test-only work, follow [When a test exposes a bug](#when-a-test-exposes-a-bug); for an authorized page fix, name the control instead of reaching for CSS.
 
 **Assertions and races.** Use web-first assertions (`await expect(locator).toHaveText(...)`), not a one-off read such as `expect(await locator.isVisible()).toBe(true)`. A web-first assertion passes the moment the page matches, even mid-reload: a button disabled while loading satisfies `toBeDisabled()` before the data arrives, and the previous rows satisfy a count before they are replaced. First assert something only the target state has (the rows after the change, the page number, the request sent), then the state you care about. Use `expect.poll` for values outside the DOM, such as recorded requests. Do not wait with `waitForTimeout` or `networkidle`; wait for what the user waits for.
 
 **Mocked backends.** Register routes before `page.goto`, or the requests made while loading are missed. Answer unmocked API calls with a loud failure (a 404, recorded and reported), not a pass-through or a blanket 200. When the test is about a filter, search or page, make the mock respond to that parameter (matching rows versus non-matching), as the backend would. Assert the recorded query and body with `toEqual`, and the request count where it matters: one save per click, none on cancel or invalid input. In a route handler, `request.postDataJSON()` is `null` without a body, and the last registered matching route runs first.
 
-**Waiting states.** Hold the response on a promise you release: assert the in-flight UI (spinner, disabled button), release, then assert the outcome.
+**Waiting states.** Hold the response with an unresolved promise. Check the in-flight UI (spinner, disabled button), resolve the promise to release the response, then check the outcome.
 
-**Errors.** Answer with the status and body the backend sends (`{ status: 400, json: { field: ["message"] } }`, a 500, or `route.abort()` for a network failure). Assert the message and what stays: the form open with its input, the old rows listed, a retry repeating the same request.
+**Errors.** Return the status and body the backend sends (`{ status: 400, json: { field: ["message"] } }` or a 500), or use `route.abort()` for a network failure. Check the message, what the page preserves (the open form and its input, the old rows), and that a retry repeats the same request.
 
-**Roles and auth.** Sign in by seeding state, not through the login form: a setup project saving `storageState` for a real backend, or the session the app reads (cookies, storage via `addInitScript`) for a mocked one. The login flow gets its own specs. For each gated control and page, test the role that has it and the role that must not, including opening the gated URL directly.
+**Roles and auth.** Keep login in its own specs. In other specs, seed signed-in state: with a real backend, save `storageState` in a setup project; with a mocked backend, seed the session the app reads (cookies, storage via `addInitScript`). For each gated control and page, test both the allowed and denied roles, including direct access to the gated URL.
 
-**Forms.** For each validation rule, submit a value that breaks it and assert the message and that nothing was sent; at a boundary, test both sides (a length at the limit and one over; zero and the smallest value above it). Then submit valid input and assert the exact body, including values the page transforms (trimmed, uppercased, converted to the API's date or number format). `toHaveAccessibleErrorMessage` reads only the element named by the field's `aria-errormessage`, and only while the field is invalid (`aria-invalid` set and not `false`, or failing native validation); otherwise assert the message text in the field's container. Assert what follows success (dialog closed, list refreshed, confirmation shown) and a rejected save (server field errors shown, dialog kept open, button enabled again).
+**Forms.** For each validation rule, submit invalid input. Check the message
+and verify that no request was sent. Test both sides of each boundary (a
+length at the limit and one over; zero and the smallest value above it).
+Then submit valid input and check the exact body, including values the page
+trims, uppercases or converts to the API's date or number format.
 
-**Lists, search and paging.** Seed rows on both sides of each filter and search; assert the ids or names in the promised order and the request parameters. On a paged list, test what changing a filter does to the page number and that paging keeps the filters; they are separate code paths. Assert the empty state after a positive anchor.
+Use `toHaveAccessibleErrorMessage` only when `aria-errormessage` names the
+message element and the field is invalid (`aria-invalid` set and not `false`,
+or failing native validation). Otherwise check the message text in the
+field's container. Check the outcomes of a successful save (dialog closed,
+list refreshed, confirmation shown) and a rejected save (server field errors
+shown, dialog still open, button enabled again).
 
-**Time.** For anything date-dependent (overdue, "today", relative times, calendars, expiry), fix the clock before the page loads: `await page.clock.setFixedTime(...)`, or `page.clock.install()` when the test drives timers (call it before any other clock call). Write instants with an explicit offset (`new Date('2026-04-10T12:00:00+02:00')`): without one, the test runner reads them in its own time zone, while the page uses the browser's `timezoneId`, which defaults to the machine's. Where the output depends on the zone, pin `timezoneId` to a zone away from UTC; in UTC, local/UTC mix-ups pass. Derive test data from the fixed instant, put rows on both sides of each boundary (yesterday, today, tomorrow), and test two times of day: just after local midnight in a zone east of UTC, which catches today taken from the UTC date, and midday, which catches a date read as UTC midnight and compared with the current time.
+**Lists, search and paging.** Seed matching and nonmatching rows for each filter and search. Check the IDs or names in the promised order and the request parameters. Test both directions: what changing a filter does to the page number, and whether changing pages keeps the filters. These are separate code paths. Before checking the empty state, confirm that the page reached the state you mean to test.
+
+**Time.** For date-dependent behavior (overdue, "today", relative times,
+calendars, expiry), fix the clock before the page loads. Use
+`await page.clock.setFixedTime(...)`, or use `page.clock.install()` before
+any other clock call if the test drives timers.
+
+Write instants with an explicit offset (`new Date('2026-04-10T12:00:00+02:00')`).
+Without an offset, the test runner uses its own time zone; the page uses the
+browser's `timezoneId`, which defaults to the machine's zone. If the output
+depends on the time zone, pin `timezoneId` to a non-UTC zone so the test can
+catch local/UTC mix-ups.
+
+Derive test data from the fixed instant and put rows on both sides of each
+boundary (yesterday, today, tomorrow). Test just after local midnight east
+of UTC to catch code that uses the UTC date for "today". Test at midday to
+catch code that compares a date parsed as UTC midnight with the current time.
 
 **Navigation.** After a click that navigates, assert the exact URL with `toHaveURL` and something only the destination shows.
 
@@ -60,16 +86,15 @@ Test what the page adds, not the browser, the framework or a third-party widget'
 
 ## Writing the tests
 
-- Name each test after the promise it checks.
+- One flow per test; assert both the screen and the request when they are outcomes of the same action.
 - Keep typed response fixtures near the spec, shaped like the real API's responses and typed with the API's types where the project has them, so a mock drifting from the backend fails the type check.
-- One flow per test may assert both the screen and the request of the same action.
 
 ## When a test exposes a bug
 
-If a test written from the promise fails because the page breaks the promise, keep the test failing, leave the page unchanged, and finish the rest. Never write a test that asserts behavior you believe is wrong, such as a role seeing a control it should not have; write the test for the promise instead. Report the failing test, what the user does, and what the promise says. A change the user asked for follows [references/changing-pages.md](references/changing-pages.md).
+For a test-only task, if the page breaks its promise, keep the test failing, leave the page unchanged, and finish the other tests. Report the failing test, the user's action and the expected behavior. For a requested behavior change, follow [Changing a page](references/changing-pages.md).
 
 ## Finish
 
-Run the specs you touched with the project's test command, limited to those files; they pass except tests kept for a bug. Run added or changed specs with `--repeat-each=3`, and run the project's type check if it covers the specs.
+After the last relevant edit, run the specs you touched with the project's test command, limited to those files, and check any affected caller specs identified before the change. Run added or changed specs with `--repeat-each=3`, and run the project's type check if it covers the specs. Separate tests kept failing for a known page bug from unexpected failures; do not report the latter as passing.
 
 Report what you tested, the bugs found with their failing tests, and what the tests cannot prove, such as real-backend behavior in a mocked suite.
