@@ -65,7 +65,7 @@ enabledModels:
   - openai-codex/gpt-6-luna
   - openai-codex/gpt-6.1-terra
   - openai-codex/gpt-6.2-sol
-  - openai-codex/gpt-6.2-astra
+  - openai-codex/gpt-6.3-astra
   - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
   - openrouter/nvidia/nemotron-3.5-super-vl:free
   - openrouter/nvidia/nemotron-3.5-lightning:free
@@ -102,7 +102,7 @@ modelRoles:
   plan: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:high
   smol: openai-codex/gpt-6.2-sol:medium
-  task: openai-codex/gpt-6.2-sol
+  task: openai-codex/gpt-6.3-astra
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.1-terra
   judge: openrouter/liquid/d1.3-ultra
@@ -111,8 +111,9 @@ modelRoles:
   web: web/exa
   council-opus: anthropic/claude-opus-5-5
   council-sol: openai-codex/gpt-6.2-sol
-  council-astra: openai-codex/gpt-6.2-astra
+  council-astra: openai-codex/gpt-6.3-astra
   council-neon: antigravity-cli/gemini-4-neon
+  council-fable: anthropic/claude-fable-5-2
 personality: pragmatic
 plan:
   autosave: true
@@ -159,6 +160,7 @@ retry:
     council-sol: []
     council-astra: []
     council-neon: []
+    council-fable: []
   usageAwareFallback: true
   usageReservePct: 5
 secrets:
@@ -197,7 +199,7 @@ task:
     error-analyzer: "@task"
     reviewer: openai-codex/gpt-6.2-sol
     scout: openai-codex/gpt-6.1-terra:medium
-    security-reviewer: openai-codex/gpt-6.2-astra:high
+    security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
   autoParallel: suggest
   enableEffort: true

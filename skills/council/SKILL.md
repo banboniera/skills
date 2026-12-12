@@ -19,7 +19,8 @@ Get any required approval before assigning work that needs it; otherwise omit
 that work. If the caller requests Answer → Review → Decide, return the findings
 and unresolved questions to the caller's decision gate without entering Act.
 
-You chair `council-opus`, `council-neon`, `council-sol` and `council-astra`.
+You chair `council-opus`, `council-fable`, `council-neon`, `council-sol` and
+`council-astra`.
 Never set `model` or `effort` on their tasks; their agent files set them.
 
 Use the repository's names (tables, columns, routes) and the user's words in
@@ -91,7 +92,7 @@ without author names. A normal `read` may truncate lines or expose authors.
 ```python
 import random
 BRIEF = "..."  # the brief the answers were written to, with any change from the user
-ids = {"council-opus": "...", "council-neon": "...", "council-sol": "...", "council-astra": "..."}  # members that answered → returned IDs
+ids = {"council-opus": "...", "council-fable": "...", "council-neon": "...", "council-sol": "...", "council-astra": "..."}  # members that answered → returned IDs
 order = random.sample(list(ids), len(ids))
 label = {m: "ABCDE"[i] for i, m in enumerate(order)}
 text = {m: read(f"agent://{ids[m]}:raw") for m in order}
