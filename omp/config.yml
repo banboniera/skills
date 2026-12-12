@@ -96,7 +96,7 @@ mnemopi:
   polyphonicRecall: true
   recallRelevance: auto
 modelRoles:
-  advisor: openai-codex/gpt-6.2-sol:high
+  advisor: openai-codex/gpt-6.3-astra:high
   commit: openrouter/nvidia/nemotron-3.5-super-vl:free
   default: anthropic/claude-opus-5-5
   plan: anthropic/claude-opus-5-5:high
@@ -294,6 +294,5 @@ spelling:
   autocomplete: smollm
 compaction:
   experimentalContextManagement: true
-  thresholdPercent: 60
-
+  thresholdTokens: 500000
 # hideThinkingBlock: true

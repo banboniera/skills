@@ -1,0 +1,7 @@
+{
+	"files": {
+		"agent/skills/council": "../../skills/council",
+		"agent/skills/harness-review": "../../skills/harness-review",
+		"agent/skills/skill-author": "../../skills/skill-author"
+	}
+}
