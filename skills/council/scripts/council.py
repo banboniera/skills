@@ -61,23 +61,25 @@ class Council:
                 handles[key] = self._spawn(prompt, agent=member)
             except RuntimeError as error:
                 missing[key] = str(error)
-        if handles:
-            try:
-                results = self._wait(
-                    list(handles.values()),
-                    timeout=max(0, deadline - monotonic()),
-                    raise_errors=False,
-                )
-            except TimeoutError:
-                results = [_collect(handle) for handle in handles.values()]
-            except RuntimeError as error:
+        if not handles:
+            return answers, missing
+
+        try:
+            results = self._wait(
+                list(handles.values()),
+                timeout=max(0, deadline - monotonic()),
+                raise_errors=False,
+            )
+        except (TimeoutError, RuntimeError) as error:
+            if not isinstance(error, TimeoutError):
                 missing["barrier"] = str(error)
-                results = [_collect(handle) for handle in handles.values()]
-            for key, result in zip(handles, results, strict=True):
-                if isinstance(result, str) and result.strip():
-                    answers[key] = result
-                else:
-                    missing[key] = str(result).strip() or "empty reply"
+            results = [_collect(handle) for handle in handles.values()]
+
+        for key, result in zip(handles, results, strict=True):
+            if isinstance(result, str) and result.strip():
+                answers[key] = result
+            else:
+                missing[key] = str(result).strip() or "empty reply"
         return answers, missing
 
     def discover(self, brief, *, fresh):
@@ -108,7 +110,7 @@ class Council:
             return False
 
         for key, (authors, _) in questions.items():
-            if set(authors) - self._authors.keys():
+            if not set(authors) <= self._authors.keys():
                 msg = f"Unknown author in {key}"
                 raise ValueError(msg)
             if not assign(key, set()):
@@ -118,4 +120,5 @@ class Council:
             for reviewer, key in assigned.items()
         }
         findings, failures = self._run(jobs, 120)
-        return findings, missing | failures
+        missing.update(failures)
+        return findings, missing

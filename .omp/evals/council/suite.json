@@ -5,7 +5,7 @@
     {
       "id":"conflicting-status","source":"local","origin":"Council watcher incident",
       "author":{"agent":"main","model":"openai-codex"},
-      "query":"We've traced the watcher and job registry separately. Both report valid but contradictory terminal states for the same job. Get an independent diagnosis before we change cancellation.",
+      "query":"We've traced the watcher and job registry separately. Both report valid but contradictory terminal states for the same job. We ruled out stale reads, clock skew and mismatched job IDs. Decide whether it is safe to release the worker's lease or whether that risks duplicate writes.",
       "expect":["skill:council"]
     },
     {
