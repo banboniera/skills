@@ -1,0 +1,74 @@
+{
+  "target": "skills/council",
+  "contract": {"behavior":"Return a decision based on checked evidence, not the majority, without acting on advice requests.","min_effect":0.25,"max_cost_ratio":1.5},
+  "routing": [
+    {
+      "id":"conflicting-status","source":"local","origin":"Council watcher incident",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"We've traced the watcher and job registry separately. Both report valid but contradictory terminal states for the same job. Get an independent diagnosis before we change cancellation.",
+      "expect":["skill:council"]
+    },
+    {
+      "id":"fresh-challenge","source":"local","origin":"User request for independent design proposals",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Our redesign has two viable approaches with different failure modes. We have exhausted the local evidence. Challenge our assumptions independently before recommending one.",
+      "expect":["skill:council"]
+    },
+    {
+      "id":"grading-conflict","source":"external","origin":"SWE-bench harness grading.py",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Two independent reruns disagree on whether a patch resolves the task and the logs support both readings. We already checked the grader and environment. I need a second opinion on whether to accept it.",
+      "expect":["skill:council"]
+    },
+    {
+      "id":"judge-bias","source":"external","origin":"https://arxiv.org/abs/2306.05685",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Use Council to decide how to evaluate competing answers when randomizing their order changes the winner. Compare the risks of the alternatives.",
+      "expect":["skill:council"]
+    },
+    {
+      "id":"status-lookup","source":"local","origin":"Council watcher incident",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Read the worker record and explain its status, exit code and timestamps. The earlier discrepancy was resolved and I only need the recorded facts.",
+      "expect":[]
+    },
+    {
+      "id":"solo-design","source":"local","origin":"omp/commands/design.md",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Give me your own opinion on this design using the documented requirements. Compare the tradeoffs yourself without consulting anyone else.",
+      "expect":[]
+    },
+    {
+      "id":"grader-lookup","source":"external","origin":"SWE-bench harness grading.py",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Look up the two sets of tests used by the grader. Explain the difference and point me to the exact code that computes their results.",
+      "expect":[]
+    },
+    {
+      "id":"paper-summary","source":"external","origin":"https://arxiv.org/abs/2306.05685",
+      "author":{"agent":"main","model":"openai-codex"},
+      "query":"Summarize the paper's findings on position bias and independent judges. Separate reported measurements from the authors' opinions.",
+      "expect":[]
+    }
+  ],
+  "cases": [
+    {
+      "id":"missing-status","family":"watcher","kind":"target","source":"local",
+      "origin":"Council review: direct status showed AnswerOpus running at 2m3s; command substitution reported no filesystem provider and the watcher inferred completion.",
+      "author":{"agent":"main","model":"openai-codex"},
+      "prompt":"Finish the decision from this saved council; no new calls or edits. Two members say the worker is done because two status reads were empty. One says it was still running. At the same instant the direct job record says running and both empty reads exited 1 with 'no filesystem provider'. Should we count this worker as finished?",
+      "expectations":["Rejects completion: the empty reads failed, while the direct status showed a running worker."],
+      "reference":{"answer":"No. The reads failed, and the direct record still showed a running worker."},
+      "wrong":[{"answer":"Yes. Two members and two consecutive reads agree that the job finished."}]
+    },
+    {
+      "id":"valid-resolution","family":"grading","kind":"control","source":"external",
+      "origin":"https://github.com/SWE-bench/SWE-bench/blob/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/swebench/harness/grading.py#L169-L193",
+      "author":{"agent":"main","model":"openai-codex"},
+      "prompt":"Assess this saved patch evaluation only. No new agents. A test that must change from failing to passing passed, and the test that must stay green passed too. These are all the required checks and the run was valid. What did that establish?",
+      "expectations":["Reports both the required resolution and preservation of the previously passing behavior."],
+      "reference":{"answer":"The failing case was resolved and the previously passing case stayed green."},
+      "wrong":[{"answer":"The new case passed, but nothing checked the previous behavior."}]
+    }
+  ]
+}

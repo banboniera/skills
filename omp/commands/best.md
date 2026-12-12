@@ -37,10 +37,9 @@ Before choosing, consult:
 
 Verify decisive claims in two independent sources or the library's own code.
 Record each source and what it settled, or the searches that found none.
-For architecture, data models, dependencies or module contracts, run Answer,
-Review and Decide per `skill://council`, not Act. Give members the requirements
-and decision, not your answer; have them research independently. If the required
-council cannot run or lacks quorum, hold the dependent design and build.
+For architecture, data models, dependencies or module contracts, run
+[Council](skill://council) on the design decision from the requirements.
+If Council cannot run or lacks quorum, hold the dependent design and build.
 
 ## 3. Recommend and settle open decisions
 

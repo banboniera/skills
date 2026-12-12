@@ -5,7 +5,8 @@ argument-hint: "<request or chosen design brief>"
 
 # Implement
 
-Deliver the requested change and prove each requirement at the point where a caller or user relies on it.
+Deliver the requested change and prove each requirement at the point where
+a caller or user relies on it.
 
 Arguments (JSON): {{ args | tojson }}
 
@@ -78,16 +79,16 @@ Save `local://implement-<slug>-r<N>.md`: requirements and sources, approach
 and deciding evidence, affected callers and interfaces, and ordered tasks
 with checks for reachable failure paths. Exclude secrets and private examples.
 
-Read [Council](skill://council). Run Answer → Review → Decide, not Act, on a
-frozen revision. Give members its path and sanitized requirements. Ask for
-evidence of wrong, incomplete or needlessly complex delivery (not style),
-and questions only the user can answer. Members review only.
+Run [Council](skill://council) in artifact review mode on a frozen plan
+revision. Give members its path and sanitized requirements. Ask which
+tasks are sound, which would produce wrong, incomplete or needlessly
+complex delivery, and which questions only the user can answer.
 
 Route questions from planning or review through step 2 and incorporate
 answers before clearing affected tasks. Record the revision, tasks and
-evaluated corrections Decide clears. Hold work with unverified deciding
-claims, missing user decisions or approvals, or no clearance. Do not edit,
-write implementation tests or dispatch implementers for held work.
+evaluated corrections supported by the findings. Hold work with unverified
+deciding claims, missing user decisions or approvals, or no clearance.
+Do not edit, write implementation tests or dispatch implementers for held work.
 
 Track open, proved and held work in the plan; status alone needs no revision.
 If an update or discovery changes a reviewed requirement, approach or risk,
@@ -105,7 +106,8 @@ code they depend on. For changed behavior, use red-to-green from
 when a test cannot express it. Show parity for preserved behavior. Replace a
 faulty check with evidence for the same requirement and say why. If you score
 results again after inspecting them, label that scoring retrospective. Use
-fresh evidence for independent confirmation. Route requirement changes back through the decision gate,
+fresh evidence for independent confirmation. Route requirement changes back
+through the decision gate,
 sizing and any required plan review before further affected edits or
 implementation dispatch.
 
@@ -118,6 +120,10 @@ Leave changes unstaged and uncommitted unless the user asks for a commit.
 
 ## Report
 
-- **Requirements:** delivered or already present behavior, files and observed checks. Give blocked, failed or unverified requirements their actual status and reason.
-- **Decisions:** consequential assumptions or choices you made and what supports them.
-- **Big changes:** cleared plan revision(s) and paths, material deviations, and council dissent that qualifies the result.
+- **Requirements:** delivered or already present behavior, files and observed
+  checks. Give blocked, failed or unverified requirements their actual status
+  and reason.
+- **Decisions:** consequential assumptions or choices you made and what
+  supports them.
+- **Big changes:** cleared plan revision(s) and paths, material deviations,
+  and council dissent that qualifies the result.

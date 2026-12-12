@@ -28,11 +28,9 @@ decision. Do not edit code, prototype, seek spec approval, or plan a build.
 
 If the user requires a council but withheld launch approval, obtain it
 before dispatch; a budget ceiling does not settle it. If the required
-council cannot run or lacks quorum, report that and stop. When the required
-council can proceed, give members a read-only brief with the decision,
-constraints and exclusions, but not your answer. Use Answer → Review →
-Decide in [Council](skill://council), not Act. Gather the evidence below
-while members work. If no council is required, work solo.
+council cannot run or lacks quorum, report that and stop. When required,
+run [Council](skill://council) on the decision and gather the evidence
+below while members work. Otherwise work solo.
 
 ## 2. Compare with doing nothing
 
@@ -54,8 +52,8 @@ in the comparison; still name affected callers and guarantees.
 ## 3. Resolve what could reverse the decision
 
 Test the strongest objection with the cheapest deciding read-only evidence.
-Finish any council's Review and Decide before putting its open questions to
-the user. For an unresolved deciding fact or policy, give the recommendation
+Finish Council's evidence checks before putting its open questions to the
+user. For an unresolved deciding fact or policy, give the recommendation
 under each plausible answer and say what would settle it. If only the user
 can settle it, ask in one focused `ask` or chat round. If unanswered or timed
 out, keep the brief conditional.
@@ -69,7 +67,7 @@ out, keep the brief conditional.
   recommendations the user can choose independently. Distinguish your
   recommendation from a choice the user has made.
 - **What could change the verdict:** deciding assumptions, unresolved choices
-  and material dissent. If council ran, name missing members or reviews.
+  and material dissent. If council ran, name missing members or checks.
   If it was optional and not ruled out, offer it only if independent answers
   could change a consequential decision; name the question.
 - **Incidental findings:** separate them for `/verify`, `/improve` or
