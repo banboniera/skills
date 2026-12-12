@@ -101,6 +101,61 @@ class AuditTest(unittest.TestCase):
         )
         self.assertEqual(report["decisions.md"]["leads"][0]["line"], 1)
 
+    def test_missing_imports_are_relative_to_each_context_source(self):
+        self.put(".omp/config.yml", "contextFiles:\n  extra: [TEAM.md]\n")
+        self.put(
+            ".omp/AGENTS.md",
+            "Read @../notes/plan.md, then @../missing.md.\n"
+            "@./local and\t@policy.md!\n",
+        )
+        self.put("TEAM.md", "@notes/plan.md @notes/stale.txt\n")
+        self.put("notes/plan.md", "@../TEAM.md\nRead @policy.md.\n")
+        self.put("policy.md", "Wrong directory for both imports.\n")
+        report = self.report()
+        self.assertEqual(
+            [
+                (path, lead["line"], lead["target"])
+                for path, entry in report.items()
+                for lead in entry["leads"]
+                if lead["kind"] == "dangling-path"
+            ],
+            [
+                (".omp/AGENTS.md", 1, "../missing.md"),
+                (".omp/AGENTS.md", 2, "./local"),
+                (".omp/AGENTS.md", 2, "policy.md"),
+                ("TEAM.md", 1, "notes/stale.txt"),
+                ("notes/plan.md", 2, "policy.md"),
+            ],
+        )
+
+    def test_imports_skip_code_mentions_globs_and_non_context_guidance(self):
+        self.put(
+            "CLAUDE.md",
+            "Ask @alex or @org/team. Mail user@example.md or git@host:org/repo.md.\n"
+            "Example: `see @hidden.md` or ``use `x` and @hidden.md``.\n"
+            "`prefix`@hidden.md @<name>.md @docs/*.md @~not-a-user/path\n"
+            "~~~md\n@hidden.md\n~~~\n"
+            "@empty.md\n",
+        )
+        self.put("hidden.md", "Not imported.\n")
+        self.put("empty.md", "")
+        self.put(".omp/RULES.md", "Read @missing.md.\n")
+        self.put("skills/read/SKILL.md", "Read @missing.md.\n")
+        report = self.report()
+        self.assertEqual(set(report), {"CLAUDE.md", ".omp/RULES.md"})
+        self.assertFalse(report["CLAUDE.md"]["leads"])
+        self.assertFalse(report[".omp/RULES.md"]["leads"])
+
+    def test_imports_stop_at_five_hops_and_stay_inside_the_workspace(self):
+        self.put("AGENTS.md", f"@{self.project}/1.md @../outside.md\n")
+        for index in range(1, 5):
+            self.put(f"{index}.md", f"@{index + 1}.md\n")
+        self.put("5.md", "@6.md\n")
+        report = self.report()
+        self.assertIn("size", report["5.md"])
+        self.assertFalse(report["5.md"]["leads"])
+        self.assertFalse(report["AGENTS.md"]["leads"])
+
     def test_anchor_and_prose_checks_use_the_target_heading(self):
         self.put(
             "AGENTS.md",
@@ -165,6 +220,64 @@ class AuditTest(unittest.TestCase):
                 (2, "rule://retired"),
                 (2, "skill://missing"),
                 (2, "skill://verify/gone.md"),
+            ],
+        )
+
+    def test_namespaced_skill_owns_its_resources_before_bare_skill_paths(self):
+        self.put("skills/verify/SKILL.md", "# Local\n")
+        self.put("skills/tools/SKILL.md", "# Bare\n")
+        self.put("skills/tools/verify/references/wrong.md", "# Decoy\n")
+        self.put("skills/tools/references/guide.md", "# Guide\n")
+        plugin = self.home / ".omp/plugins/node_modules/tools/skills/verify"
+        self.put(plugin / "SKILL.md", "# Plugin\n")
+        self.put(plugin / "references/setup guide.md", "# Install\n")
+        self.put(
+            "AGENTS.md",
+            "[local](skill://verify#local) [plugin](skill://tools/verify#plugin)\n"
+            "Read skill://tools/verify/references/setup%20guide.md#install.\n"
+            "Read skill://tools/references/guide.md#guide.\n"
+            "Read skill://tools/verify/references/wrong.md.\n"
+            "Read skill://tools/verify#local.\n"
+            "Read skill://tools/verify/references/setup%20guide.md#gone.\n",
+        )
+        self.assertEqual(
+            [(lead["line"], lead["kind"]) for lead in self.report()["AGENTS.md"]["leads"]],
+            [(4, "dangling-uri"), (5, "dangling-anchor"), (6, "dangling-anchor")],
+        )
+
+    def test_collision_aliases_exclude_duplicates_and_invalid_raw_names(self):
+        self.put("skills/check/SKILL.md", "# Local\n")
+        self.put(".agent/skills/check/SKILL.md", "# Other\n")
+        self.put(".agents/skills/check/SKILL.md", "# Third\n")
+        self.put(".claude/skills/check/SKILL.md", "# Local\n")
+        self.put(".claude/skills/unique/SKILL.md", "# Unique\n")
+        self.put("skills/fake/SKILL.md", "---\nname: bogus/check\n---\n# Fake\n")
+        self.put(
+            "AGENTS.md",
+            "skill://agents/check#other skill://agents/check~2#third\n"
+            "skill://claude/check skill://claude/unique skill://bogus/check\n",
+        )
+        self.assertEqual(
+            [lead["target"] for lead in self.report()["AGENTS.md"]["leads"]],
+            ["skill://claude/check", "skill://claude/unique", "skill://bogus/check"],
+        )
+
+    def test_skill_resource_paths_reject_traversal_even_when_target_exists(self):
+        self.put("skills/check/SKILL.md", "# Check\n")
+        self.put("skills/check/references/setup.md", "# Setup\n")
+        self.put(
+            "AGENTS.md",
+            "skill://check/references/../SKILL.md\n"
+            "skill://check/%2e%2e/check/SKILL.md\n"
+            "skill://check/%2FSKILL.md\n"
+            "skill://check/references\n",
+        )
+        self.assertEqual(
+            [lead["target"] for lead in self.leads("dangling-uri")],
+            [
+                "skill://check/references/../SKILL.md",
+                "skill://check/%2e%2e/check/SKILL.md",
+                "skill://check/%2FSKILL.md",
             ],
         )
 
