@@ -5,33 +5,22 @@ description: "Create, fix, simplify, merge, move or retire a skill. Turn a workf
 
 # Skill author
 
-## Check the request
+[harness-review](skill://harness-review) diagnoses; `/bench` measures.
+Neither authorizes edits. Get approval before spending. Commit only on request.
 
-Stay within scope. Recommend other fixes without applying them. Get explicit
-approval before paid calls. Leave changes uncommitted unless asked.
-
-- **Diagnosis only:** use [harness-review](skill://harness-review). Reuse
-  existing findings.
-- **Wording only:** return the text. For an in-place edit, preserve the
-  [contract](references/writing.md#edit-without-changing-the-contract)
-  and verify the files.
-- **Comparison only:** use `/bench`. Measurement doesn't authorize edits.
+For suggestions, return text. For in-place edits, preserve the
+[contract](references/writing.md#edit-without-changing-the-contract).
 
 ## Choose what to change
 
-Teach the decision an agent might get wrong: **what to notice, what to do
-and when to do something else.**
-
-Compare a real request and accepted result with a correction or near miss.
-What did the expert notice? What can the agent already do or look up?
-For unfamiliar work, check current primary sources, implementations and
-tests. Ask for an example only if the choice remains unclear. New skills
-don't require a prior failure. See the
-[worked example](references/writing.md#extract-a-decision).
+[Check unfamiliar facts](references/writing.md#facts-and-authority).
+Contrast a success with a correction or near miss. Use sanitized examples,
+not transcripts. Identify [the decision](references/writing.md#extract-a-decision):
+what to notice, what to do and when not to.
 
 | Need | Use |
 | --- | --- |
-| Reusable judgment | A skill; extend a close match |
+| Reusable judgment | Skill; extend a close match |
 | Repeatable operation | Script or check |
 | Missing capability or confusing interface | Tool or better default |
 | Mandatory boundary | Permission check or blocking hook before the action |
@@ -39,35 +28,38 @@ don't require a prior failure. See the
 | Explicit action with arguments | Command or manual skill |
 | One-off detail or reliable behavior | No new guidance |
 
-Find the maintained source and a [route](references/omp-delivery.md) that
-reaches the right agent in time. Before replacing or retiring guidance,
-[check its consumers](references/writing.md#move-or-retire).
+Find the maintained source, its [delivery path](references/omp-delivery.md)
+and its [callers](references/writing.md#move-or-retire).
 
-## Define success before editing
+## Define success first
 
-Preserve the baseline, including local edits. Derive checks from the goal,
-not the candidate. Choose a typical request, a different task needing the
-same judgment and a near miss. For a gate, include a forbidden attempt and
-permitted work. Use `/bench` to set comparison criteria, cases and costs
-before tuning. Capture any evidence the edit would invalidate.
+Preserve the baseline, including local edits. Name the expected improvement,
+how to observe it and the tools, roles and inputs it requires. Test a typical
+task, a different task needing the same judgment and a near miss. For gates,
+test both permitted and forbidden actions.
+
+- **Inspect** deterministic fixes offline.
+- **Explore** new skills against no skill and revisions against the previous
+  version. Test removal if the skill may be redundant.
+- **Confirm** shared defaults, consequential changes and improvement claims.
+  Freeze both profiles, sampling plan, model, limits and decision rules
+  before creating or opening fresh cases. Keep them hidden from the skill author.
 
 ## Write
 
-For a skill, put `SKILL.md` one level below the skills root. Match `name`
-to its folder. Describe when to select it in the user's words. Distinguish
-the nearest alternative. Keep the procedure in the body.
-
-Lead with the outcome. Put exceptions, approvals and stop conditions before
-the action. Explain how to check success and recover from failure.
-Link optional details where needed. Update callers and examples together.
-See [writing patterns](references/writing.md#write-for-the-decision).
+Edit the maintained source. Match `name` to `skills/<name>/SKILL.md`.
+Describe when to use the skill in the user's words and distinguish the
+nearest alternative. Put goals, exceptions and approvals before the
+[steps](references/writing.md#write-for-the-decision). Include verification
+and recovery. Link optional details. Update callers and examples together.
 
 ## Verify and report
 
 Run project checks, helper tests and offline regressions. From the project
 root run `python3 "$(realpath skill://skill-author/scripts/audit.py)"`.
-Inspect the findings and [test delivery](references/omp-delivery.md#probes).
-Fix failures and repeat affected checks.
+Review findings, [test delivery](references/omp-delivery.md#probes) and
+use `/bench` for the planned evaluation.
 
-Report what changed and why. Separate file validity, delivery, behavior and
-measured improvement. Name untested claims. For trims, give both sizes.
+Report what changed, why and what remains unknown. Distinguish file validity,
+delivery, behavior and measured improvement. For trims, give both sizes.
+For pilots, name what to watch and when to revert.

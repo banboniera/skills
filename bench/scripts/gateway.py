@@ -10,7 +10,7 @@ import tempfile
 import threading
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_PREC, Decimal, InvalidOperation, localcontext
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Self
@@ -55,14 +55,19 @@ class Price:
             return None
         rates = [
             _amount(cost.get(key, default))
-            for key, default in (("input", None), ("cacheWrite", 0), ("output", None))
+            for key, default in (
+                ("input", None),
+                ("cacheWrite", 0),
+                ("cacheRead", 0),
+                ("output", None),
+            )
         ]
-        input_rate, cache_write, output = rates
-        if input_rate is None or cache_write is None or output is None:
+        if None in rates:
             return None
-        return cls(
-            max(input_rate, cache_write) / 1_000_000, output / 1_000_000, max_tokens
-        )
+        input_rate, cache_write, cache_read, output = rates
+        with localcontext(prec=MAX_PREC):
+            worst = max(input_rate, cache_write, cache_read)
+            return cls(worst.scaleb(-6), output.scaleb(-6), max_tokens)
 
 
 class Grant:
@@ -87,10 +92,10 @@ class Grant:
         if price is None or wanted_tokens <= 0 or self.cap <= 0:
             return None
         wanted = min(wanted_tokens, price.max_tokens)
-        # Price every request byte as a token at the cache-miss rate. A previous
-        # cache hit cannot guarantee another hit; any savings are metered later.
-        input_cost = request_bytes * price.write
-        with self._changed:
+        # A previous cache hit cannot predict the next rate. Charge the worst
+        # input rate without rounding available funds up to the admission limit.
+        with self._changed, localcontext(prec=MAX_PREC):
+            input_cost = request_bytes * price.write
             room = self.cap - self.spent - self._reserved - input_cost
             if self._closed or room < 0:
                 return None
@@ -105,7 +110,7 @@ class Grant:
             return held, tokens
 
     def settle(self, held: Decimal, reported: Decimal | None) -> None:
-        with self._changed:
+        with self._changed, localcontext(prec=MAX_PREC):
             self._reserved -= held
             self._pending -= 1
             if reported is None or reported > held:
@@ -434,7 +439,7 @@ def _read_body(handler: BaseHTTPRequestHandler) -> tuple[int, dict] | HTTPStatus
         return HTTPStatus.BAD_REQUEST
     try:
         value = json.loads(raw)
-    except UnicodeDecodeError, json.JSONDecodeError:
+    except ValueError, RecursionError:
         return HTTPStatus.BAD_REQUEST
     return (length, value) if isinstance(value, dict) else HTTPStatus.BAD_REQUEST
 

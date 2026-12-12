@@ -42,13 +42,10 @@ def _main_files(session):
     return sorted(file for file in session.glob("*.jsonl") if file.is_file())
 
 
-def _assistants(session):
+def _messages(session):
     for file in _main_files(session):
         for entry in _entries(file):
-            if (
-                entry.get("type") == "message"
-                and entry["message"].get("role") == "assistant"
-            ):
+            if entry.get("type") == "message":
                 yield entry["message"]
 
 
@@ -60,6 +57,12 @@ def _text(content):
 
 def _calls(content):
     return (block for block in content if block.get("type") == "toolCall")
+
+
+def _answer(message, previous):
+    if message.get("stopReason") in {"aborted", "error"}:
+        return previous
+    return _text(message["content"]).strip() or previous
 
 
 def _matches(call, tools, match):
@@ -94,11 +97,13 @@ class _Observation:
         self.indexes = count()
         self.decision_index = None
         self.delivery = None
+        self.partial = False
         self.loads = set()
         self.contact = None
         self.cost = Decimal(0)
         self.tokens = dict.fromkeys(_TOKENS, 0)
         self.models = set()
+        self.worker_models = []
         self.tool_calls = {}
         self.tool_errors = 0
         self.final = ""
@@ -108,13 +113,17 @@ class _Observation:
         self.tasks = 0
 
     def _loaded(self, name, via, index, *, eligible=True):
+        if not eligible and name == self.skill and self.installed:
+            return
         if self.decision is not None:
             self.loads.add(f"skill:{name}")
-        if eligible and self.delivery is None and name == self.skill:
-            if self.installed:
-                self.delivery = via, index
-            else:
+        if self.delivery is None and name == self.skill:
+            if not self.installed:
                 self.contact = via
+            elif via == "partial":
+                self.partial = True
+            else:
+                self.delivery = via, index
 
     def _call(self, call, pending):
         index = next(self.indexes)
@@ -127,9 +136,9 @@ class _Observation:
             and _matches(call, self.decision.tools, self.match)
         ):
             self.decision_index = index
-        if name == "read" and isinstance(path := arguments.get("path"), str):
-            pending[call["id"]] = path
-        elif name == "task":
+        path = arguments.get("path") if name == "read" else None
+        pending[call["id"]] = path if isinstance(path, str) else None
+        if name == "task":
             batch = arguments.get("tasks")
             self.tasks += len(batch) if isinstance(batch, list) else 1
 
@@ -142,18 +151,20 @@ class _Observation:
         file = Path(resolved) if resolved else None
         scheme, _, ref = path.partition("://")
         head = ref.partition(":")[0]
+        via = "partial" if re.search(r":-?\d+[^/]*$", path) else "read"
         if scheme == "rule" and head:
             self.loads.add(f"rule:{head}")
         elif file is not None and file == self.skill_file:
-            self._loaded(self.skill, "read", index)
+            self._loaded(self.skill, via, index)
         elif (
-            scheme == "skill"
+            file is None
+            and scheme == "skill"
             and head
             and ("/" not in head or head.endswith("/SKILL.md"))
         ):
-            self._loaded(head.removesuffix("/SKILL.md"), "read", index)
+            self._loaded(head.removesuffix("/SKILL.md"), via, index)
         elif file is not None and file.name == "SKILL.md":
-            self._loaded(file.parent.name, "read", index, eligible=False)
+            self._loaded(file.parent.name, via, index, eligible=False)
 
     def _skill_prompt(self, entry):
         if entry.get("excludeFromContext"):
@@ -164,31 +175,32 @@ class _Observation:
         elif match := _AUTOLOADED.search(content):
             file = Path(match[1])
             if file.name == "SKILL.md":
-                self._loaded(file.parent.name, "autoload", next(self.indexes))
+                self._loaded(
+                    file.parent.name,
+                    "autoload",
+                    next(self.indexes),
+                    eligible=file == self.skill_file,
+                )
 
     def _assistant(self, message, pending):
         self.assistant_seen = True
         if message.get("provider") and message.get("model"):
             self.models.add(f"{message['provider']}/{message['model']}")
-        content = message["content"]
         had_calls = False
-        for call in _calls(content):
+        for call in _calls(message["content"]):
             had_calls = True
             self._call(call, pending)
-        if (
-            not had_calls
-            and self.decision is not None
-            and message.get("stopReason") not in {"aborted", "error"}
-            and (text := _text(content).strip())
-        ):
-            self.final = text
+        if not had_calls and self.decision is not None:
+            self.final = _answer(message, self.final)
 
     def _message(self, message, pending):
         match message.get("role"):
+            case "user":
+                self.final = ""
             case "assistant":
                 self._assistant(message, pending)
             case "toolResult":
-                self.tool_errors += bool(message.get("isError"))
+                self.tool_errors = _add(self.tool_errors, bool(message.get("isError")))
                 self._read(message, pending)
 
     def entry(self, entry, pending):
@@ -219,7 +231,12 @@ class _Observation:
             if (usage := _usage(entry)) is not None:
                 self._bill(usage)
             self.entry(entry, pending)
-        if pending or not self.assistant_seen:
+        if pending:
+            self.tool_errors = None
+        if (
+            any(path is not None for path in pending.values())
+            or not self.assistant_seen
+        ):
             self.incomplete = True
 
     def _bill(self, usage):
@@ -229,9 +246,9 @@ class _Observation:
             self.tokens[key] = _add(self.tokens[key], usage.get(key))
 
     def absorb(self, child):
-        self.models.update(child.models)
+        self.worker_models.append({"role": child.agent, "models": sorted(child.models)})
         self.cost = _add(self.cost, child.cost)
-        self.tool_errors += child.tool_errors
+        self.tool_errors = _add(self.tool_errors, child.tool_errors)
         for key in _TOKENS:
             self.tokens[key] = _add(self.tokens[key], child.tokens[key])
         for name, calls in child.tool_calls.items():
@@ -239,10 +256,12 @@ class _Observation:
 
     def result(self, workers):
         via, index = self.delivery or (None, None)
-        if self.skill is None or not self.installed:
+        if self.skill is not None and self.incomplete and index is None:
+            timing = "unobserved"
+        elif self.skill is None or not self.installed:
             timing = "n/a"
         elif index is None:
-            timing = "unobserved" if self.incomplete else "never"
+            timing = "partial" if self.partial else "never"
         elif self.decision_index is None or index < self.decision_index:
             timing = "timely"
         else:
@@ -254,7 +273,11 @@ class _Observation:
             "tokens": {
                 key: value if known else None for key, value in self.tokens.items()
             },
-            "models": sorted(self.models),
+            "models": sorted(
+                self.models.union(*(w["models"] for w in self.worker_models))
+            ),
+            "main_models": sorted(self.models),
+            "worker_models": self.worker_models,
             "tool_calls": self.tool_calls if known else None,
             "tool_errors": self.tool_errors if known else None,
             "final": self.final,
@@ -268,17 +291,21 @@ class _Observation:
         }
 
 
-def _workers(parent, skill_file, installed):
+def _workers(parent, owner, workers):
     # Each session owns a sibling artifact directory with its own child journals.
     # Don't descend into arbitrary artifacts such as local/ or copied transcripts.
+    observed = 0
     for file in _main_files(parent.with_suffix("")):
         if file.name.startswith("__") or file.name == "changes.jsonl":
             continue
-        child = _Observation(skill_file, None, installed=installed)
+        child = _Observation(owner.skill_file, None, installed=owner.installed)
         child.journal(file)
         if child.agent:
+            observed += 1
             yield file, child
-            yield from _workers(file, skill_file, installed)
+            yield from _workers(file, child, workers)
+    if observed < owner.tasks:
+        workers["unobserved"] = True
 
 
 def observe(
@@ -292,19 +319,20 @@ def observe(
     workers = {"deliveries": {}, "observed": 0, "unobserved": False}
     for parent in _main_files(session_dir):
         main.journal(parent)
-        for file, child in _workers(parent, skill_file, installed):
+        for file, child in _workers(parent, main, workers):
             main.absorb(child)
-            main.tasks += child.tasks
             if child.incomplete:
                 workers["unobserved"] = True
             else:
                 workers["observed"] += 1
             via = child.delivery[0] if child.delivery else child.contact
+            if not via and child.partial:
+                via = "partial"
             if via:
                 workers["deliveries"][str(file.relative_to(session_dir))] = via
+        main.tasks = 0
     if not main.assistant_seen:
         main.incomplete = True
-    if main.tasks > workers["observed"] or not main.assistant_seen:
         workers["unobserved"] = True
     return main.result(workers)
 
@@ -325,16 +353,21 @@ def main():
             pattern = None if args.match is None else re.compile(args.match)
         except re.PatternError as exc:
             parser.error(str(exc))
-        for message in _assistants(args.session):
+        for message in _messages(args.session):
+            if message.get("role") != "assistant":
+                continue
             for call in _calls(message["content"]):
                 if _matches(call, tools, pattern):
                     print(json.dumps(call, ensure_ascii=False, default=float))
     else:
         answer = ""
-        for message in _assistants(args.session):
-            content = message["content"]
-            if not any(_calls(content)) and (text := _text(content).strip()):
-                answer = text
+        for message in _messages(args.session):
+            if message.get("role") == "user":
+                answer = ""
+            elif message.get("role") == "assistant" and not any(
+                _calls(message["content"])
+            ):
+                answer = _answer(message, answer)
         print(answer)
 
 

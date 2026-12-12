@@ -1,5 +1,5 @@
 ---
-description: Deliver a requested change or chosen design. Big changes get a council-reviewed plan before edits.
+description: Implement a requested change or chosen design.
 argument-hint: "<request or chosen design brief>"
 ---
 

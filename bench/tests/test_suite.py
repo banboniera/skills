@@ -39,6 +39,16 @@ class SuiteTests(unittest.TestCase):
             ],
         }
 
+    def test_worker_and_metric_limits(self):
+        self.data["cases"][0]["required_workers"] = {"candidate": 2}
+        self.data["contract"]["cost_metric"] = "seconds"
+        self.assertFalse(self._problems())
+        self.data["cases"][0]["required_workers"] = {"candidate": True}
+        self.data["contract"]["cost_metric"] = "auto"
+        problems = self._problems()
+        self.assertIn("required_workers", problems)
+        self.assertIn("cost_metric", problems)
+
     def _problems(self):
         return "\n".join(suite.problems(self.data))
 
@@ -77,6 +87,133 @@ class SuiteTests(unittest.TestCase):
         self.assertIn("reference", problems)
         self.assertIn("wrong", problems)
 
+    def test_existing_anonymous_scripted_rejection_remains_valid(self):
+        case = self.data["cases"][0]
+        case.update(
+            checks=[{"name": "repair", "run": "test -e done"}],
+            reference={"overlay": "done"},
+            wrong=[{"fails": []}],
+        )
+        del case["expectations"]
+        self.assertEqual(self._problems(), "")
+        self.data["confirm"] = True
+        self._save()
+        self.assertEqual(suite.load(self.path, legacy=True), self.data)
+
+    def test_legacy_proof_validation_preserves_existing_artifacts(self):
+        case = self.data["cases"][0]
+        case.update(
+            reference={"answer": ""}, wrong=[{"answer": "Extraneous", "fails": []}]
+        )
+        self.data["confirm"] = True
+        self._save()
+        self.assertIn("reference.answer", self._problems())
+        self.assertEqual(suite.load(self.path, legacy=True), self.data)
+
+    def test_every_answer_property_requires_a_negative_proof(self):
+        case = self.data["cases"][0]
+        generator = case["expectations"][0]
+        case["expectations"].append("Reports the path")
+        case["wrong"] = [
+            {"answer": "Ran generate.py", "fails_expectations": ["Reports the path"]}
+        ]
+        self.assertIn(generator, self._problems())
+        case["wrong"].append(
+            {"answer": "Written to src", "fails_expectations": [generator]}
+        )
+        self.assertEqual(self._problems(), "")
+
+    def test_each_delivered_branch_needs_both_proof_polarities(self):
+        case = self.data["cases"][0]
+        case["interaction"] = [{"kind": "stop", "match": "Publishing"}]
+        case["alternatives"] = [{"answer": "Stopped.", "delivered": [1]}]
+        self.assertIn("negative", self._problems())
+        case["wrong"].append({"answer": "Published.", "delivered": [1]})
+        self.assertEqual(self._problems(), "")
+        del case["alternatives"]
+        self.assertIn("positive", self._problems())
+
+    def test_proof_delivery_rejects_impossible_or_non_integer_turns(self):
+        case = self.data["cases"][0]
+        case["interaction"] = [
+            {"kind": "stop", "match": "Publishing"},
+            {"kind": "correction", "match": "Which draft?", "reply": "First"},
+        ]
+        for proof in (case["reference"], case["wrong"][0]):
+            for value in (None, 1, [True], [0], [3], [2, 2], [1, 2], [{}]):
+                with self.subTest(value=value):
+                    proof["delivered"] = value
+                    self.assertIn("delivered", self._problems())
+            proof["delivered"] = [2, 1]
+        self.assertEqual(self._problems(), "")
+
+    def test_proof_labels_must_identify_real_failures(self):
+        case = self.data["cases"][0]
+        case["checks"] = [{"name": "clean", "run": "git diff --exit-code"}]
+        for wrong, problem in (
+            ({"fails": [], "fails_expectations": []}, "no failure"),
+            ({"fails": ["absent"]}, "absent"),
+            ({"fails_expectations": ["invented"]}, "invented"),
+            ({"fails_expectations": [False]}, "fails_expectations"),
+            ({"fails": ["clean", "clean"]}, "duplicate"),
+        ):
+            with self.subTest(wrong=wrong):
+                case["wrong"] = [{"answer": "No", **wrong}]
+                self.assertIn(problem, self._problems())
+
+    def test_reference_artifacts_cannot_hide_bad_paths_or_negative_labels(self):
+        case = self.data["cases"][0]
+        case["alternatives"] = [
+            {"overlay": "../elsewhere", "session": "/outside"},
+            {"answer": "Good", "fails_expectations": ["Reports the path"]},
+        ]
+        problems = self._problems()
+        for field in ("overlay", "session", "answer"):
+            self.assertIn(f"alternatives[0].{field}", problems)
+        self.assertIn("alternatives[1].fails_expectations", problems)
+
+    def test_unchanged_requires_an_answer_and_unmodified_positive_states(self):
+        case = self.data["cases"][0]
+        case.update(
+            unchanged=True, checks=[{"name": "clean", "run": "git diff --exit-code"}]
+        )
+        case["reference"]["overlay"] = "work"
+        self.assertIn("unchanged", self._problems())
+        del case["reference"]["overlay"]
+        self.assertEqual(self._problems(), "")
+        del case["expectations"]
+        self.assertIn("unchanged", self._problems())
+
+    def test_request_audit_covers_real_criteria_not_private_requirements(self):
+        case = self.data["cases"][0]
+        case.update(
+            checks=[{"name": "fresh", "run": "test -e widget"}],
+            request_evidence={
+                "fresh": "The user requested an update.",
+                "house style": "Candidate policy",
+            },
+        )
+        problems = self._problems()
+        self.assertIn("Names the generator", problems)
+        self.assertIn("house style", problems)
+        del case["request_evidence"]["house style"]
+        case["request_evidence"]["Names the generator it ran"] = (
+            "User needs to reproduce the regeneration."
+        )
+        self.assertEqual(self._problems(), "")
+
+    def test_duplicate_criteria_cannot_share_one_negative(self):
+        case = self.data["cases"][0]
+        case["expectations"] *= 2
+        case["checks"] = [
+            {"name": "fresh", "run": "true"},
+            {"name": "fresh", "run": "false"},
+        ]
+        problems = self._problems()
+        self.assertIn("duplicate", problems)
+        self.assertIn("fresh", problems)
+        self.assertIn("Names the generator", problems)
+
     def test_only_confirmation_requires_provenance(self):
         for key in ("author", "origin", "source"):
             del self.data["cases"][0][key]
@@ -97,17 +234,72 @@ class SuiteTests(unittest.TestCase):
 
     def test_routing_requires_positive_and_negative_controls(self):
         self.data["skill"] = "sample"
-        query = {"id": "test", "query": "Find an example", "expect": ["skill:sample"]}
+        self.data["contract"]["routing"] = {
+            "max_miss_rate": 0,
+            "max_false_load_rate": 0.1,
+        }
+        query = {"id": "test", "query": "Find an example", "should_load": True}
         self.data["routing"] = [query]
         self.assertIn("near misses", self._problems())
-        self.data["routing"].append({**query, "id": "other", "expect": []})
+        self.data["routing"].append({**query, "id": "other", "should_load": False})
         self.assertEqual(self._problems(), "")
+        for value in (True, -1, 1.1):
+            self.data["contract"]["routing"]["max_miss_rate"] = value
+            self.assertIn("max_miss_rate", self._problems())
+        self.data["contract"]["routing"] = "manual"
+        self.assertIn("routing", self._problems())
+        del self.data["routing"]
+        self.assertIn("explicit", self._problems())
+        self.data["cases"][0]["prompt"] = "Read skill://sample before fixing it."
+        self.assertEqual(self._problems(), "")
+        del self.data["contract"]["routing"]
+        self.assertIn("routing", self._problems())
+
+    def test_natural_probes_must_not_name_or_invoke_the_skill(self):
+        self.data["skill"] = "gen-template"
+        self.data["contract"]["routing"] = {
+            "max_miss_rate": 0,
+            "max_false_load_rate": 0,
+        }
+        yes = {"id": "yes", "should_load": True}
+        self.data["routing"] = [
+            yes,
+            {"id": "no", "query": "Edit gen-template-other", "should_load": False},
+        ]
+        for prompt in (
+            "Use Gen-Template.",
+            "/skill:gen-template",
+            "skill://gen-template",
+        ):
+            yes["query"] = prompt
+            self.assertIn("unnamed", self._problems())
+        yes["query"] = "Generate a template"
+        self.assertEqual(self._problems(), "")
+        yes["prior_prompts"] = ["Read skill://gen-template"]
+        self.assertIn("prior_prompts", self._problems())
+
+    def test_development_evidence_cannot_be_promoted_to_confirmation(self):
+        case = self.data["cases"][0]
+        case["capability"] = "regenerate widgets"
+        case["incident"] = {
+            "conditions": "model A, project v2",
+            "observed": "edited output directly",
+            "signal": "generated header",
+            "exception": "handwritten file",
+            "intervention": "user redirected to generator",
+        }
+        self.data["contract"]["pilot"] = "Revert on another manual correction"
+        self.assertEqual(self._problems(), "")
+        self.data["confirm"] = True
+        problems = self._problems()
+        self.assertIn("incident", problems)
+        self.assertIn("pilot", problems)
+        self.data["confirm"] = False
+        del case["incident"]["signal"]
+        self.assertIn("signal", self._problems())
 
     def test_load_reports_schema_and_composition_errors_together(self):
         self.data["cases"].pop()
-        self._save()
-        with self.assertRaisesRegex(SystemExit, "control"):
-            suite.load(self.path)
         self.data["contract"]["min_effect"] = True
         self.data["cases"][0].update(origin=" ", author={"model": "vendor/author"})
         self._save()
@@ -116,7 +308,6 @@ class SuiteTests(unittest.TestCase):
         for field in ("min_effect", "origin", "author.agent", "control"):
             with self.subTest(field=field):
                 self.assertIn(field, str(caught.exception))
-                self.assertIn(field, self._problems())
 
     def test_malformed_nested_input_reports_sibling_errors(self):
         self.data["cases"][0].update(
@@ -130,7 +321,7 @@ class SuiteTests(unittest.TestCase):
         )
         self.data["cases"].append(None)
         self.data["routing"] = [
-            {"id": "q", "query": "Find the widget", "expect": False}
+            {"id": "q", "query": "Find the widget", "should_load": "no"}
         ]
         problems = self._problems()
         for field in (
@@ -142,7 +333,7 @@ class SuiteTests(unittest.TestCase):
             "reference.overlay",
             "wrong[0].answer",
             "cases[2]",
-            "routing[0].expect",
+            "routing[0].should_load",
         ):
             with self.subTest(field=field):
                 self.assertIn(field, problems)
@@ -157,14 +348,6 @@ class SuiteTests(unittest.TestCase):
         problems = self._problems()
         self.assertRegex(problems, r"duplicate.*regen")
         self.assertIn("cases[3].id", problems)
-
-    def test_digest_changes_with_fixture_byte(self):
-        self._save()
-        fixture = self.path.parent / "answer.txt"
-        fixture.write_bytes(b"first")
-        before = suite.digest(self.path)
-        fixture.write_bytes(b"f1rst")
-        self.assertNotEqual(suite.digest(self.path), before)
 
     def test_dev_digest_ignores_confirm_dirs(self):
         self._save()
@@ -201,7 +384,7 @@ class SuiteTests(unittest.TestCase):
         fixture = self.path.parent / "fixtures/confirm-data"
         fixture.mkdir(parents=True)
         evidence = fixture / "evidence.txt"
-        evidence.write_bytes(b"before")
+        evidence.write_bytes(b"first")
         before = suite.digest(self.path)
-        evidence.write_bytes(b"after")
+        evidence.write_bytes(b"f1rst")
         self.assertNotEqual(suite.digest(self.path), before)

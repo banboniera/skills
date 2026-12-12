@@ -86,7 +86,11 @@ def current_context():
     if not current:
         return None
     last = None
-    with open_journal(Path(current)) as lines:
+    try:
+        journal = open_journal(Path(current))
+    except FileNotFoundError:
+        return None
+    with journal as lines:
         for raw in lines:
             if (row := decode(raw)) and row["type"] == "session_init":
                 last = context(row)

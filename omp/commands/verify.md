@@ -1,7 +1,5 @@
 ---
-description: >-
-  Find, reproduce, and fix file or folder bugs. Ask before unproven, product,
-  breaking, cross-repo, or irreversible data fixes. No commit.
+description: Find, reproduce, and fix bugs in a file or folder.
 argument-hint:
   "<path> [focus: wrong results | errors | races | data loss | timeouts |
   consumers]"

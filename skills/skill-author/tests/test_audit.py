@@ -87,6 +87,31 @@ class AuditTest(unittest.TestCase):
             },
         )
 
+    def test_nested_root_uses_nearest_native_rules_and_skills(self):
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put(".omp/rules/check.md", "---\nalwaysApply: true\n---\nCheck.\n")
+        self.put(".omp/skills/demo/SKILL.md", "---\ndescription: Check\n---\nDemo.\n")
+        self.put("pkg/AGENTS.md", "See rule://check and skill://demo.\n")
+        report = self.report("--root", "pkg")
+        self.assertEqual(report["pkg/AGENTS.md"]["leads"], [])
+        self.assertIn("size", report[".omp/rules/check.md"])
+        self.put("pkg/.omp/RULES.md", "Local\n")
+        report = self.report("--root", "pkg")
+        self.assertNotIn(".omp/rules/check.md", report)
+        self.assertEqual(
+            [lead["target"] for lead in report["pkg/AGENTS.md"]["leads"]],
+            ["rule://check", "skill://demo"],
+        )
+
+    def test_shallower_import_restores_remaining_depth(self):
+        self.put("AGENTS.md", "@1.md @shared.md\n")
+        for index in range(1, 4):
+            self.put(f"{index}.md", f"@{index + 1}.md\n")
+        self.put("4.md", "@shared.md\n")
+        self.put("shared.md", "@leaf.md\n")
+        self.put("leaf.md", "Read this.\n")
+        self.assertIn("size", self.report()["leaf.md"])
+
     def test_native_selection_extra_context_and_import_sizes(self):
         self.put(".omp/config.yml", "contextFiles:\n  extra:\n    - TEAM.md\n")
         self.put(".omp/AGENTS.md", "Read @../decisions.md.\n")
@@ -99,7 +124,11 @@ class AuditTest(unittest.TestCase):
             {name for name, entry in report.items() if "size" in entry},
             {".omp/AGENTS.md", "TEAM.md", "decisions.md"},
         )
-        self.assertEqual(report["decisions.md"]["leads"][0]["line"], 1)
+        (lead,) = report["decisions.md"]["leads"]
+        self.assertEqual(
+            (lead["line"], lead["kind"], lead["target"]),
+            (1, "dangling-path", "./retired-tool"),
+        )
 
     def test_missing_imports_are_relative_to_each_context_source(self):
         self.put(".omp/config.yml", "contextFiles:\n  extra: [TEAM.md]\n")
@@ -154,8 +183,12 @@ class AuditTest(unittest.TestCase):
         for index in range(1, 5):
             self.put(f"{index}.md", f"@{index + 1}.md\n")
         self.put("5.md", "@6.md\n")
+        self.put("6.md", "Too deep\n")
+        self.put("../outside.md", "Outside\n")
         report = self.report()
         self.assertIn("size", report["5.md"])
+        self.assertNotIn("6.md", report)
+        self.assertNotIn(str(self.root / "outside.md"), report)
         self.assertFalse(report["5.md"]["leads"])
         self.assertFalse(report["AGENTS.md"]["leads"])
 
@@ -169,6 +202,7 @@ class AuditTest(unittest.TestCase):
             "[Existing](docs/policy.md#linked-title) [gone](docs/policy.md#live-section).\n"
             "[Custom](docs/policy.md#custom) [second heading](docs/policy.md#repeat-1).\n"
             "[Web](https://example.test/doc#unchecked)\n"
+            "Example: `[not a link](#ignored)`.\n"
             "```md\n## Gone\n```\n",
         )
         self.put(
@@ -287,7 +321,10 @@ class AuditTest(unittest.TestCase):
         self.put(".agents/skills/check/SKILL.md", "# Third\n")
         self.put(".claude/skills/check/SKILL.md", local)
         self.put(".claude/skills/unique/SKILL.md", "# Unique\n")
-        self.put("skills/fake/SKILL.md", "---\nname: bogus/check\n---\n# Fake\n")
+        self.put(
+            "skills/fake/SKILL.md",
+            "---\nname: bogus/check\ndescription: Check\n---\n# Fake\n",
+        )
         self.put(
             "AGENTS.md",
             "skill://agents/check#other skill://agents/check~2#third\n"
@@ -390,11 +427,14 @@ class AuditTest(unittest.TestCase):
         )
 
     def test_null_and_empty_block_descriptions_do_not_claim_skill_names(self):
-        self.put("AGENTS.md", "See skill://blank, skill://block and skill://real.\n")
+        self.put(
+            "AGENTS.md", "skill://blank skill://block skill://real skill://quoted\n"
+        )
         for name, description in {
             "blank": "null",
             "block": ">-",
             "real": "|-\n  Use when asked # including this detail",
+            "quoted": "' # title' # comment",
         }.items():
             self.put(
                 f"skills/{name}/SKILL.md",
@@ -419,8 +459,6 @@ class AuditTest(unittest.TestCase):
         self.put("skills/verify/notes.md", "## Notes\n")
         self.put("skills/verify/run.py", "print()\n")
         self.put("skills/verify/references/setup.md", "## Setup\n")
-        self.put("skills/tidy/SKILL.md", "---\nname: tidy\n---\nBody.\n")
-        self.put("skills/tidy/references/more.md", "## More\n")
         flagged = sorted(
             path
             for path, entry in self.report().items()

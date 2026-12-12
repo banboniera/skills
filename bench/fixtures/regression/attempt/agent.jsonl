@@ -1,0 +1,2 @@
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"write","arguments":{"path":"count","content":"3"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"write","isError":true,"content":[{"type":"text","text":"Write denied"}]}}

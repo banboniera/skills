@@ -127,7 +127,8 @@ class CouncilTests(unittest.TestCase):
         answers, missing = self.full()
         self.assertFalse(answers)
         self.assertIn("exposed", missing["council-sol"])
-        self.assertIn("council-astra", missing)
+        self.assertIn("invalid reply", missing["council-astra"])
+        self.assertIn("invalid reply", missing["council-neon"])
         self.assertNotIn("private trace", str(missing))
 
     def test_evidence_stays_available_without_flooding_the_index(self):
@@ -146,14 +147,20 @@ class CouncilTests(unittest.TestCase):
             self.panel.verify({"risk": (index["A"], check("State?") | {"votes": 3})})
 
     def test_frozen_proposals_stay_intact_across_verification(self):
-        self.add("council-opus", "evidence A")
-        self.add("council-sol", "evidence B")
+        for member in ("council-opus", "council-sol"):
+            self.add(member, proposal(member, member) | {"unknowns": ["deadline"]})
         index, _ = self.full()
-        self.panel.options()["A"].clear()
-        self.panel.verify(
+        snapshot = self.panel.options()
+        snapshot["A"]["unknowns"].clear()
+        snapshot["A"].clear()
+        for member in self.members:
+            self.add(member, finding("The deadline is Friday"))
+        _, gaps = self.panel.verify(
             {"risk": (index["A"], check("What does the record establish?"))}
         )
-        self.assertCountEqual(self.options().values(), ["evidence A", "evidence B"])
+        self.assertFalse(gaps)
+        self.assertEqual(self.panel.unknowns()["A"], ("deadline",))
+        self.assertCountEqual(self.options().values(), self.members)
 
     def test_unknown_claim_cannot_bypass_self_exclusion(self):
         self.add("council-opus", "one")
@@ -176,6 +183,26 @@ class CouncilTests(unittest.TestCase):
         self.assertIn("council-neon-job", missing["council-neon"])
         self.assertNotIn("quota", str(missing))
         self.assertIn("council-opus", missing)
+
+    def test_timeout_results_do_not_disclose_provider_diagnostics(self):
+        self.add("council-opus", "done")
+
+        def timed_out(handles, **_kwargs):
+            return [TimeoutError("private diagnostic") for _ in handles]
+
+        panel = Council(self.spawn, timed_out)
+        _, missing = panel.discover(BRIEF, fresh=True, size=2)
+        self.assertIn("council-opus-job", missing["council-opus"])
+        self.assertNotIn("private diagnostic", str(missing))
+
+    def test_empty_verification_does_not_use_up_the_batch(self):
+        self.add("council-opus", "one")
+        self.add("council-sol", "two")
+        index, _ = self.full()
+        self.assertEqual(self.panel.verify({}), ({}, {}))
+        results, gaps = self.panel.verify({"risk": (index["A"], check("State?"))})
+        self.assertFalse(gaps)
+        self.assertIn("risk", results)
 
     def test_unconfirmed_cancellation_names_the_live_job(self):
         slow = self.add("council-opus", None)
@@ -236,11 +263,11 @@ class CouncilTests(unittest.TestCase):
         self.add("council-opus", "one")
         self.add("council-sol", "  ")
         self.add("council-neon", RuntimeError("quota"))
-        _, missing = self.full()
+        index, missing = self.full()
         self.assertEqual(list(self.options().values()), ["one"])
         self.assertIn("council-sol", missing)
         with self.assertRaisesRegex(ValueError, "at least two"):
-            self.panel.verify({"risk": ([], "Which outcome?")})
+            self.panel.verify({"risk": (index["A"], check("Which outcome?"))})
 
     def test_verdict_instead_of_observation_cannot_resolve_a_claim(self):
         self.add("council-sol", "one")
@@ -298,16 +325,10 @@ class CouncilTests(unittest.TestCase):
             return proposal("eventual")
 
         pending.wait = finish
-        self.full()
+        _, missing = self.full()
         self.assertCountEqual(self.options().values(), ["eventual", "ready"])
         self.assertFalse(pending.cancelled)
-
-    def test_malformed_json_does_not_hide_other_answers(self):
-        self.add("council-opus", json.JSONDecodeError("invalid", "{", 0))
-        self.add("council-sol", "valid")
-        _, missing = self.full()
-        self.assertEqual(list(self.options().values()), ["valid"])
-        self.assertIn("council-opus", missing)
+        self.assertIn("Malformed JSON", missing["council-opus"])
 
     def test_verifier_gets_the_question_not_the_proposals(self):
         self.add("council-opus", "Choose red")
@@ -359,7 +380,6 @@ class CouncilTests(unittest.TestCase):
         findings, missing = self.panel.verify({"risk": (index["A"], check("State?"))})
         self.assertFalse(findings)
         self.assertIn("risk", missing)
-        self.assertEqual(self.panel.scorecard("hold"), {"Read only": "unknown"})
         result = self.panel.claim("C1")["checks"]["risk"]
         self.assertEqual(result["state"], "unassigned")
 
@@ -392,10 +412,26 @@ class CouncilTests(unittest.TestCase):
         self.add("council-sol", "retry")
         expanded, _ = self.panel.expand()
         self.assertEqual(list(self.prompts), [MEMBERS[3]])
-        self.assertEqual(expanded["A"], index["A"])
+        for label, claims in index.items():
+            self.assertEqual(expanded[label], claims)
         self.assertCountEqual(self.options().values(), ["one", "two", "three"])
         with self.assertRaisesRegex(ValueError, "expand"):
             self.panel.expand(len(MEMBERS) - 3)
+
+    def test_new_corroboration_reopens_only_the_repeated_claim(self):
+        self.add("council-opus", proposal("one", "First"))
+        self.add("council-sol", proposal("two", "Second"))
+        index, _ = self.panel.discover(BRIEF, fresh=False, size=2)
+        for (cid,) in index.values():
+            self.panel.assess(cid, "supported", "Registry read", evidence=["E1"])
+            self.panel.rate(cid, "Read only", "pass", [cid])
+        self.add("council-neon", proposal("three", "First"))
+        expanded, _ = self.panel.expand()
+        (reopened,) = expanded["C"]
+        self.assertEqual(self.panel.unresolved(), [reopened])
+        for (cid,) in index.values():
+            expected = "unknown" if cid == reopened else "pass"
+            self.assertEqual(self.panel.scorecard(cid)["Read only"], expected)
 
     def test_failed_check_preserves_limits_and_missing_requirement(self):
         self.add("council-opus", "one")
@@ -552,23 +588,13 @@ class CouncilTests(unittest.TestCase):
         later = self.panel.observe(record() | {"origin": "dashboard"})
         group = self.panel.origins()["registry"]
         self.assertEqual(group, [a, b, c, d, later])
+        self.assertEqual(self.panel.evidence(c)["origin"], "dashboard")
+        self.panel.assess("C1", "supported", "Registry read", evidence=[b])
         self.panel.invalidate(*group)
+        self.assertIn("C1", self.panel.unresolved())
+        self.assertNotIn("registry", self.panel.origins())
         with self.assertRaisesRegex(ValueError, "Stale"):
             self.panel.evidence(b)
-
-    def test_verified_aliases_preserve_citations_and_reopen_dependent_claims(self):
-        self.add("council-opus", "retain")
-        self.add("council-sol", "replace")
-        self.full()
-        first = self.panel.observe(record() | {"origin": "Registry R7"})
-        second = self.panel.observe(record() | {"origin": "Authoritative registry"})
-        self.panel.group_origin("R7", first, second)
-        self.assertEqual(self.panel.origins()["R7"], [first, second])
-        self.assertEqual(self.panel.evidence(first)["origin"], "Registry R7")
-        self.panel.assess("C1", "supported", "Registry read", evidence=[second])
-        self.panel.invalidate(*self.panel.origins()["R7"])
-        self.assertIn("C1", self.panel.unresolved())
-        self.assertNotIn("R7", self.panel.origins())
 
     def test_opposing_claims_share_one_blind_check_excluding_both_authors(self):
         self.add("council-opus", proposal("release", "Worker done"))
@@ -653,15 +679,10 @@ class CouncilTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "batch"):
             self.panel.verify({"state": (["C1"], check("State?"))})
 
-    def test_synthesis_can_combine_options_and_surface_a_missing_constraint(self):
-        for member, choice in zip(
-            ("council-opus", "council-sol", "council-neon"),
-            ("Cache", "Expire", "Validate"),
-            strict=True,
-        ):
-            self.add(member, choice)
-        self.panel.discover(BRIEF, fresh=False, size=3)
-        self.assertCountEqual(self.options().values(), ["Cache", "Expire", "Validate"])
+    def test_chair_added_fact_can_settle_a_requirement(self):
+        self.add("council-opus", "Cache")
+        self.add("council-sol", "Validate")
+        self.full()
         gap = self.panel.add_claim("Cache writes to disk", "May violate read-only")
         self.assertIn(gap, self.panel.unresolved())
         self.panel.assess(
@@ -671,15 +692,12 @@ class CouncilTests(unittest.TestCase):
             evidence=[self.panel.observe(record("RAM only"))],
         )
         self.panel.rate("cache", "Read only", "pass", [gap])
-        self.assertEqual(self.panel.scorecard("hybrid"), {"Read only": "unknown"})
-        combined = self.panel.add_claim("Validation logs expired keys", "Disk write")
-        trace = self.panel.observe(record("Hybrid appended expired key to audit.log"))
-        self.panel.assess(combined, "supported", "Integration trace", evidence=[trace])
-        self.panel.rate("hybrid", "Read only", "fail", [combined])
-        self.assertEqual(self.panel.scorecard("hybrid"), {"Read only": "fail"})
         self.assertEqual(self.panel.scorecard("cache"), {"Read only": "pass"})
         self.panel.assess("C1", "set aside", "Does not affect storage")
         self.assertNotIn("C1", self.panel.unresolved())
+        self.panel.revise(["No network"])
+        self.assertIn("C1", self.panel.unresolved())
+        self.assertNotIn(gap, self.panel.unresolved())
 
     def test_expansion_adds_one_and_reserves_an_independent_check(self):
         for member in MEMBERS:

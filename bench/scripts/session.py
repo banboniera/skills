@@ -8,10 +8,11 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import interaction
 import observe
 import sandbox
 
@@ -26,6 +27,7 @@ READ_TOOLS = ("read", "grep", "find", "glob")
 OBSERVE = Path(observe.__file__).resolve()
 _CONTROL_TIMEOUT = 30
 _UNDECIDED = 125
+_COST_EXHAUSTED = 3
 _THINKING_LEVELS = {
     "inherit",
     "auto",
@@ -110,10 +112,14 @@ def _suite_path(suite_dir: Path, value: str) -> Path:
     return file
 
 
-def _copy_tree(path: Path, dest: Path):
+def _copy_tree(path: Path, dest: Path, *, copy_function=shutil.copy2):
     _plain_tree(path)
     shutil.copytree(
-        path, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git")
+        path,
+        dest,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(".git"),
+        copy_function=copy_function,
     )
 
 
@@ -215,7 +221,8 @@ def _prove_state(
         _setup(case, copy)
         if overlay := evidence.get("overlay"):
             _plain_tree(work)
-            _copy_tree(_suite_path(suite_dir, overlay), work)
+            # A preserved fixture mtime can hide a same-size edit from Git.
+            _copy_tree(_suite_path(suite_dir, overlay), work, copy_function=shutil.copy)
         if path := evidence.get("session"):
             transcript = _suite_path(suite_dir, path)
             _plain_tree(transcript)
@@ -225,33 +232,76 @@ def _prove_state(
         return run_checks(case, copy, suite_dir, transcript)
 
 
-def prove(case: dict, suite_dir: Path, built: profiles.Snapshot) -> list[str]:
+def _negative_proof(prefix, checks, evidence, uncovered):
+    failed = {c["name"] for c in checks if c["passed"] is False}
+    uncovered -= failed
+    problems = [
+        f"{prefix}: expected rejection by {name}"
+        for name in evidence.get("fails", [])
+        if name not in failed
+    ]
+    if any(c["passed"] is None for c in checks):
+        problems.append(f"{prefix}: unresolved negative proof")
+    if not failed:
+        problems.append(f"{prefix}: no check failed")
+    return problems
+
+
+def _positive_proof(prefix, checks):
+    problems = []
+    for check in checks:
+        if check["passed"] is not True:
+            detail = check["output"].strip() or (
+                "failed" if check["passed"] is False else "unresolved"
+            )
+            problems.append(f"{prefix}: {check['name']}: {detail}")
+    return problems
+
+
+def _proof_states(case, *, legacy):
+    unchanged = not legacy and case.get("unchanged", False)
+    if case["kind"] == "target" or (
+        not legacy and (unchanged or case["kind"] in {"ordinary", "adjacent"})
+    ):
+        yield "start state", {}, unchanged
+    yield "reference", case["reference"], True
+    if not legacy:
+        for i, alt in enumerate(case.get("alternatives", ()), 1):
+            yield f"alternative[{i}]", alt, True
+    for i, wrong in enumerate(case["wrong"], 1):
+        answer_only = (
+            not legacy and bool(case.get("expectations")) and wrong.get("fails") == []
+        )
+        yield f"wrong[{i}]", wrong, answer_only
+
+
+def prove(
+    case: dict, suite_dir: Path, built: profiles.Snapshot, *, legacy: bool = False
+) -> list[str]:
     if not case.get("checks"):
         return []
-    states = [
-        ("start state", {}),
-        ("reference", case["reference"]),
-        *((f"wrong[{i}]", wrong) for i, wrong in enumerate(case["wrong"], 1)),
-    ]
     problems = []
-    for label, evidence in states:
+    uncovered = {check["name"] for check in case["checks"]}
+    for label, evidence, must_pass in _proof_states(case, legacy=legacy):
         prefix = f"{case['id']} {label}"
         try:
             checks = _prove_state(case, suite_dir, built, evidence)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             problems.append(f"{prefix}: {error}")
             continue
-        if label == "reference":
-            for check in checks:
-                if check["passed"] is not True:
-                    detail = check["output"].strip() or (
-                        "failed" if check["passed"] is False else "unresolved"
-                    )
-                    problems.append(f"{prefix}: {check['name']}: {detail}")
-        elif (label != "start state" or case["kind"] == "target") and all(
-            check["passed"] is not False for check in checks
-        ):
-            problems.append(f"{prefix}: no check failed")
+        if must_pass:
+            problems.extend(_positive_proof(prefix, checks))
+        elif label == "start state":
+            if not any(check["passed"] is False for check in checks):
+                problems.append(f"{prefix}: no check failed")
+        else:
+            problems.extend(_negative_proof(prefix, checks, evidence, uncovered))
+    if uncovered:
+        message = f"{case['id']}: no negative proof for {sorted(uncovered)}"
+        if legacy or problems:
+            print(message)
+        else:
+            problems.append(message)
     return problems
 
 
@@ -402,13 +452,13 @@ def probe_state(
         msg = f"omp selected session file {path!r}, expected a file under {profile.sessions}"
         raise ValueError(msg)
     expected = READ_TOOLS if profile.read_only else profile.tools
+    roster = state.get("dumpTools")
     if expected is not None:
-        roster = state.get("dumpTools")
-        if not isinstance(roster, list) or {item["name"] for item in roster} != set(
-            expected
-        ):
-            msg = f"runtime tools differ from requested roster: expected {list(expected)}, observed {None if roster is None else [item['name'] for item in roster]}"
+        names = [item["name"] for item in roster] if isinstance(roster, list) else None
+        if names is None or set(names) != set(expected):
+            msg = f"runtime tools differ from requested roster: expected {list(expected)}, observed {names}"
             raise ValueError(msg)
+    return roster or []
 
 
 @dataclass(frozen=True)
@@ -450,42 +500,61 @@ class Trial:
 
 
 def _capture(
-    trial: Trial, profile: Profile, gateway: Gateway
+    trial: Trial, profile: Profile, gateway: Gateway, script: interaction.Script | None
 ) -> tuple[str, int | None]:
     case = trial.job.case
     max_time = "3m" if profile.read_only else case.get("max_time", "20m")
-    cmd = [
+    seconds = duration_seconds(max_time)
+    deadline = time.monotonic() + seconds
+    # Resumes use the same session and the same hard-capped gateway grant.
+    command = [
         *profile.command(trial.model),
         "-p",
         "--mode",
         "json",
         "--approval-mode",
         "yolo",
-        "--max-time",
-        max_time,
         "--max-cost",
         format(trial.cap, "f"),
-        "--",
-        *case.get("prior_prompts", ()),
-        case["prompt"],
     ]
+    prompts = ["--", *case.get("prior_prompts", ()), case["prompt"]]
     with (
         (trial.job.path / "events.jsonl").open("wb") as events,
         (trial.job.path / "stderr.txt").open("wb") as errors,
     ):
-        try:
-            result = subprocess.run(
-                sandbox.argv(cmd, profile.view(gateway.socket)),
-                stdin=subprocess.DEVNULL,
-                stdout=events,
-                stderr=errors,
-                timeout=duration_seconds(max_time) + 300,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            errors.write(b"\nTrial timed out after its cap plus five minutes.\n")
-            return "timeout", None
-    return ("done" if result.returncode == 0 else "failed"), result.returncode
+        while True:
+            cmd = [*command, "--max-time", max_time, *prompts]
+            try:
+                result = subprocess.run(
+                    sandbox.argv(cmd, profile.view(gateway.socket)),
+                    stdin=subprocess.DEVNULL,
+                    stdout=events,
+                    stderr=errors,
+                    timeout=deadline - time.monotonic() if script else seconds + 300,
+                    check=False,
+                )
+                code = result.returncode
+            except subprocess.TimeoutExpired:
+                errors.write(b"\nTrial timed out.\n")
+                code = None
+            rule = None
+            if script is not None:
+                _plain_tree(profile.sessions)
+                rule = script.match(profile.sessions, completed=code == 0)
+            if code is None:
+                return "timeout", None
+            if code:
+                # OMP print mode reserves exit 3 for --max-cost. Generic
+                # failures and watchdog timeouts are not proof of exhaustion.
+                return ("exhausted" if code == _COST_EXHAUSTED else "failed"), code
+            if rule is None:
+                return "done", 0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                errors.write(b"\nNo time left for a follow-up turn.\n")
+                return "exhausted", 0
+            max_time = f"{max(1, int(remaining))}s"
+            prompts = ["--resume", str(script.journal), "--", script.reply(rule)]
 
 
 def _diff(copy: Copy, dest: Path):
@@ -550,18 +619,27 @@ def run_trial(
         try:
             status = "failed"
             _models(current, gateway, trial.models, token)
-            status, code = _capture(trial, current, gateway)
+            script = None
+            if "interaction" in job.case:
+                script = interaction.Script(job.case["interaction"])
+                evidence["interaction"] = script.evidence
+            status, code = _capture(trial, current, gateway, script)
         finally:
             cost = gateway.revoke(token)
             settle(cost)
             (current.agent / "models.yml").unlink(missing_ok=True)
-        evidence = _evidence(trial, current, copy)
-        if status == "done" and not evidence["metrics"]["models"]:
+        try:
+            evidence.update(_evidence(trial, current, copy))
+        except (AttributeError, DecimalException, KeyError, TypeError) as exc:
+            # Nested usage, tool and worker data also comes from writable journals.
+            msg = f"malformed trial evidence: {exc}"
+            raise ValueError(msg) from exc
+        if status in ("done", "exhausted") and not evidence["metrics"]["models"]:
             status = "failed"
             with (job.path / "stderr.txt").open("a", encoding="utf-8") as errors:
                 errors.write("\nTrial exited without a recorded assistant model.\n")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        status = "failed" if status == "done" else status
+        status = "failed" if status in ("done", "exhausted") else status
         with (job.path / "stderr.txt").open("a", encoding="utf-8") as errors:
             errors.write(f"\n{error}\n")
     finally:

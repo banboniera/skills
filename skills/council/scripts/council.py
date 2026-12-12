@@ -119,6 +119,10 @@ def _collect(handle, deadline):
         return _stop(handle)
 
 
+class _DeadlineError(TimeoutError):
+    """Local cancellation summary, safe to include in the public record."""
+
+
 def _stop(handle):
     try:
         handle.cancel()
@@ -128,10 +132,10 @@ def _stop(handle):
         detail = type(error).__name__
     try:
         if handle.status in {"cancelled", "failed"}:
-            return TimeoutError(f"deadline ({detail})")
+            return _DeadlineError(f"deadline ({detail})")
     except RuntimeError:
-        return TimeoutError(f"stop unconfirmed ({detail}, status unavailable)")
-    return TimeoutError(f"stop unconfirmed ({detail})")
+        return _DeadlineError(f"stop unconfirmed ({detail}, status unavailable)")
+    return _DeadlineError(f"stop unconfirmed ({detail})")
 
 
 def _failure(result, schema):
@@ -139,8 +143,10 @@ def _failure(result, schema):
         return "Malformed JSON"
     if isinstance(result, RuntimeError):
         return "Verifier failed" if schema is _FINDING else "Research failed"
-    if isinstance(result, TimeoutError):
+    if isinstance(result, _DeadlineError):
         return str(result)
+    if isinstance(result, TimeoutError):
+        return "deadline"
     return "invalid reply"
 
 
@@ -447,6 +453,8 @@ class Council(_Ledger):
         if self._verified:
             msg = "Only one verification batch per Council"
             raise ValueError(msg)
+        if not questions:
+            return {}, {}
         prompts, links, excluded = {}, {}, {}
         for key, (ids, question) in questions.items():
             links[key] = tuple(ids)

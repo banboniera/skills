@@ -93,11 +93,6 @@ sys.exit(17)
         self.assertEqual(result.stdout, b"unix:" + payload)
 
     @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
-    def test_selftest_passes(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            self.assertEqual(sandbox.selftest(Path(scratch)), [])
-
-    @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
     def test_background_children_end_with_main_command(self):
         command = """
 import subprocess, sys

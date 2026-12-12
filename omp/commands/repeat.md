@@ -1,5 +1,5 @@
 ---
-description: Repeat a workflow with fresh subagents until a fully covered round keeps nothing or only insignificant changes, or a round cap.
+description: Repeat a workflow with fresh subagents each round.
 argument-hint: "[--max N] [/command args… | task]"
 ---
 

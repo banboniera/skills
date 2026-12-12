@@ -1,5 +1,5 @@
 ---
-description: "Mid-task: research docs, the web and real codebases, settle what only the user can decide, then build the best solution, rewriting instead of patching."
+description: Research and build the best solution for the current task.
 ---
 
 # Best

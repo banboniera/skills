@@ -80,7 +80,11 @@ class Document:
         fields = {}
         for i in range(1, self.header_end - 1):
             if match := re.match(r"^([\w-]+):\s*(.*?)\s*$", self.lines[i]):
-                value = re.split(r"(?:^|\s)#", match[2], maxsplit=1)[0].strip()
+                value = match[2]
+                if value.startswith(("'", '"')):
+                    value = value[: value.rfind(value[0]) + 1]
+                else:
+                    value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
                 if not value or value.rstrip("+-") in {"|", ">"}:
                     value = ""
                     for j in range(i + 1, self.header_end - 1):
@@ -248,16 +252,17 @@ class Audit:
             yield directory / "AGENTS.md"
             yield directory / "CLAUDE.md"
 
+    @cached_property
+    def native(self):
+        for parent in ancestors(self.cwd, self.root):
+            directory = parent / ".omp"
+            if directory.is_dir() and any(directory.iterdir()):
+                return directory
+        return None
+
     def context(self):
         parents = ancestors(self.cwd, self.root)
-        native = next(
-            (
-                p / ".omp"
-                for p in parents
-                if (p / ".omp").is_dir() and any((p / ".omp").iterdir())
-            ),
-            None,
-        )
+        native = self.native
         if native and self.nonempty(native / "RULES.md"):
             self.always.add(native / "RULES.md")
         extra = extra_context(native / "config.yml") if native else ()
@@ -277,8 +282,9 @@ class Audit:
                     if self.nonempty(directory / name)
                 )
         self.always.update(context)
+        seen = {}
         for path in context:
-            self.imports(path, {path.resolve()}, 5)
+            self.imports(path, seen, 5)
 
     def import_targets(self, path):
         for number, line in self.doc(path).prose:
@@ -311,11 +317,11 @@ class Audit:
         )
 
     def imports(self, path, seen, remaining):
-        if not remaining:
+        if remaining <= seen.get(path, 0):
             return
+        seen[path] = remaining
         for target in self.import_targets(path):
-            if target not in seen and self.nonempty(target):
-                seen.add(target)
+            if self.nonempty(target):
                 self.always.add(target)
                 self.imports(target, seen, remaining - 1)
 
@@ -325,7 +331,7 @@ class Audit:
         )
 
     def rule_catalog(self):
-        roots = [self.cwd / ".omp", self.profile, self.agent]
+        roots = [self.native or self.cwd / ".omp", self.profile, self.agent]
         roots.extend(
             p / provider
             for p in ancestors(self.cwd, self.root)
@@ -366,7 +372,7 @@ class Audit:
         plugins = self.home / ".omp/plugins/node_modules"
         strict = [
             self.root,
-            self.cwd / ".omp",
+            self.native or self.cwd / ".omp",
             self.profile,
             self.agent,
             *sorted(plugins.glob("*")),
@@ -558,8 +564,9 @@ class Audit:
         return None
 
     def link_leads(self, path, line, wrapped):
-        links = LINK.findall(line)
-        if definition := LINK_DEF.match(line):
+        prose = CODE.sub("`", line)
+        links = LINK.findall(prose)
+        if definition := LINK_DEF.match(prose):
             links.append(definition[1])
         for link in links:
             name, _, fragment = link.partition("#")

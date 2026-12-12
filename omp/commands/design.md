@@ -1,5 +1,5 @@
 ---
-description: Decide what to build, change, or keep. Compare with what happens if nothing changes and return a decision brief, not code.
+description: Compare options and recommend what to build or change.
 argument-hint: "<topic>"
 ---
 

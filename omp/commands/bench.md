@@ -1,5 +1,5 @@
 ---
-description: Design, run or interpret a comparison of two OMP profiles.
+description: Evaluate skill or harness changes.
 argument-hint: "<question, change to measure, or saved run directory>"
 ---
 
@@ -7,36 +7,43 @@ argument-hint: "<question, change to measure, or saved run directory>"
 
 Request: $@
 
-Don't edit the candidate, activate a profile or install a winner.
-Locate Bench with
-`realpath "$(realpath skill://harness-review)/../../bench"`.
+Compare profiles without editing candidates or changing the live setup.
+Locate Bench with `realpath "$(realpath skill://harness-review)/../../bench"`.
 
-## Choose the task
+- **Design:** state the baseline, one change, minimum benefit, controls,
+  [limits](../../bench/references/cases.md#decision-criteria) and likely cost.
+  Stop before opening held-out cases.
+- **Saved run:** [interpret](../../bench/references/trials.md#interpret)
+  without rerunning or regrading.
+- **Real work:** [compare authorized measurements](../../bench/references/trials.md#validate-against-real-work)
+  with the saved report. Don't collect sessions.
 
-- **Saved run:** skip to
-  [interpretation](../../bench/references/trials.md#interpret), then report.
-  Don't rerun or regrade.
-- **New comparison:** name the decision, baseline and one change. Set
-  [criteria](../../bench/references/cases.md#decision-criteria), choose
-  task families and controls, and estimate total cost without opening
-  held-out cases. **For design only, report the plan and stop.**
+## New comparisons
 
-## Measure
+Define the decision and the action that would settle it. Loading a skill
+doesn't prove it worked. If isolation prevents the action, stop and propose
+a safe test.
 
-Follow the [procedure](../../bench/references/trials.md) in order:
+Follow the [trial procedure](../../bench/references/trials.md):
 
-1. Prepare both profiles. For confirmation,
-   [freeze the candidate](../../bench/references/confirm.md) before opening
-   or creating held-out cases.
-2. Get approval before paying case authors. Prepare the suite, run smoke
-   and check profile differences. Register confirmation cases once.
-3. Preflight. Stop until the user approves the receipt, per-session cap
-   and total budget. A quoted command or past approval isn't consent.
-4. Launch the approved run. Check spend. Get separate approval before
-   paid grading, then rebuild the report and review the paired evidence.
+- **Inspect:** check profiles, feasibility and graders offline. Stop there.
+- **Explore:** test a [sanitized case](../../bench/references/cases.md#development-cases),
+  a different task requiring the same judgment, a near miss and ordinary work.
+  [Calibrate](../../bench/references/trials.md#calibrate-development-only)
+  before costly runs. A/A measures noise, not improvement.
+- **Confirm:** for shared defaults, consequential changes or improvement
+  claims, freeze the experiment before creating or opening independent cases.
+  Label candidate-only freezes as legacy.
+
+Get separate approvals for paid authors, the exact run receipt and budgets,
+and paid grading. Quotes and past approvals don't count.
 
 ## Report
 
-Lead with the decision. Flag exploratory or inconclusive results. Give the
-profile differences, split, model, family wins and losses, regressions,
-routing, cost, time and missing evidence. Link the run and report.
+Lead with the recommendation and its scope. Separate measured effects from
+adoption criteria. Include the change, model, family wins and losses,
+safeguards, selection, cost, time and gaps. Link the run and report.
+
+Don't generalize target results to everyday work or count simulated replies
+as human rework. Give the next decisive check or rollback condition.
+The user decides.

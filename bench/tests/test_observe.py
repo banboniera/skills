@@ -102,18 +102,43 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(result["delivery"]["timing"], "late")
         self.assertGreater(result["delivery"]["index"], result["decision_index"])
 
-    def test_read_with_selector_counts(self):
+    def test_excerpt_counts_as_selection_but_not_full_delivery(self):
         for path in ("skill://alpha/SKILL.md:10-40", "skill://alpha:raw:10-40"):
             with self.subTest(path=path):
                 result = self._sample(
                     _assistant(_call("read", "r", path=path)), _read_result("r")
                 )
-                self.assertEqual(result["delivery"]["via"], "read")
+                self.assertEqual(result["loads"], ["skill:alpha"])
+                self.assertEqual(result["delivery"]["timing"], "partial")
+
+    def test_excerpt_cannot_make_a_late_full_read_timely(self):
+        result = self._sample(
+            _assistant(_call("read", "a", path="skill://alpha:1-3")),
+            _read_result("a", self.skill_file),
+            _assistant(_call("edit", "b", path="app.py")),
+            _assistant(_call("read", "c", path="skill://alpha:raw")),
+            _read_result("c", self.skill_file),
+        )
+        self.assertEqual(result["delivery"]["timing"], "late")
 
     def test_read_of_sibling_file_does_not_count(self):
         result = self._sample(
             _assistant(_call("read", "r", path="skill://alpha/reference.md:2-5")),
             _read_result("r", self.skill_file.with_name("reference.md")),
+        )
+        self.assertEqual(result["delivery"]["timing"], "never")
+        self.assertEqual(result["loads"], [])
+
+    def test_conflicting_file_provenance_cannot_supply_target_skill(self):
+        other = self.session / "other/alpha/SKILL.md"
+        result = self._sample(
+            _assistant(_call("read", "r", path="skill://alpha")),
+            _read_result("r", other),
+            {
+                "type": "custom_message",
+                "customType": "skill-prompt",
+                "content": f"# Alpha\n\n---\n\nSkill: {other}",
+            },
         )
         self.assertEqual(result["delivery"]["timing"], "never")
         self.assertEqual(result["loads"], [])
@@ -126,10 +151,6 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(
             result["delivery"], {"via": None, "index": None, "timing": "never"}
         )
-
-    def test_read_without_result_does_not_count(self):
-        result = self._sample(_assistant(_call("read", "r", path="skill://alpha")))
-        self.assertEqual(result["loads"], [])
 
     def test_parallel_read_result_after_decision_is_late(self):
         result = self._sample(
@@ -236,13 +257,32 @@ class ObserveTests(unittest.TestCase):
         self.assertFalse(result["target_touched"])
         self.assertEqual(result["loads"], ["skill:alpha"])
 
-    def test_missing_usage_or_unanswered_call_is_not_measured_zero(self):
-        partial = _assistant(_call("read", "r", path="notes.md"))
+    def test_missing_usage_is_not_measured_zero(self):
+        partial = _assistant()
         del partial["message"]["usage"]
         result = self._sample(_assistant(), partial)
         self.assertIsNone(result["tokens"]["input"])
         self.assertIsNone(result["cost"])
+        self.assertEqual(result["tool_errors"], 0)
+
+    def test_unanswered_write_has_unknown_error_count(self):
+        result = self._sample(_assistant(_call("write", "w", path="app.py")))
         self.assertIsNone(result["tool_errors"])
+        self.assertEqual(result["tool_calls"], {"write": 1})
+
+    def test_truncated_baseline_journal_is_not_a_clean_negative(self):
+        file = self._record(_assistant())
+        with file.open("a", encoding="utf-8") as journal:
+            journal.write('{"type":')
+        result = observe(self.session, self.skill_file, Decision(), installed=False)
+        self.assertEqual(result["delivery"]["timing"], "unobserved")
+
+    def test_grandchild_cannot_replace_a_missing_sibling(self):
+        self._record(_assistant(), name="main/a.jsonl")
+        self._record(_assistant(), name="main/a/b.jsonl")
+        jobs = [{"agent": "a"}, {"agent": "other"}]
+        result = self._sample(_assistant(_call("task", "t", tasks=jobs)))
+        self.assertTrue(result["workers"]["unobserved"])
 
     def test_main_and_worker_resources_include_failed_tool_results(self):
         self._record(
@@ -279,31 +319,44 @@ class ObserveTests(unittest.TestCase):
                 "usage": {"cost": {"total": 0.4}},
             },
         )
+        self.assertEqual(result["cost"], "1.0")
+        self.assertIsNone(result["tokens"]["input"])
+        self.assertIsNone(result["tokens"]["output"])
+        self.assertEqual(result["models"], ["example/child", "example/test"])
+        self.assertEqual(result["main_models"], ["example/test"])
         self.assertEqual(
-            result,
-            {
-                "cost": "1.0",
-                "tokens": {
-                    "input": None,
-                    "output": None,
-                    "cacheRead": None,
-                    "cacheWrite": None,
-                },
-                "models": ["example/child", "example/test"],
-                "tool_calls": {"read": 1},
-                "tool_errors": 0,
-                "final": "Main answer",
-                "decision_index": None,
-                "delivery": {"via": None, "index": None, "timing": "never"},
-                "loads": [],
-                "target_touched": False,
-                "workers": {
-                    "deliveries": {"main/child.jsonl": "read"},
-                    "observed": 1,
-                    "unobserved": False,
-                },
-            },
+            result["worker_models"], [{"role": "worker", "models": ["example/child"]}]
         )
+        self.assertEqual(result["final"], "Main answer")
+        self.assertEqual(result["loads"], [])
+
+    def test_worker_loading_another_copy_only_counts_as_absent_target_contact(self):
+        other = self.session / "other/alpha/SKILL.md"
+        task = _assistant(_call("task", "t", agent="worker"))
+        for via, entries in {
+            "read": (
+                _assistant(_call("read", "r", path="skill://alpha")),
+                _read_result("r", other),
+            ),
+            "autoload": (
+                {
+                    "type": "custom_message",
+                    "customType": "skill-prompt",
+                    "content": f"# Alpha\n\n---\n\nSkill: {other}",
+                },
+                _assistant({"type": "text", "text": "Done."}),
+            ),
+        }.items():
+            with self.subTest(via=via):
+                self._record(*entries, name="main/child.jsonl")
+                absent = self._sample(task, installed=False)
+                self.assertTrue(absent["target_touched"])
+                self.assertEqual(
+                    absent["workers"]["deliveries"], {"main/child.jsonl": via}
+                )
+                installed = self._sample(task, installed=True)
+                self.assertFalse(installed["target_touched"])
+                self.assertEqual(installed["workers"]["deliveries"], {})
 
     def test_worker_reading_absent_skill_contaminates_profile(self):
         self._record(
@@ -358,7 +411,10 @@ class ObserveTests(unittest.TestCase):
 
     def test_missing_main_or_interrupted_read_is_not_a_measured_miss(self):
         for entries in ((), (_assistant(_call("read", "r", path="skill://alpha")),)):
-            self.assertEqual(self._sample(*entries)["delivery"]["timing"], "unobserved")
+            result = self._sample(*entries)
+            self.assertEqual(result["delivery"]["timing"], "unobserved")
+            self.assertEqual(result["loads"], [])
+            self.assertIsNone(result["tool_errors"])
 
     def test_truncated_worker_is_not_an_observed_negative(self):
         journal = self._record(
@@ -435,12 +491,28 @@ class ObserveTests(unittest.TestCase):
             ],
         )
 
+    def test_new_prompt_cannot_be_graded_on_a_previous_answer(self):
+        result = self._sample(
+            _assistant({"type": "text", "text": "Earlier answer."}),
+            {"type": "message", "message": {"role": "user", "content": "Now fix it"}},
+            _assistant(_call("write", "w", path="app.py")),
+        )
+        self.assertEqual(result["final"], "")
+        self.assertEqual(self._cli("final", self.session), "\n")
+
+    def test_aborted_answer_is_not_final(self):
+        aborted = _assistant({"type": "text", "text": "Partial"})
+        aborted["message"]["stopReason"] = "aborted"
+        file = self._record(_assistant({"type": "text", "text": "Verified."}), aborted)
+        self.assertEqual(self._cli("final", file), "Verified.\n")
+
     def test_final_cli_prints_last_answer_not_tool_turn(self):
         file = self._record(
+            _assistant({"type": "text", "text": "Earlier answer."}),
+            _assistant({"type": "text", "text": "Verified."}),
             _assistant(
                 {"type": "text", "text": "I will investigate."},
                 _call("read", "r", path="app.py"),
             ),
-            _assistant({"type": "text", "text": "Verified."}),
         )
         self.assertEqual(self._cli("final", file), "Verified.\n")

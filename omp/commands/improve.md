@@ -1,5 +1,5 @@
 ---
-description: Review a file or folder for incident-preventing improvements and implement them. Ask before breaking, cross-repo, or irreversible data changes. No commit.
+description: Strengthen code to prevent production incidents.
 argument-hint:
   "<path> [focus: data integrity | security | failure handling | compatibility |
   performance | tests | accessibility]"

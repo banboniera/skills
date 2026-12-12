@@ -99,6 +99,9 @@ def native_rule_verdict(
 
 def rule_case_verdict(rule: Path, case: dict) -> str:
     snippet = case["snippet"]
+    if "fires" in case and not isinstance(case["fires"], bool):
+        msg = "fires must be a boolean"
+        raise ValueError(msg)
     if "fires" in case and RULE_CASE_ENVELOPE.search(snippet):
         msg = "a rule case is what the matcher sees: the added lines of one file"
         raise ValueError(msg)

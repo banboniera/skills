@@ -1,5 +1,5 @@
 ---
-description: Settle one existing review or council report, fix confirmed findings, and answer each with proof.
+description: Resolve review findings and fix confirmed issues.
 argument-hint: "[source or latest] [focus]"
 ---
 

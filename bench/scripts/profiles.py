@@ -147,6 +147,16 @@ def build(path: Path, root: Path, skill: str | None) -> Snapshot:
     return Snapshot(agent, project, tools, files, skill)
 
 
+def directories(snapshot: Snapshot) -> list[str]:
+    root = snapshot.agent_dir.parent
+    return sorted(
+        str(path.relative_to(root))
+        for base in (snapshot.agent_dir, snapshot.project)
+        for path in base.rglob("*")
+        if path.is_dir()
+    )
+
+
 def difference(a, b):
     lines = []
     for key in sorted(a.files.keys() | b.files.keys()):
@@ -158,10 +168,17 @@ def difference(a, b):
     return lines
 
 
-def pair(baseline, candidate, root, skill):
+def pair(baseline, candidate, root, skill, *, calibration=False):
     a = build(baseline, root / "baseline", skill)
     b = build(candidate, root / "candidate", skill)
-    if not difference(a, b):
+    if (a.tools is None) != (b.tools is None):
+        msg = "set tools on both profiles or omit it on both to preserve integrations"
+        raise ValueError(msg)
+    identical = a.tools == b.tools and a.files == b.files
+    if calibration and (not identical or directories(a) != directories(b)):
+        msg = "A/A calibration requires identical profiles"
+        raise ValueError(msg)
+    if identical and not calibration:
         msg = "the two profiles are identical"
         raise ValueError(msg)
     if skill and not (a.installed or b.installed):

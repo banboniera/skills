@@ -1,5 +1,5 @@
 ---
-description: Remove redundant code comments and tighten the rest without losing meaning or API guarantees.
+description: Shorten code comments without losing meaning.
 argument-hint: "<targets…> [--focus <words>]"
 ---
 

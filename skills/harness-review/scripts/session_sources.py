@@ -150,7 +150,9 @@ def session_groups(args, coverage):
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             coverage["gaps"]["missing_header_or_cwd"] += 1
             continue
-        if not Path(cwd).is_relative_to(args.project) and root != path:
+        if root != path and not Path(os.path.normpath(cwd)).is_relative_to(
+            args.project
+        ):
             continue
         group = [path]
         if path != root and not children.is_symlink():

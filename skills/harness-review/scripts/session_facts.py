@@ -110,14 +110,20 @@ def context(row):
     return result
 
 
-def load_key(path):
+def load_key(path, resolved=None):
     if path.startswith("rule://"):
         return "rule:" + label(path[7:])
     if path.startswith("skill://"):
         head = path[8:].removesuffix("/SKILL.md")
-        if not head or "/" in head or re.search(r":-?\d|:raw|\?", head):
+        if not head or re.search(r":-?\d|:raw|\?", head):
             return None
-        return "skill:" + label(head)
+        if "/" in head and (
+            not isinstance(resolved, str)
+            or PurePath(resolved).name != "SKILL.md"
+            or head.count("/") != 1
+        ):
+            return None
+        return "skill:" + "/".join(label(part) for part in head.split("/"))
     if path.endswith("/SKILL.md"):
         return "skill:" + label(PurePath(path).parent.name)
     return None
@@ -148,7 +154,8 @@ def read_keys(path, msg):
             )
         ):
             continue
-        if key := load_key(target):
+        resolved = details.get("resolvedPath") if len(paths) == 1 else None
+        if key := load_key(target, resolved):
             yield key
 
 
@@ -242,11 +249,12 @@ class Evidence:
 
 
 class Transcript:
-    """Use reversible state for calls, repeats and job results on each ancestry."""
+    """Track calls and retries per ancestry, but count each failed job only once."""
 
     def __init__(self, evidence, family):
         self.evidence = evidence
         self.family = family
+        self.failed_jobs = set()
         self.state = {}
         self.stack = []
         self.ref = ""
@@ -336,8 +344,10 @@ class Transcript:
         job = mapping(mapping(result.get("details")).get("async")).get(
             "jobId", result.get("jobId")
         )
-        if isinstance(job, str) and self.remember(("failed_job", job), value=True):
-            return
+        if isinstance(job, str):
+            if job in self.failed_jobs:
+                return
+            self.failed_jobs.add(job)
         self.lead("job-error", label(tool))
 
     def custom(self, kind, row, msg):

@@ -27,6 +27,13 @@ class RuleCaseTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_string_false_cannot_pass_as_a_positive_expectation(self):
+        case = {"source": "text", "snippet": "do-not-touch", "fires": "false"}
+        with redirect_stdout(StringIO()) as output:
+            result = rulecases.run(self.rule, [case])
+        self.assertEqual(result, 1)
+        self.assertIn("boolean", output.getvalue())
+
     def test_question_only_rule_has_no_offline_matcher_to_score(self):
         self.rule.write_text(
             "---\nquestion: Did it skip checks?\n---\nCheck.", encoding="utf-8"
@@ -75,6 +82,10 @@ class RuleCaseTests(unittest.TestCase):
         "native matcher needs Bun and the local omp package",
     )
     def test_replay_accepts_multiple_recorded_path_aliases(self):
+        self.rule.write_text(
+            '---\ncondition: do-not-touch\nscope: "tool:edit(project/**/*.py)"\n---\nCheck.',
+            encoding="utf-8",
+        )
         sample = {
             "source": "tool",
             "tool": "edit",
@@ -83,9 +94,10 @@ class RuleCaseTests(unittest.TestCase):
             "fires": True,
         }
         with redirect_stdout(StringIO()) as output:
-            result = rulecases.run(self.rule, [sample])
+            quiet = sample | {"paths": ["src/main.py"], "fires": False}
+            result = rulecases.run(self.rule, [sample, quiet])
         self.assertEqual(result, 0, output.getvalue())
-        self.assertIn("1/1 passed", output.getvalue())
+        self.assertIn("2/2 passed", output.getvalue())
 
     def test_replay_diffs_and_unscored_fires_are_leads(self):
         case = {

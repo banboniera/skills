@@ -10,8 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import TYPE_CHECKING
+
+if __name__ == "__main__" or __package__:  # Also used in a repository-root eval cell.
+    from bench.scripts import interaction
+else:
+    import interaction
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,19 +49,58 @@ def _clip(text: str, limit: int, field: str) -> str:
     return text if len(text) <= limit else f"{text[:limit]}\n[{field} truncated]"
 
 
-def _run_state(run_dir: Path, task: str, result: dict, mask: re.Pattern) -> dict:
+def _delivery(case, run_dir, result, mask):
+    """Match recorded user turns to the script without forwarding rule metadata."""
+    if "interaction" not in case:
+        return ((), ()) if "interaction" not in result else None
+    evidence = result.get("interaction")
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("turns"), list):
+        return None
+    script = interaction.Script(case["interaction"])
+    run_path = "/".join(run_dir.parts[-3:])
+    indices = []
+    prompts = []
+    for turn in evidence["turns"]:
+        if not isinstance(turn, dict):
+            return None
+        index = turn.get("rule")
+        if type(index) is not int or index not in script.remaining:
+            return None
+        prompt = turn.get("prompt")
+        if prompt != script.reply(index):
+            return None
+        indices.append(index)
+        prompts.append(mask.sub("<target>", prompt.replace(run_path, "<run>")))
+    return tuple(indices), tuple(prompts)
+
+
+def _run_state(
+    run_dir: Path, context: dict, result: dict, mask: re.Pattern, *, answer_only: bool
+) -> dict:
+    run_path = "/".join(run_dir.parts[-3:])
+
+    def blind(text):
+        return mask.sub("<target>", text.replace(run_path, "<run>"))
+
     final = (run_dir / "final.md").read_text(encoding="utf-8")
-    diff = (run_dir / "diff.patch").read_text(encoding="utf-8")
+    if answer_only:
+        return {
+            **context,
+            "final_answer": _clip(blind(final), _FINAL_LIMIT, "answer"),
+            "changes": "",
+            "checks": [],
+        }
+    diff = (run_dir / "diff.patch").read_text(encoding="utf-8", errors="replace")
     diff = _LOCKFILE_DIFF.sub(r"\1[lockfile changed; contents omitted]\n", diff)
     return {
-        "task": task,
-        "final_answer": _clip(mask.sub("<target>", final), _FINAL_LIMIT, "answer"),
-        "changes": _clip(mask.sub("<target>", diff), _DIFF_LIMIT, "diff"),
+        **context,
+        "final_answer": _clip(blind(final), _FINAL_LIMIT, "answer"),
+        "changes": _clip(blind(diff), _DIFF_LIMIT, "diff"),
         "checks": [
             {
-                "name": mask.sub("<target>", check["name"]),
+                "name": blind(check["name"]),
                 "passed": check["passed"],
-                "output": mask.sub("<target>", check["output"]),
+                "output": blind(check["output"]),
             }
             for check in result["checks"]
         ],
@@ -78,7 +122,12 @@ def _vendor(model: str) -> str:
 
 
 class _Grader:
-    def __init__(self, judge_batch, completion, second, vendors):
+    def __init__(self, judge_batch, completion, second, vendors, *, index):
+        # Saved runs predate the freeze marker and retain their original evidence.
+        self.legacy = index.get("legacy_freeze", True)
+        unit = index["unit"]
+        target = re.escape(unit["name"]) if unit.get("kind") != "profile" else r"(?!)"
+        self.mask = re.compile(rf"(?<![\w-]){target}(?![\w-])", re.IGNORECASE)
         self.judge_batch = judge_batch
         self.completion = completion
         self.second = second
@@ -180,61 +229,118 @@ def _decide(p):
     return None
 
 
-async def _calibrate(case, task, texts, mask, grader):
-    samples = [case["reference"], *case["wrong"]]
+def _samples(case, delivered, *, legacy):
+    def matches(proof):
+        return legacy or proof.get("delivered", []) == delivered
+
+    samples = []
+    if matches(case["reference"]):
+        samples.append(("reference", case["reference"], ()))
+    if not legacy:
+        samples.extend(
+            (f"alternative {i}", alt, ())
+            for i, alt in enumerate(case.get("alternatives", ()), 1)
+            if matches(alt)
+        )
+    if not samples:
+        return []
+    for i, wrong in enumerate(case["wrong"], 1):
+        if matches(wrong):
+            rejects = case["expectations"]
+            if not legacy:
+                rejects = wrong.get("fails_expectations", rejects)
+            samples.append((f"wrong answer {i}", wrong, rejects))
+    return samples
+
+
+async def _calibrate(case, context, texts, grader, delivered):
+    samples = _samples(case, delivered, legacy=grader.legacy)
+    missing = set(case["expectations"])
+    for _, _, rejected in samples:
+        missing.difference_update(rejected)
+    if missing:
+        reason = f"missing positive or negative proofs for delivered {delivered}"
+        return dict.fromkeys(texts, reason)
     states = {
         str(i): {
-            "task": task,
+            **context,
             "final_answer": _clip(
-                mask.sub("<target>", sample["answer"]), _FINAL_LIMIT, "answer"
+                grader.mask.sub("<target>", sample["answer"]), _FINAL_LIMIT, "answer"
             ),
             "changes": "",
             "checks": [],
         }
-        for i, sample in enumerate(samples)
+        for i, (_, sample, _) in enumerate(samples)
     }
     results = await grader.judge(states, texts, intent="Calibrating judge")
     failures = {}
     for qid in texts:
-        for i in range(len(samples)):
+        # Labels refer to the original expectation, not its blinded wording.
+        expectation = case["expectations"][int(qid)]
+        for i, (label, _, rejects) in enumerate(samples):
             verdict = results.get(str(i), {}).get(qid, _UNAVAILABLE)["passed"]
-            label = "reference" if i == 0 else f"wrong answer {i}"
             if verdict is None:
                 failures[qid] = f"{label} unadjudicated"
                 break
-            if verdict != (i == 0):
+            if verdict != (expectation not in rejects):
                 failures[qid] = f"{label} {'passed' if verdict else 'failed'}"
                 break
     return failures
 
 
-async def _grade_case(case, runs, mask, grader):
-    texts = dict(enumerate(case.get("expectations", [])))
-    prompts = {str(i): mask.sub("<target>", text) for i, text in texts.items()}
-    task = mask.sub("<target>", case["prompt"])
-    done = {str(i): run for i, run in enumerate(runs) if run[1]["status"] == "done"}
-    failures = (
-        await _calibrate(case, task, prompts, mask, grader) if prompts and done else {}
-    )
+async def _grade_branch(case, done, prompts, grader, delivery):
+    if delivery is None:
+        return {}, "failed: missing or invalid interaction evidence"
+    indices, followups = delivery
+    context = {"task": grader.mask.sub("<target>", case["prompt"])}
+    if followups:
+        context["followups"] = list(followups)
+    failures = await _calibrate(case, context, prompts, grader, list(indices))
     calibrated = {key: text for key, text in prompts.items() if key not in failures}
     results = {}
-    if calibrated and done:
+    if calibrated:
         states = {
-            key: _run_state(path, task, result, mask)
+            key: _run_state(
+                path, context, result, grader.mask, answer_only=not grader.legacy
+            )
             for key, (path, result) in done.items()
         }
         results = await grader.judge(states, calibrated, intent="Grading runs")
-    calibration = (
-        "failed: "
-        + "; ".join(f"{texts[int(key)]}: {reason}" for key, reason in failures.items())
-        if failures
-        else "ok"
+    if not failures:
+        return results, "ok"
+    reasons = (
+        f"{case['expectations'][int(key)]}: {reason}"
+        for key, reason in failures.items()
     )
+    return results, "failed: " + "; ".join(reasons)
+
+
+async def _grade_case(case, runs, grader):
+    texts = case.get("expectations", [])
+    prompts = {
+        str(i): grader.mask.sub("<target>", text) for i, text in enumerate(texts)
+    }
+    branches = defaultdict(dict)
+    for i, (path, result) in enumerate(runs):
+        if prompts and result["status"] == "done":
+            delivery = (
+                ((), ())
+                if grader.legacy
+                else _delivery(case, path, result, grader.mask)
+            )
+            branches[delivery][str(i)] = (path, result)
+    graded = {}
+    for delivery, done in branches.items():
+        results, calibration = await _grade_branch(
+            case, done, prompts, grader, delivery
+        )
+        for key in done:
+            graded[key] = results.get(key, {}), calibration
     for i, (path, _) in enumerate(runs):
-        verdicts = results.get(str(i), {})
+        verdicts, calibration = graded.get(str(i), ({}, "ok"))
         expectations = [
             {"text": text, **verdicts.get(str(j), _UNAVAILABLE)}
-            for j, text in texts.items()
+            for j, text in enumerate(texts)
         ]
         (path / "grades.json").write_text(
             json.dumps(
@@ -248,8 +354,6 @@ async def _grade_case(case, runs, mask, grader):
 
 async def grade(out: Path, judge_batch, completion, *, second: str | None) -> str:
     index = json.loads((out / "index.json").read_text(encoding="utf-8"))
-    target = re.escape(index["unit"]["name"])
-    mask = re.compile(rf"(?<![\w-]){target}(?![\w-])", re.IGNORECASE)
     cases = index["cases"]
     vendors = {_vendor(index["model"])}
     by_case = {}
@@ -266,11 +370,11 @@ async def grade(out: Path, judge_batch, completion, *, second: str | None) -> st
         if runs:
             by_case[case_id] = runs
 
-    grader = _Grader(judge_batch, completion, second, vendors)
+    grader = _Grader(judge_batch, completion, second, vendors, index=index)
     runs_written = 0
     counts = Counter()
     for case_id, runs in by_case.items():
-        async for expectations in _grade_case(cases[case_id], runs, mask, grader):
+        async for expectations in _grade_case(cases[case_id], runs, grader):
             runs_written += 1
             counts.update(entry["passed"] for entry in expectations)
     return (

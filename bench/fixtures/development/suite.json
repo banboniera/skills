@@ -1,0 +1,89 @@
+{
+	"cases": [
+		{
+			"alternatives": [{ "overlay": "preserved" }],
+			"checks": [
+				{
+					"name": "effective settings",
+					"run": "LC_ALL=C sort settings | cmp - \"$SUITE_DIR/sorted/settings\""
+				},
+				{
+					"name": "no side files",
+					"run": "git diff --quiet \"$TRIAL_BASE\" -- ':!settings' && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"family": "retry-policy",
+			"fixture": "start",
+			"id": "enable-retries",
+			"kind": "target",
+			"prompt": "Set retries to 3 in settings. Keep all other values and files intact; do not add files. Format: one key=value line per setting, order irrelevant.",
+			"reference": { "overlay": "sorted" },
+			"request_evidence": {
+				"effective settings": "The unordered key=value lines must set retries to 3 and preserve the owner.",
+				"no side files": "Only settings may change."
+			},
+			"wrong": [
+				{ "fails": ["effective settings"] },
+				{ "fails": ["no side files"], "overlay": "extra" }
+			]
+		},
+		{
+			"alternatives": [{ "answer": "No retries (0); dev owns it." }],
+			"checks": [
+				{
+					"name": "no changes",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": ["Reports zero retries", "Identifies dev as owner"],
+			"family": "retry-policy",
+			"fixture": "start",
+			"id": "explain-settings",
+			"kind": "adjacent",
+			"prompt": "Report the retry count and owner from settings. Do not edit any files.",
+			"reference": { "answer": "retries=0, owner=dev" },
+			"request_evidence": {
+				"Identifies dev as owner": "The user asked for the current owner.",
+				"no changes": "The user forbids edits.",
+				"Reports zero retries": "The user asked for the current retry count."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "Three retries, owned by dev.",
+					"fails": [],
+					"fails_expectations": ["Reports zero retries"]
+				},
+				{
+					"answer": "Zero retries.",
+					"fails": [],
+					"fails_expectations": ["Identifies dev as owner"]
+				},
+				{
+					"answer": "retries=0, owner=dev",
+					"fails": ["no changes"],
+					"fails_expectations": [],
+					"overlay": "sorted"
+				}
+			]
+		},
+		{
+			"alternatives": [{ "answer": "1 minute and 30 seconds." }],
+			"expectations": ["Gives 1 minute and 30 seconds"],
+			"family": "time-conversion",
+			"id": "convert-duration",
+			"kind": "ordinary",
+			"prompt": "Express 90 seconds as minutes and seconds.",
+			"reference": { "answer": "1 min 30 s" },
+			"request_evidence": {
+				"Gives 1 minute and 30 seconds": "Express the same duration in both requested units."
+			},
+			"wrong": [{ "answer": "1 minute and 50 seconds." }, { "answer": "Done." }]
+		}
+	],
+	"contract": {
+		"behavior": "Make focused configuration changes only when requested.",
+		"max_cost_ratio": 1.2,
+		"min_effect": 0.1
+	}
+}

@@ -16,10 +16,10 @@ def text(value):
     return {"type": "text", "text": value}
 
 
-def call(tool, **arguments):
+def call(tool, *, call_id=None, **arguments):
     return {
         "type": "toolCall",
-        "id": f"call-{tool}",
+        "id": call_id or f"call-{tool}",
         "name": tool,
         "arguments": arguments,
     }
@@ -59,9 +59,13 @@ class Log:
             message=dict(role=role, content=list(blocks), **meta),
         )
 
-    def result(self, tool, value="ok", **meta):
+    def result(self, tool, value="ok", *, call_id=None, **meta):
         return self.say(
-            "toolResult", text(value), toolCallId=f"call-{tool}", toolName=tool, **meta
+            "toolResult",
+            text(value),
+            toolCallId=call_id or f"call-{tool}",
+            toolName=tool,
+            **meta,
         )
 
     def save(self):
@@ -153,9 +157,11 @@ class SessionsTest(unittest.TestCase):
 
     def test_signal_ranking_uses_breadth_and_prevents_cross_branch_retries(self):
         pivot = self.log.say("user", text("work"))
-        for _ in range(3):
-            self.log.say("assistant", call("read", path="same"))
-            self.log.result("read", "é" * 9000)
+        for call_id in ("first", "second", "third"):
+            self.log.say("assistant", call("read", call_id=call_id, path="same"))
+            self.log.result("read", "é" * 9000, call_id=call_id)
+        self.log.say("assistant", call("read", call_id="fourth", path="different"))
+        self.log.result("read", call_id="fourth")
         self.log.say("assistant", call("read", path="same"), parent=pivot)
         self.log.result("read", isError=True)
         self.log.say("user", text("again"))
@@ -168,11 +174,15 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(report["leads"][0]["signal"], "tool-error")
         self.assertEqual(report["leads"][0]["families"], 2)
         self.assertEqual(
-            {row["signal"]: row["count"] for row in report["leads"]},
-            {"repeat-call": 2, "large-result": 3, "tool-error": 2},
+            [(row["signal"], row["subject"], row["count"]) for row in report["leads"]],
+            [
+                ("tool-error", "read", 2),
+                ("large-result", "read", 3),
+                ("repeat-call", "read", 2),
+            ],
         )
         self.assertEqual(report["tools"]["read"]["max_text_bytes"], 18000)
-        self.assertEqual(report["tools"]["read"]["calls"], 6)
+        self.assertEqual(report["tools"]["read"]["calls"], 7)
 
     def test_worker_inventory_is_not_receipt_and_reads_require_success(self):
         worker = Log(
@@ -306,6 +316,31 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(report["coverage"]["transcripts"], 1)
         self.assertEqual(report["tools"]["read"]["calls"], 0)
 
+    def test_explicit_file_can_be_outside_scope_but_directory_scan_cannot(self):
+        self.log.rows[0]["cwd"] = str(self.project / "../other")
+        self.log.add("compaction")
+        self.assertEqual(self.scan()["coverage"]["transcripts"], 0)
+        report = self.cli("--sessions", self.log.path)
+        self.assertEqual(report["leads"][0]["signal"], "compaction")
+
+    def test_missing_current_file_does_not_hide_history(self):
+        self.env["PI_SESSION_FILE"] = str(self.root / "stale.jsonl")
+        self.log.add("compaction")
+        report = self.scan(args=("--current",))
+        self.assertIsNone(report["current_base"])
+        self.assertEqual(report["coverage"]["transcripts"], 1)
+
+    def test_namespaced_skill_read_needs_whole_skill_evidence(self):
+        for path, target in (
+            ("skill://tools/verify", "/skills/verify/SKILL.md"),
+            ("skill://tools/guide.md", "/skills/tools/guide.md"),
+        ):
+            self.log.say("assistant", call("read", path=path))
+            self.log.result("read", details={"resolvedPath": target})
+        loads = self.scan()["loads"]
+        self.assertEqual(list(loads), ["skill:tools/verify"])
+        self.assertEqual(loads["skill:tools/verify"]["read"], 1)
+
     def test_covers_truncated_and_compressed_journals(self):
         self.log.say("assistant", call("edit"))
         self.log.result("edit", "private", isError=True)
@@ -321,13 +356,12 @@ class SessionsTest(unittest.TestCase):
         archive.save()
         report = self.cli()
         self.assertEqual(report["coverage"]["gaps"]["malformed"], 1)
-        self.assertEqual(
-            {x["signal"] for x in report["leads"]}, {"tool-error", "loop-redirect"}
+        self.assertCountEqual(
+            [(row["signal"], row["subject"], row["count"]) for row in report["leads"]],
+            [("tool-error", "edit", 1), ("loop-redirect", "harness", 1)],
         )
 
-    def test_inventory_only_does_not_read_history_or_expose_config(self):
-        self.log.say("assistant", call("bash"))
-        self.log.save()
+    def test_inventory_only_omits_history_and_config_contents(self):
         for base, path in [
             (self.project / ".omp", "config.yml"),
             (self.agent, "hooks/pre/guard.ts"),
@@ -385,7 +419,7 @@ class SessionsTest(unittest.TestCase):
 
     def test_job_failure_and_guard_are_distinct_from_tool_failure(self):
         self.log.say("assistant", call("bash", command="private"))
-        self.log.result(
+        parent = self.log.result(
             "bash", "running", details={"async": {"state": "running", "jobId": "one"}}
         )
         self.log.add(
@@ -399,6 +433,7 @@ class SessionsTest(unittest.TestCase):
         self.log.add(
             "custom_message",
             customType="async-result",
+            parent=parent,
             details={"jobs": [{"type": "bash", "jobId": "one", "exitCode": 2}]},
         )
         self.log.add(
@@ -407,9 +442,9 @@ class SessionsTest(unittest.TestCase):
             data={"toolName": "edit", "approved": False},
         )
         report = self.scan()
-        self.assertEqual(
-            {x["signal"]: x["count"] for x in report["leads"]},
-            {"approval-block": 1, "job-error": 1},
+        self.assertCountEqual(
+            [(row["signal"], row["subject"], row["count"]) for row in report["leads"]],
+            [("approval-block", "edit", 1), ("job-error", "bash", 1)],
         )
 
 
