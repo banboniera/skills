@@ -8,7 +8,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "sessions.py"
+SCRIPT = Path(__file__).parent / "sessions.py"
 START = datetime(2026, 1, 24, tzinfo=UTC)
 
 

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from runpy import run_path
 
-helper = run_path(str(Path(__file__).parents[1] / "scripts" / "council.py"))
+helper = run_path(str(Path(__file__).parent / "council.py"))
 Council = helper["Council"]
 MEMBERS = helper["_MEMBERS"]
 

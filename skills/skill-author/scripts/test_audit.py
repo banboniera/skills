@@ -16,7 +16,7 @@ class AuditTest(unittest.TestCase):
         self.project.mkdir()
         self.home = self.root / "home"
         self.home.mkdir()
-        self.script = Path(__file__).resolve().parents[1] / "scripts" / "audit.py"
+        self.script = Path(__file__).resolve().parent / "audit.py"
 
     def put(self, path, text):
         target = self.project / path
