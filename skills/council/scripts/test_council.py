@@ -94,10 +94,13 @@ class CouncilTests(unittest.TestCase):
     def setUp(self):
         self.members = {}
         self.prompts = {}
+        self.roles = []
         self.panel = Council(self.spawn, barrier)
 
     def spawn(self, prompt, *, agent, schema, schema_mode):
         self.assertEqual(schema_mode, "strict")
+        self.roles.append(agent)
+        agent = agent.removesuffix("-fresh")
         if agent not in self.members:
             msg = "unavailable"
             raise RuntimeError(msg)
@@ -116,6 +119,12 @@ class CouncilTests(unittest.TestCase):
 
     def full(self):
         return self.panel.discover(BRIEF, fresh=True, size="full")
+
+    def two_answers(self):
+        self.add("council-opus", "one")
+        self.add("council-sol", "two")
+        index, _ = self.full()
+        return index
 
     def options(self):
         return {k: v["recommendation"] for k, v in self.panel.options().items()}
@@ -163,9 +172,7 @@ class CouncilTests(unittest.TestCase):
         self.assertCountEqual(self.options().values(), self.members)
 
     def test_unknown_claim_cannot_bypass_self_exclusion(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         self.prompts.clear()
         for ids in (["C9"], []):
             with self.assertRaisesRegex(ValueError, "claim"):
@@ -196,9 +203,7 @@ class CouncilTests(unittest.TestCase):
         self.assertNotIn("private diagnostic", str(missing))
 
     def test_empty_verification_does_not_use_up_the_batch(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        index, _ = self.full()
+        index = self.two_answers()
         self.assertEqual(self.panel.verify({}), ({}, {}))
         results, gaps = self.panel.verify({"risk": (index["A"], check("State?"))})
         self.assertFalse(gaps)
@@ -289,14 +294,12 @@ class CouncilTests(unittest.TestCase):
             self.add(member, proposal("hold"))
         index, _ = self.panel.discover(BRIEF, fresh=False, size=2)
         _, gaps = self.panel.verify({"risk": (index["A"], check("State?"))})
-        self.assertIn("council-neon", gaps["risk"])
+        self.assertIn(MEMBERS[2], gaps["risk"])
         saved = self.panel.claim("C1")["checks"]["risk"]
         self.assertEqual(saved["limitations"], (gaps["risk"],))
 
     def test_failed_check_keeps_job_id_without_provider_diagnostics(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        index, _ = self.full()
+        index = self.two_answers()
         for member in self.members:
             self.add(member, RuntimeError("private diagnostic"))
         self.panel.verify({"risk": (index["A"], check("State?"))})
@@ -305,9 +308,7 @@ class CouncilTests(unittest.TestCase):
         self.assertNotIn("private diagnostic", str(attempt))
 
     def test_unconfirmed_verifier_stop_stays_visible_on_the_claim(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        index, _ = self.full()
+        index = self.two_answers()
         for member in self.members:
             self.add(member, None).cancel = lambda: False
         self.panel.verify({"risk": (index["A"], check("State?"))})
@@ -386,13 +387,14 @@ class CouncilTests(unittest.TestCase):
     def test_reserved_verifier_can_disprove_a_shared_premise(self):
         for member in ("council-opus", "council-sol"):
             self.add(member, proposal("release", "Empty means done"))
-        self.add("council-neon", finding("Read failed; worker running"))
+        self.add(MEMBERS[2], finding("Read failed; worker running"))
         index, _ = self.panel.discover(BRIEF, fresh=False, size=2)
+        self.assertEqual(self.roles, list(MEMBERS[:2]))
         self.assertEqual(set(self.prompts), {"council-opus", "council-sol"})
         self.prompts.clear()
         results, gaps = self.panel.verify({"state": (index["A"], check("State?"))})
         self.assertFalse(gaps)
-        self.assertEqual(list(self.prompts), ["council-neon"])
+        self.assertEqual(self.roles[-1], MEMBERS[2])
         self.assertIn("C1", self.panel.unresolved())
         self.panel.assess(
             "C1", "contradicted", "Read failed", evidence=results["state"]["evidence"]
@@ -403,7 +405,7 @@ class CouncilTests(unittest.TestCase):
 
     def test_expansion_preserves_ids_and_never_retries_unavailable_members(self):
         self.add("council-opus", "one")
-        self.add("council-neon", "two")
+        self.add(MEMBERS[2], "two")
         self.add(MEMBERS[3], "three")
         index, missing = self.panel.discover(BRIEF, fresh=False, size=3)
         self.assertIn("council-sol", missing)
@@ -425,7 +427,7 @@ class CouncilTests(unittest.TestCase):
         for (cid,) in index.values():
             self.panel.assess(cid, "supported", "Registry read", evidence=["E1"])
             self.panel.rate(cid, "Read only", "pass", [cid])
-        self.add("council-neon", proposal("three", "First"))
+        self.add(MEMBERS[2], proposal("three", "First"))
         expanded, _ = self.panel.expand()
         (reopened,) = expanded["C"]
         self.assertEqual(self.panel.unresolved(), [reopened])
@@ -434,9 +436,7 @@ class CouncilTests(unittest.TestCase):
             self.assertEqual(self.panel.scorecard(cid)["Read only"], expected)
 
     def test_failed_check_preserves_limits_and_missing_requirement(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        index, _ = self.full()
+        index = self.two_answers()
         eid = self.panel.observe(record())
         self.panel.assess("C1", "supported", "Registry read", evidence=[eid])
         self.panel.rate("hold", "Read only", "pass", ["C1"])
@@ -454,9 +454,7 @@ class CouncilTests(unittest.TestCase):
             self.panel.assess("C1", "supported", "No errors")
 
     def test_empty_check_retains_why_the_claim_is_unresolved(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        index, _ = self.full()
+        index = self.two_answers()
         for member in self.members:
             self.add(member, {"observations": [], "limitations": []})
         _, gaps = self.panel.verify({"state": (index["A"], check("State?"))})
@@ -522,9 +520,7 @@ class CouncilTests(unittest.TestCase):
                     self.panel.rate("cache", "Read only", "pass", [cid])
 
     def test_hard_gates_are_independent_and_reopen_on_reassessment(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         self.panel.assess("C1", "supported", "Disk write", evidence=["E1"])
         self.panel.assess("C2", "contradicted", "RAM only", evidence=["E2"])
         self.panel.rate("disk", "Read only", "fail", ["C1"])
@@ -537,9 +533,7 @@ class CouncilTests(unittest.TestCase):
         self.assertEqual(self.panel.scorecard("disk"), {"Read only": "fail"})
 
     def test_unidentified_sources_cannot_be_invalidated_as_a_group(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         first = self.panel.observe(record("Read A") | {"origin": "unknown"})
         second = self.panel.observe(record("Read B") | {"origin": "unknown"})
         with self.assertRaisesRegex(ValueError, "confirmed source"):
@@ -552,9 +546,7 @@ class CouncilTests(unittest.TestCase):
         self.assertEqual(self.panel.evidence(second)["origin"], "unknown")
 
     def test_overlapping_aliases_reopen_independence_without_merging_unknowns(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         a, b, c, other = [
             self.panel.observe(record() | {"origin": name})
             for name in ("R7", "dashboard", "unknown", "unknown")
@@ -573,9 +565,7 @@ class CouncilTests(unittest.TestCase):
             self.panel.evidence(a)
 
     def test_regrouping_moves_all_citations_of_a_confirmed_source(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         a, b, c, d = [
             self.panel.observe(record() | {"origin": name})
             for name in ("R7", "R7", "dashboard", "host")
@@ -640,9 +630,7 @@ class CouncilTests(unittest.TestCase):
         self.assertFalse(self.panel.unresolved())
 
     def test_removing_a_gate_preserves_shared_facts_and_remaining_ratings(self):
-        self.add("council-opus", "one")
-        self.add("council-sol", "two")
-        self.full()
+        self.two_answers()
         self.panel.revise(["Read only", "No network"])
         cid = self.panel.add_claim("Writes to remote storage", "Violates both")
         eid = self.panel.observe(record("Network trace: remote write"))
@@ -709,6 +697,7 @@ class CouncilTests(unittest.TestCase):
         self.assertEqual(set(expanded), {"A", "B", "C"})
         self.add(MEMBERS[3], finding("lease held"))
         results, gaps = self.panel.verify({"lease": (expanded["A"], check("Lease?"))})
+        self.assertEqual(self.roles, [f"{name}-fresh" for name in MEMBERS[:4]])
         self.assertFalse(gaps)
         self.assertEqual(
             self.panel.evidence(results["lease"]["evidence"][0])["observation"],
