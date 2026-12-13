@@ -1,5 +1,4 @@
 ---
-description: "Check the decision and verification plan before editing agent guidance"
 condition:
   - '[\s\S]'
 scope: >-
@@ -13,9 +12,9 @@ scope: >-
 repeatMode: once
 ---
 
-# Before changing agent guidance
+# Before editing guidance
 
-Use [skill-author](skill://skill-author).
-
-- Before editing, define the scope, what must stay intact and how to check it.
-- If the edit already ran, compare with the original and fix only the gaps.
+Use [skill-author](skill://skill-author). Define scope, what to preserve
+and how to verify it. Add guidance for demonstrated failures. Remove it
+only when evidence shows it no longer helps. If already edited, compare
+against the original and fix only gaps.

@@ -51,12 +51,27 @@ moving or removing guidance.
   alternative or say when to stop. Trace repeated mistakes before adding
   emphasis.
 - **Resources:** keep routine tasks self-contained. Link optional details.
-  Automate repeatable work. Document commands, inputs, outputs, side effects
-  and failures. Test valid and malformed inputs. Skip scaffolding, empty
-  folders and duplicate policy.
+  Skip scaffolding, empty folders and duplicate policy.
 
 Replay the task and exception. Stop cutting when the decision would change.
 Check links to renamed headings. Report unrelated defects separately.
+
+## Scripts
+
+Use a simple command directly. Bundle a tested script when agents would
+otherwise reconstruct the same logic or a fragile sequence. Replace the
+manual recipe with the invocation, inputs, expected output, side effects
+and recovery steps.
+
+- Accept only inputs and options real tasks need. Return concise results
+  that tell the caller what to do next.
+- Handle known exceptions. For unsupported cases, say what was unexpected
+  and what decision or input is needed. Don't guess a default.
+- For writes, deletions or publishing, make retries safe or offer a dry run.
+  Validate targets before acting. Never expand scope on missing, empty or
+  unrecognized input. Stop before changing anything if the target is unclear.
+- Test valid, malformed and exceptional inputs, including that rejected
+  targets leave state unchanged.
 
 ## Move or retire
 

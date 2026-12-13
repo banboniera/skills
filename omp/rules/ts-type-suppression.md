@@ -1,5 +1,4 @@
 ---
-description: "No @ts-ignore/@ts-nocheck; @ts-expect-error only with a reason"
 condition:
   - "@ts-ignore"
   - "@ts-nocheck"
@@ -10,14 +9,10 @@ scope:
 interruptMode: never
 ---
 
-Never use `@ts-ignore` or `@ts-nocheck`.
+# TypeScript exceptions
 
-Keep the type error if it is the point of the test (a type-level test or a
-test that passes deliberately invalid input). For other errors, narrow with
-`in`/`typeof`/discriminants, parse untrusted data with the project's schema
-library, correct the declaration, or fix the generated client input (the
-OpenAPI schema) instead of the consumer.
+Never use `@ts-ignore` or `@ts-nocheck`. Reserve `// @ts-expect-error: <why>`
+for intentional type errors in tests or verified third-party type bugs.
 
-Use `@ts-expect-error` only for those deliberate errors or a third-party type
-bug you verified. Write the reason on the same line:
-`// @ts-expect-error: <why>`.
+Otherwise narrow the type, validate untrusted input, fix the declaration
+or correct the client's source schema.

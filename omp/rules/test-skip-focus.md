@@ -1,8 +1,7 @@
 ---
-description: "Never skip, focus, or xfail tests to get a green run"
 condition:
   - '\b(it|test|describe|bench|suite)\.(skip|only|todo|fixme|fails)\b'
-  - '(?<![\w.])(?<!function )[xf](it|describe|test)\('
+  - "(?<![\\w.])(?<!function )[xf]\x28it|describe|test)\\("
   - '(?m)^[ \t]*@(unittest\.)?skip\b'
   - '\.skipTest\('
   - 'pytest\.mark\.(skip|xfail)\b'
@@ -14,10 +13,10 @@ scope:
 interruptMode: never
 ---
 
-Never `.only`/`fit`/`fdescribe`: they silently disable the rest of the suite.
+# Keep tests active
 
-If the platform or environment lacks a test prerequisite (no display, no
-serial device), guard that test with a precise condition and reason, e.g.
-`skipUnless(shutil.which("x"), "needs x")`. Otherwise fix the code, or fix
-the test if it asserts the wrong behavior. Never use
-`.skip`/`xfail`/`@skip`/`test.fixme` to make a run pass.
+Never focus tests (`.only`, `fit`, `fdescribe`). Never skip or xfail tests
+to make a run pass.
+
+Guard missing platform or environment prerequisites with a precise condition
+and reason. Otherwise fix the code or the incorrect expectation.

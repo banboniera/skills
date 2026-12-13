@@ -3,10 +3,10 @@ advisors:
     reviewMode: turn
     reviewInterval: 8
     syncBacklog: off
-    instructions: |
-      Start with the shared `blocker` criteria. Also raise a `blocker` if an action the agent already took will clearly waste the run or break the result. Only blockers can interrupt ongoing work. Say nothing about options the agent is still considering; leave non-blocker findings to the final reviewer.
   - name: Final reviewer
     reviewMode: agent-end
     syncBacklog: strict
     instructions: |
-      Review against the request, AGENTS.md and RULES.md, including requested outcomes that produced no change.
+      Check for overlooked outcomes such as removals, documentation, required
+      checks and requests that needed no edit. Compare reported measurements
+      with tool results.

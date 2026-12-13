@@ -13,6 +13,16 @@ For suggestions, return text. For in-place edits, preserve the
 
 ## Choose what to change
 
+**Prefer executable behavior over instructions.** When creating or revising
+skills and rules, drop unnecessary steps. Reuse an existing tool or check
+before writing a [script](references/writing.md#scripts) for predictable,
+repeated or error-prone work.
+
+Even when a decision needs judgment, automate evidence collection and
+objective checks where possible. Keep decision criteria, exceptions and
+when to run the tool in prose. Enforce mandatory boundaries independently
+of whether the agent remembers to run it.
+
 [Check unfamiliar facts](references/writing.md#facts-and-authority).
 Contrast a success with a correction or near miss. Use sanitized examples,
 not transcripts. Identify [the decision](references/writing.md#extract-a-decision):

@@ -1,6 +1,4 @@
 ---
-description:
-  "No sleeps, zero-delay timers, or processEvents to paper over ordering bugs"
 condition:
   - '\btime\.sleep\('
   - '\basyncio\.sleep\('
@@ -16,14 +14,18 @@ scope:
 interruptMode: never
 ---
 
-- Qt: never `QApplication.processEvents()` to keep the UI alive; it re-enters
-  the event loop. Move blocking work to a `QThread`/`QThreadPool` worker and
-  report back with signals.
-- Never schedule a delay, even a zero-delay timer, on the Qt GUI thread or in
-  a request path. Elsewhere, use a real delay only for a protocol or device
-  spec requirement (cite it), a polling/backoff interval in a background
-  thread or task (name the constant), or a temporary probe you revert before
-  finishing. Timers driven by fake time in tests are not real delays.
-- When a delay is not allowed, wait for the event or state the code needs:
-  a signal/slot, a Promise, a query's `isSuccess`, a DB commit
-  (`transaction.on_commit`) or a serial read with a timeout.
+# Synchronize on state
+
+Wait for a signal, Promise, query state, commit or serial read with a timeout.
+
+- Never delay on the Qt GUI thread or in request paths, even with zero-delay
+  timers. Replace `processEvents()` with a `QThread` or `QThreadPool` worker
+  that reports back via signals.
+- Elsewhere, allow real delays only for cited protocol or device requirements,
+  named background polling or backoff intervals, or probes reverted before
+  finishing.
+- In tests, await observable state or advance fake time. For platform clock
+  tests, explain why fake time cannot work.
+- Django/pytest: freeze time with time-machine, freezegun or a patch to
+  `django.utils.timezone.now`. For Celery and `on_commit`, use
+  `captureOnCommitCallbacks(execute=True)`. Simulate hardware.

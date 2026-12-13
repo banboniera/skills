@@ -1,56 +1,83 @@
 ---
-description: Simplify code without changing behavior.
-argument-hint: "[targets…] [--focus <words>]"
+description: Simplify code without changing its behavior.
+argument-hint: "[paths…]"
 ---
 
 # Simplify
 
-Preserve behavior. Never prompt. Skip and report changes that need approval.
+Reduce what maintainers must learn, trace or keep in sync to predict behavior
+and change code safely. Make necessary complexity explicit. Don't optimize
+for line count or diff size.
 
-Arguments: {{ args | tojson }}
+Paths: {{ args | tojson }}
 
-## 1. Scope
+Start with the listed files and directories recursively. Strip one leading
+`@` per path. Stop if any path is missing. Without arguments, start with
+uncommitted changes, including untracked files.
+Never edit generated files or applied migrations. Stop if nothing qualifies.
 
-Arguments are paths until `--focus` and focus text afterward.
-Strip one leading `@` per path. If any path is empty or missing,
-identify it, explain `--focus` and stop without editing.
+Use the working tree as the baseline. Preserve unrelated work. Don't stage,
+unstage or commit. Work silently.
 
-With no paths, use `git status --porcelain -uall`. Skip deletions and use
-current filenames. Always exclude generated files and applied migrations.
-If nothing qualifies, say so and stop.
+Use `ask` before changing behavior or taking any action requiring approval.
+Batch independent decisions in one form. Describe each change and its impact
+beside a prechecked approval checkbox. Apply only the proposals the user
+submits as checked. A timeout, cancellation or missing response grants
+no approval.
 
-## 2. Value
+## Understand the problem
 
-Read relevant docs, callers and helpers. Reduce branching, duplication
-or indirection, not just line count.
+Trace callers, tests and docs. Distinguish requirements from implementation
+choices. Identify what makes behavior hard to predict or code hard to change.
+Refactor related code and tests across the project. Avoid unrelated edits
+and reformatting.
 
-## 3. Safety
+Unless explicitly authorized, preserve contracts, accepted inputs, results,
+errors, side effects, ordering, synchronization and resource limits.
 
-Preserve contracts, entry points, inputs, results, errors, ordering,
-synchronization, side effects and test coverage. Skip uncertain changes.
-Plan project checks and runtime tests for affected code and callers.
-Capture any needed baseline before editing.
+## Choose a design
 
-## 4. Execution
+Consider eliminating the source of complexity, reusing existing code,
+refactoring in place, replacing the implementation or leaving it unchanged.
+Choose the clearest solution that meets all requirements. Among equally
+clear solutions, prefer fewer concepts, components and dependencies.
 
-Respect the requested focus. Outside the targets, update only callers
-that must change. Never edit excluded files.
+- Follow project conventions unless requirements differ or a simpler
+  one replaces several.
+- When exceptions accumulate, reconsider the rule or data model. Prevent
+  invalid states by design where practical. Keep genuine exceptions visible.
+- Share rules that must change together. Keep independent policies separate
+  even when they look alike. Split unrelated workflows instead of adding flags.
+- Group related decisions. Choose names that convey purpose. Extract a
+  helper if its contract lets readers skip the details, even with one caller.
+  Inline helpers that obscure the logic without hiding meaningful complexity.
 
-- Trace all references, including dynamic lookups and configuration,
-  before deleting code.
-- Keep validation at trust boundaries. Remove checks or error handling
-  only if every runtime path makes them unnecessary.
-- Merge rules in their owning module only when they must change together
-  and all copies are in scope.
-- Remove needless layers and state. Add no wrappers, single-use
-  abstractions, options, flags or shims.
-- Update only comments your edits make inaccurate.
+Skip cosmetic or speculative changes. Stop when no worthwhile simplifications
+remain in the starting points or the causes traced from them.
 
-## 5. Verification
+## Apply the design
 
-Run the checks. Fix only regressions you introduced. Undo unsafe or
-unverified changes by editing only your work. Rerun affected checks.
-Don't commit.
+Plan checks before editing. Establish a behavioral baseline before rewrites
+and for any behavior at risk that existing tests don't cover.
 
-Report what became simpler per file or that nothing changed. Include
-check results and blockers.
+- Check references, configuration and dynamic lookups before declaring
+  code unused. Delete superseded code. When authorized to retire an
+  interface, migrate all callers without shims or aliases.
+- Remove redundant conversions and state. If a value is inexpensive to
+  calculate, derive it instead of keeping copies in sync. Preserve
+  historical snapshots.
+- Keep validation at trust boundaries. Remove a guard only if every path
+  already guarantees its condition.
+
+## Verify the result
+
+Compare the same maintenance task before and after the change. What can
+maintainers now understand or change with less tracing or coordination?
+Remove needless dependencies and indirection you introduced. Undo your
+edits if they offer no concrete benefit or merely shift complexity to
+callers, configuration or operations.
+
+Run required checks. Test through affected callers, including edge cases
+and failures. Never weaken tests. Fix regressions you introduced. If a
+change is unsafe or unverifiable, undo only your edits to that change
+and rerun affected checks.

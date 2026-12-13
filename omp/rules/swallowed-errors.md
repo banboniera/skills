@@ -1,5 +1,4 @@
 ---
-description: "Never swallow errors; handle them or let them propagate"
 condition:
   - 'catch\s*(\([^)]*\))?\s*\{\s*\}'
   - 'except[^:\n]*:\s*\n\s*(pass|\.\.\.|continue)\b'
@@ -26,13 +25,10 @@ scope:
 interruptMode: never
 ---
 
-- Catch only the specific exception type you expect, at the level that can act
-  on it: show the user feedback, return a typed fallback, retry a
-  known-transient operation, or translate it to a domain error.
-- Let unexpected errors reach the code that reports them: re-raise them,
-  wrap them (`raise X from e`), or pass them to the caller. Do not log them
-  and continue.
-- If a specific failure should be ignored, catch that exact type and state
-  why on the same line.
-- You may leave a temporary probe or mutation as-is if you revert it before
-  finishing.
+# Handle or propagate errors
+
+- Catch specific expected errors where you can notify the user, return a
+  typed fallback, retry transient failures or raise a domain error.
+- Propagate unexpected errors with their cause. Never just log and continue.
+- Ignore only expected errors. Catch the exact type and explain why inline.
+- Revert temporary probes or mutations before finishing.

@@ -1,5 +1,4 @@
 ---
-description: "Regenerate generated files; never hand-edit them"
 condition:
   - '[\s\S]'
 scope:
@@ -13,8 +12,7 @@ scope:
   tool:edit(**/pnpm-lock.yaml), tool:write(**/pnpm-lock.yaml),
   tool:edit(**/poetry.lock), tool:write(**/poetry.lock),
   tool:edit(**/cdk.out/**), tool:write(**/cdk.out/**), tool:edit(**/dist/**),
-  tool:write(**/dist/**), tool:edit(**/routeTree.gen.ts),
-  tool:write(**/routeTree.gen.ts), tool:edit(**/generated/**),
+  tool:write(**/dist/**), tool:edit(**/generated/**),
   tool:write(**/generated/**), tool:edit(**/*.generated.*),
   tool:write(**/*.generated.*), tool:edit(**/.next/**), tool:write(**/.next/**),
   tool:edit(**/.astro/**), tool:write(**/.astro/**),
@@ -24,13 +22,11 @@ scope:
   tool:edit(**/Cargo.lock), tool:write(**/Cargo.lock)"
 ---
 
-- For installed dependencies in `node_modules`/`.venv`, fix the caller,
-  upgrade, or use the package manager's patch mechanism (`patches/`).
-  Never patch the installed files.
-- If the path is hand-written despite its name, continue with the edit.
-- Otherwise find the source and generation command in the project's
-  `AGENTS.md` or scripts before changing anything. Change the source, then
-  run the generator: the OpenAPI export for schemas and clients, the router
-  or i18n plugin for its output, the package manager for lockfiles, the build
-  for `dist`/`.next`/`.astro`/`target`/`cdk.out`. Check the generated result.
-  Correct the source or generator, not the output, if it is still wrong.
+# Regenerate from source
+
+- Never edit dependencies in `node_modules` or `.venv`. Fix the caller,
+  upgrade or use package manager patches.
+- A matching path doesn't prove generation. Edit hand-written files normally.
+- For generated files, first locate the source and generator in `AGENTS.md`
+  or project scripts. Fix the source or generator, never the output.
+  Regenerate and verify.

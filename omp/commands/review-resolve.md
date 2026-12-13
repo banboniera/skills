@@ -1,6 +1,6 @@
 ---
 description: Resolve review findings and fix confirmed issues.
-argument-hint: "[source or latest] [focus]"
+argument-hint: "[source or latest]"
 ---
 
 # Review resolve
@@ -12,15 +12,10 @@ Arguments: {{ args | tojson }}
 
 ## Select one review
 
-- If the entire input is `security`, `correctness`, `performance`, or
-  `failing tests` (quoted or unquoted), use it as focus alone. If this could
-  also be a report name, ask which the user meant. Otherwise the first
-  argument selects a report by
-  title, review reference, or saved file (`@path` or `path`). Quote sources
-  with spaces. Omit the source or use `latest` for the latest review or council
-  report with findings in this conversation. Use `latest <focus>` for other
-  focus-only calls. Focus orders, never filters; `failing tests` puts findings
-  confirmed by a failing check first.
+- With no argument or `latest`, select the most recent review or council
+  report with findings in this conversation. Otherwise accept one report
+  title, review reference or saved file (`@path` or `path`). Quote sources
+  with spaces. If given multiple arguments, ask for one source and stop.
 - Use the full selected review, including amendments and actionable unnumbered
   findings. Use a council's consolidated report by default. For a split
   review without a consolidation, gather all parts of that request. Pause

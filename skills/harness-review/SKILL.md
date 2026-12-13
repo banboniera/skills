@@ -69,6 +69,15 @@ and competing skills. Vary only the description on unnamed tasks and near misses
 
 ## Compare capabilities
 
+Look for agents rebuilding the same commands or code, gathering and
+filtering data by hand, repeating calculations or checking objective
+conditions manually. Can the step be removed, handled by an existing tool
+or scripted once? For judgment calls, look for evidence collection and
+checks that can be automated without deciding the outcome.
+
+Distinguish a missing helper from one the agent skipped, one that returned
+a wrong result and one that correctly left an exception for judgment.
+
 Count relevant tasks, including those solved without the tool. Compare
 availability, choice, arguments, result and use against the best alternative.
 Separate corrections, rework and time to acceptance from agent time and

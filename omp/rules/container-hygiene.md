@@ -1,5 +1,4 @@
 ---
-description: "Containers: pinned images, no 777, no curl|sh, no privileged"
 condition:
   - ':latest\b'
   - 'chmod\s+(-R\s+)?0?777'
@@ -17,11 +16,11 @@ scope:
   tool:write(**/nginx/**)"
 ---
 
-- Pin images to a version (and digest for production); `:latest` makes builds
-  non-reproducible.
-- Grant the exact permissions and owner the process needs (`chown`, narrow
-  modes); never 777.
-- Never pipe a downloaded script into a shell; download, verify
-  checksum/signature, then run.
-- No `privileged` or host networking; grant specific capabilities or ports
-  instead.
+# Container safety
+
+- Pin image versions, never `:latest`. In production, also pin digests.
+- Set only required ownership and permissions, never 777.
+- Verify checksums or signatures before running downloaded scripts.
+  Never pipe downloads into a shell.
+- Use specific capabilities and ports instead of privileged mode or host
+  networking.

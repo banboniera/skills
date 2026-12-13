@@ -1,77 +1,47 @@
 ---
-description: Compare options and recommend what to build or change.
-argument-hint: "<topic>"
+description: Decide what to build or change without implementing it.
+argument-hint: "<decision or problem>"
 ---
 
 # Design
 
-Topic (arguments in order): {{ args | tojson }}
+Decision: {{ args | tojson }}
 
-If the topic is empty, ask what to design or reconsider and end the turn.
+If empty, ask what to decide and stop. A quote request gets an estimate
+or the missing inputs only. Do not edit, prototype or start delivery.
+If the user explicitly requests implementation too, follow
+[/implement](implement.md) instead with the complete request. Resolve it
+in the project's `.omp/commands/` first, then `commands/` under
+`PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If unavailable, hold the
+build. Don't run two design passes.
 
-If asked only for a council quote, estimate its scope, cost and time, or
-name what's missing for a credible quote. Stop without design work or dispatch.
+## Decide
 
-An explicit request to build, including "decide and then build it", goes
-straight to the active `/implement` procedure; do not run the design steps
-below first. Pass the full request, chosen outcomes and settled constraints;
-if the user must invoke it, give the exact invocation. Choosing or saving a
-design does not authorize implementation, and asking to build does not waive
-separate action approvals.
+Use [first principles](skill://first-principles). Honor settled constraints
+and exclusions. For independent work, present the proposal and **stop for
+discussion before any local investigation**. Otherwise establish the
+baseline from the affected users, entry points and observable guarantees.
+For new features, include what people do without them.
 
-## 1. Frame the decision
+Use [Council](skill://council) when requested or warranted. Respect its
+approval and independence requirements. If required but unavailable or
+below quorum, report the gap rather than presenting a solo verdict.
 
-Name who needs what outcome, at the level the user asked about, and what is
-out of scope. Treat stated requirements and prior decisions as settled unless
-the user reopens them. Investigate adjacent code only as evidence for this
-decision. Do not edit code, prototype, seek spec approval, or plan a build.
+Compare viable alternatives on the same scenarios. Name the best design
+from scratch separately from whether adopting it is worth the disruption.
+If none meets the requirements, identify the conflict and smallest change
+that would make a solution possible. Resolve factual gaps with read-only
+evidence; bring only consequential user choices to the user.
 
-If the user requires a council but withheld launch approval, obtain it
-before dispatch; a budget ceiling does not settle it. If the required
-council cannot run or lacks quorum, report that and stop. When required,
-run [Council](skill://council) on the decision and gather the evidence
-below while members work. Otherwise work solo.
+## Deliver a decision brief
 
-## 2. Compare with doing nothing
+Lead with keep, change, build, don't build, or a conditional recommendation.
+Explain the mechanism, boundaries, evidence, alternative that came closest,
+and what would change the verdict. Distinguish user decisions from your
+recommendations. Include acceptance cases a builder can verify. Separate
+independently selectable changes and flag incidental findings without fixing
+them. Include material dissent or missing checks if Council ran.
 
-Trace how callers reach the behavior and what they rely on, including
-separate entry points for different users. For a new feature, trace what
-users do without it. Cite deciding facts separately from assumptions;
-measure a bound only if it could change the choice, using read-only evidence.
-
-Compare doing nothing with genuinely different options, including a clean
-sheet when relevant. Judge them on the same scenarios and requirements;
-name what each gains and gives up. Prior art is evidence, not a requirement.
-Reject any option that fails a hard requirement, even the baseline. If none
-qualifies, name the conflict and smallest relaxation.
-
-Separate the best design from scratch from whether changing the current
-one is worth it. Honor stated waivers of migration effort or compatibility
-in the comparison; still name affected callers and guarantees.
-
-## 3. Resolve what could reverse the decision
-
-Test the strongest objection with the cheapest deciding read-only evidence.
-Finish Council's evidence checks before putting its open questions to the
-user. For an unresolved deciding fact or policy, give the recommendation
-under each plausible answer and say what would settle it. If only the user
-can settle it, ask in one focused `ask` or chat round. If unanswered or timed
-out, keep the brief conditional.
-
-## Decision brief
-
-- **Verdict:** keep, change, build, don't build, or conditional; say why first.
-- **Evidence and trade-offs:** baseline, decisive facts and their sources,
-  serious alternatives and why they lose.
-- **Design:** intended behavior, boundaries and consequences; number
-  recommendations the user can choose independently. Distinguish your
-  recommendation from a choice the user has made.
-- **What could change the verdict:** deciding assumptions, unresolved choices
-  and material dissent. If council ran, name missing members or checks.
-  If it was optional and not ruled out, offer it only if independent answers
-  could change a consequential decision; name the question.
-- **Incidental findings:** separate them for `/verify`, `/improve` or
-  `/simplify`; don't fix them here.
-
-Give the brief in chat. Save only the brief if asked, to the requested
-destination (ask where if unspecified); leave it unstaged and uncommitted.
+Use chat unless asked to save the brief. Write only that brief to the
+requested destination; ask if unspecified. Choosing or saving it doesn't
+authorize edits to the product.

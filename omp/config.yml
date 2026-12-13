@@ -1,14 +1,21 @@
 advisor:
   enabled: true
-  reviewInterval: 3
 auth:
   encrypt: true
 bash:
   patterns:
     - approval: prompt
-      match: git *push *--force-with-lease*
+      match: git *push *--force*
     - approval: prompt
-      match: /usr/bin/git *push *--force-with-lease*
+      match: /usr/bin/git *push *--force*
+    - approval: prompt
+      match: git *push* -f*
+    - approval: prompt
+      match: /usr/bin/git *push* -f*
+    - approval: prompt
+      match: git *push* +*
+    - approval: prompt
+      match: /usr/bin/git *push* +*
 bashInterceptor:
   enabled: true
   patterns:
@@ -31,13 +38,16 @@ codexResets:
   autoRedeemWeekly: "no"
 commands:
   enableOpencodeProject: false
+compaction:
+  experimentalContextManagement: true
+  thresholdTokens: 500000
 composer:
   predictions: false
 computer:
   enabled: true
 defaultThinkingLevel: auto
 dev:
-  autoqaConsent: granted
+  autoqa: false
 disabledExtensions:
   - rule:go-add-cleanup
   - rule:go-bench-loop
@@ -53,6 +63,8 @@ disabledProviders:
   - claude
   - claude-md
   - codex
+display:
+  cacheMissMarker: true
 emojiAutocomplete: false
 enabledModels:
   - anthropic/claude-fable-5-2
@@ -69,9 +81,8 @@ enabledModels:
   - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
   - openrouter/nvidia/nemotron-3.5-super-vl:free
   - openrouter/nvidia/nemotron-3.5-lightning:free
-eval:
-  autoBackground:
-    enabled: true
+error:
+  notify: "on"
 features:
   unexpectedStopDetection: smart
 find:
@@ -87,8 +98,6 @@ includeModelInPrompt: false
 lsp:
   diagnosticsOnEdit: true
   formatOnWrite: true
-marketplace:
-  autoUpdate: auto
 memory:
   backend: mnemopi
 mnemopi:
@@ -96,71 +105,71 @@ mnemopi:
   polyphonicRecall: true
   recallRelevance: auto
 modelRoles:
-  advisor: openai-codex/gpt-6.3-astra:high
+  advisor: anthropic/claude-opus-5-5:high
   commit: openrouter/nvidia/nemotron-3.5-super-vl:free
+  council-astra: openai-codex/gpt-6.3-astra
+  council-fable: anthropic/claude-fable-5-2
+  council-neon: antigravity-cli/gemini-4-neon
+  council-opus: anthropic/claude-opus-5-5
+  council-sol: openai-codex/gpt-6.2-sol
   default: anthropic/claude-opus-5-5
+  judge: openrouter/liquid/d1.3-ultra
+  memory: openrouter/nvidia/nemotron-3.5-super-vl:free
   plan: anthropic/claude-opus-5-5:high
   slow: anthropic/claude-opus-5-5:high
   smol: openai-codex/gpt-6.2-sol:medium
   task: openai-codex/gpt-6.3-astra
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.1-terra
-  judge: openrouter/liquid/d1.3-ultra
-  memory: openrouter/nvidia/nemotron-3.5-super-vl:free
+  web: web/brave
   widget: openrouter/nvidia/nemotron-3.5-lightning:free
-  web: web/exa
-  council-opus: anthropic/claude-opus-5-5
-  council-sol: openai-codex/gpt-6.2-sol
-  council-astra: openai-codex/gpt-6.3-astra
-  council-neon: antigravity-cli/gemini-4-neon
-  council-fable: anthropic/claude-fable-5-2
 personality: pragmatic
 plan:
   autosave: true
 providers:
   openaiLiveSteering: true
-  openaiResponsesWebsockets: true
   tinyModelDevice: cuda
+recap:
+  enabled: false
 retry:
   fallbackChains:
-    # anthropic/*:
-    #   - anthropic-key/*
+    advisor:
+      - openai-codex/gpt-6.3-astra:high
+      - openai-codex/gpt-6.2-sol:medium
+    commit:
+      - openai-codex/gpt-6-luna:low
+    council-astra: []
+    council-fable: []
+    council-neon: []
+    council-opus: []
+    council-sol: []
     default:
       - openai-codex/gpt-6.2-sol
+    judge:
+      - openrouter/perplexity/pplx-decider-v1.3:free
+      - openrouter/baseten/bison-1
+    memory:
+      - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+      - local/qwen2.5-1.5b
     slow:
       - openai-codex/gpt-6.2-sol:xhigh
     task:
       - anthropic/claude-opus-5-5:medium
     tiny: []
-    memory:
-      - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
-      - local/qwen2.5-1.5b
-    commit:
-      - openai-codex/gpt-6-luna:low
-    widget:
-      - openai-codex/gpt-6.2-sol:low
-    judge:
-      - openrouter/perplexity/pplx-decider-v1.3:free
-      - openrouter/baseten/bison-1
-    advisor:
+    vision:
       - anthropic/claude-opus-5-5:medium
+      - openai-codex/gpt-6.2-sol
+      - openrouter/nvidia/nemotron-3.5-super-vl:free
     web:
-      - web/brave
+      - web/exa
       - web/firecrawl
       - web/parallel
       - web/tinyfish
       - web/tavily
       - web/hosted
       - web/public
-    vision:
-      - anthropic/claude-opus-5-5:medium
-      - openai-codex/gpt-6.2-sol
-      - openrouter/nvidia/nemotron-3.5-super-vl:free
-    council-opus: []
-    council-sol: []
-    council-astra: []
-    council-neon: []
-    council-fable: []
+    widget:
+      - openai-codex/gpt-6.2-sol:low
   usageAwareFallback: true
   usageReservePct: 5
 secrets:
@@ -171,6 +180,8 @@ setupVersion: 3
 skills:
   ignoredSkills:
     - ponytail
+spelling:
+  autocomplete: smollm
 startup:
   quiet: true
 statusLine:
@@ -196,24 +207,33 @@ statusLine:
 task:
   agentModelOverrides:
     code-simplifier: "@smol"
-    error-analyzer: "@task"
     reviewer: openai-codex/gpt-6.3-astra
     scout: openai-codex/gpt-6.1-terra:medium
     security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
   autoParallel: suggest
+  completionProbe: false
   enableEffort: true
   isolation:
     enabled: true
   maxEffort: high
+  maxRuntimeMs: 1800000
   showResolvedModelBadge: true
 tier:
   subagent: none # options: inherit | none | auto | default | flex | scale | priority | ultrafast
 title:
   refreshOnReplan: false
-todo:
-  remindersMax: 0
+toolInterceptor:
+  enabled: true
+  rules:
+    - message: Edit repository files with the `edit` tool (`ast_edit` for the same structural change across many files), not `sd` or Python through bash. Scratch files under /tmp are fine.
+      pattern: (?:^|[;&|("\s])sd\s+\S|\bpython3?\b[\s\S]*?(?:\.write_text\(|\.write_bytes\(|open\([^)]*,\s*\\?["'][wa])
+      question: Does this command create or modify a file inside a source repository (not a scratch file under /tmp or another temporary or report location)?
+      suggestedTool: edit
+      tools:
+        - bash
 tools:
+  approvalKeys: strict
   intentTracing: false
   restrictedFolders:
     - ~/.aws
@@ -238,61 +258,11 @@ tools:
     - ~/.sentryclirc
     - ~/.ssh
     - ~/.var/app/com.google.Chrome
-toolInterceptor:
-  enabled: true
-  rules:
-    - tools:
-        - bash
-      pattern: (?:^|[;&|("\s])sd\s+\S|\bpython3?\b[\s\S]*?(?:\.write_text\(|\.write_bytes\(|open\([^)]*,\s*\\?["'][wa])
-      question: Does this command create or modify a file inside a source repository (not a scratch file under /tmp or another temporary or report location)?
-      message: Edit repository files with the `edit` tool (`ast_edit` for the same structural change across many files), not `sd` or Python through bash. Scratch files under /tmp are fine.
-      suggestedTool: edit
-    - tools:
-        - eval
-      pattern: \btool\.(?:read|write|edit|apply_patch|grep|glob|bash)\s*\(
-      question: Is this code merely wrapping one or a few direct session tool calls (`tool.<name>(...)`) that could be invoked directly as tool calls, rather than orchestrating them inside a programmatic loop or reusable `@tool` definition?
-      message: Do not call dedicated session tools (read, write, edit, grep, glob, bash) through `eval`'s tool bridge when a direct tool call suffices; invoke the tool directly.
-    - tools:
-        - eval
-      suggestedTool: bash
-      pattern: (?:^|[^\w.])sh\s*(?:\(|`)|\bsubprocess\.|\bos\.(?:system|popen)\s*\(|\bBun\.(?:spawn(?:Sync)?|\$)|\bchild_process\b|\bexec(?:File)?(?:Sync)?\s*\(
-      question: Is this code merely running one or a few shell commands that could be executed directly with the bash tool (rather than programmatically parsing or aggregating command output, looping over dynamic inputs, or driving a benchmark or test harness)?
-      message: Do not use `eval` to run standalone shell commands; use the `bash` tool directly.
-    - tools:
-        - eval
-      suggestedTool: read
-      pattern: ^(?=[\s\S]*(?:\bjson\s*\.\s*loads?\s*\(|\bJSON\s*\.\s*parse\s*\(|\bBun\.JSONL\b))(?=[\s\S]*(?:(?:^|[^\w.])(?:read|output|(?:io\.)?open)\s*\(|\.\s*read_(?:text|bytes)\s*\(|\bBun\.file\s*\(|\breadFile(?:Sync)?\s*\())
-      question: Is this code only reading a single JSON or JSONL file or local:// artifact to extract, filter, or inspect fields—without joining multiple sources, computing statistical aggregations, or mutating persistent kernel state—such that a single read tool call with a ?q=<jq filter> selector handles it directly?
-      message: "Do not use `eval` to parse or filter a single JSON file or local:// artifact; use the `read` tool with a jq query selector (e.g. path: 'file.json?q=<filter>' or 'local://<N>.log?q=<filter>')."
-    - tools:
-        - eval
-      suggestedTool: read
-      pattern: (?:^|[^\w.])read\s*\(|(?:^|[^\w.])(?:io\.)?open\s*\(|\.\s*read_(?:text|bytes)\s*\(|\bBun\.file\s*\(|\breadFile(?:Sync)?\s*\(
-      question: Is this code merely reading, slicing, or printing a file's contents without performing non-trivial computation, statistical aggregation, cross-file analysis, or testing that the read tool cannot do?
-      message: Do not use `eval` to read or slice a file; use the `read` tool (with line selectors or query selectors) instead.
-    - tools:
-        - eval
-      suggestedTool: glob
-      pattern: \bglob\.i?glob\s*\(|\bos\.(?:walk|listdir|scandir)\s*\(|\.\s*(?:r?glob|iterdir)\s*\(|\bnew\s+Bun\.Glob\s*\(|\breaddir(?:Sync)?\s*\(
-      question: Is this code merely listing or walking directories to find file paths that the glob tool could find (rather than reading and analyzing or aggregating the contents of many files in bulk)?
-      message: Use the `glob` tool instead of listing or walking directories in `eval`.
-    - tools:
-        - eval
-      suggestedTool: write
-      pattern: (?:^|[^\w.])write\s*\(|\.\s*write_(?:text|bytes)\s*\(|(?:^|[^\w.])(?:io\.)?open\s*\([^()\n]*,\s*(?:mode\s*=\s*)?(?:["'][waxWAX][^"']*["']|["'][^"']*\+[^"']*["'])|\bBun\.write\s*\(|\b(?:writeFile|appendFile)(?:Sync)?\s*\(
-      question: Is this code writing or modifying text files in the project or workspace that should be written with the write or edit tool (rather than writing to an internal URL such as out://, local://, or agent://, generating binary/plot/image data, or creating an isolated temporary test fixture)?
-      message: Use the `write` or `edit` tool instead of writing or modifying workspace text files in `eval`.
 ttsr:
   repeatGap: 150
   repeatMode: after-gap
 tui:
-  textSizing: true
   reactions: false
+  textSizing: true
 update:
   auto: true
-spelling:
-  autocomplete: smollm
-compaction:
-  experimentalContextManagement: true
-  thresholdTokens: 500000
-# hideThinkingBlock: true
