@@ -66,12 +66,12 @@ Run the project's own checks before your first change and keep the results. Fix
 each true item at its cause, most severe first. A fix removes the wrong behavior
 callers see; logging or commenting on it is not a fix. When the cause is in
 shared code, fix it there rather than where the reviewer happened to look. For
-a behavior bug, write the test first and
-watch it fail, then fix it and watch it pass; correct any existing test that
-asserts the buggy behavior. Fix a failing check in the code, not in the CI
-config, unless the config itself is wrong; never re-run a job, and never skip,
-disable, or mask a check. Change nothing the review and the checks did not ask
-for; mention other problems instead.
+a behavior bug, write the test first and watch it fail, then fix it and watch
+it pass; correct any existing test that asserts the buggy behavior. Fix a
+failing check in the code, not in the CI config, unless the config itself is
+wrong; never re-run a job, and never skip, disable, or mask a check. Change
+nothing the review and the checks did not ask for; mention other problems
+instead.
 
 Run checks often enough that a failure points to one fix, re-run each failed CI
 command after its fix to confirm it passes locally, and re-run the project's
@@ -90,13 +90,13 @@ rm.
 
 ## Update GitHub
 
-Only after the local checks show no new failures against the baseline and you
-have read your own diff, so GitHub never shows a fix you had to take back. Use
-the `gh` CLI, not the `github` tool or `pr://` reads, which work in separate
-worktrees. Write each reply to a temporary file outside the repository and pass
-the file, so quotes in the text cannot break the shell command, and delete the
-files when you are done. Replies are read by the people on this pull request:
-write plain, complete sentences.
+Update GitHub only after the local checks show no new failures against the
+baseline and you have read your own diff, so GitHub never shows a fix you had
+to take back. Use the `gh` CLI, not the `github` tool or `pr://` reads, which
+work in separate worktrees. Write each reply to a temporary file outside the
+repository and pass the file, so quotes in the text cannot break the shell
+command, and delete the files when you are done. Replies are read by the
+people on this pull request: write plain, complete sentences.
 
 Reply and react only to the AI reviewers Codex (`chatgpt-codex-connector`),
 CodeRabbit (`coderabbitai`) and Graphite (`graphite-app`), and reply to people.

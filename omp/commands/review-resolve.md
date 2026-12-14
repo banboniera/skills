@@ -1,6 +1,6 @@
 ---
 description: Resolve review findings and fix confirmed issues.
-argument-hint: "[source or latest]"
+argument-hint: "[latest | <source>]"
 ---
 
 # Review resolve

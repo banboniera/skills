@@ -13,8 +13,8 @@ a repository, explain and stop. Work silently. Honor read-only requests.
 
 ## Find a counterexample
 
-Inspect every maintained file in the target. Trace inputs from
-real callers through the deciding branch to a visible result or side effect.
+Inspect every maintained file in the target. Trace inputs from real
+callers through the deciding branch to a visible result or side effect.
 Check errors, state transitions, authorization boundaries, concurrent
 operations, persistence and recovery. Examine what tests actually prove.
 Follow the same defect to other occurrences and affected callers in scope.
@@ -29,16 +29,17 @@ a reproduction that could affect data, consumers or another system.
 
 ## Act on the evidence
 
+Before fixing, group unresolved product choices, consumer breaks and other
+approval boundaries in `ask`. Include the trigger, observed and proposed
+outcomes, impacted consumers and a leave-unfixed option. A documented fix
+can still break a working client. Hold unanswered items; continue safe work.
+
 - **Proven:** the caller can reach the input, the expected behavior is
   supported, and the check fails for that reason. Fix the root cause.
 - **Suspected:** state the missing evidence and how to obtain it. Don't
   implement a speculative fix without explicit user approval.
 - **Disproved:** drop the candidate and any scratch reproduction.
 
-Before fixing, group unresolved product choices, consumer breaks and other
-approval boundaries in `ask`. Include the trigger, observed and proposed
-outcomes, impacted consumers and a leave-unfixed option. A documented fix
-can still break a working client. Hold unanswered items; continue safe work.
 Apply the same standard to new discoveries.
 
 ## Prove the result

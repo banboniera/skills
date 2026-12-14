@@ -162,9 +162,9 @@ panel.rate(candidate, requirement, outcome, claim_ids)
 print(panel.scorecard(candidate), panel.unresolved())
 ```
 
-Reject failures. Make recommendations conditional on unresolved
-requirements. Weigh preferences only among viable options. Stop when
-further evidence can't change the decision.
+Reject any candidate with a `fail` rating. Make recommendations conditional
+on unresolved requirements. Weigh preferences only among viable options.
+Stop when further evidence can't change the decision.
 
 Lead with the recommendation and rationale or the blocker. Cite sources
 and revisions, not internal IDs. Within the requested length, cover

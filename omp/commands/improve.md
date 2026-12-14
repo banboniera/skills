@@ -32,10 +32,10 @@ callers already get wrong results, report that defect separately for
 
 ## Prevent and demonstrate
 
-Only change risks serious enough to block release or cause a concrete
+Change only risks serious enough to block release or cause a concrete
 incident. Skip style, speculative abstractions and unreachable cases.
 Prefer removing the failure mode over adding defensive layers. Compare
-protection, complexity and operating cost against leaving it alone.
+protection, complexity and operating cost against leaving the risk alone.
 If nothing qualifies, report coverage and stop.
 
 Before edits, plan proof and preserve baseline evidence. Group gated

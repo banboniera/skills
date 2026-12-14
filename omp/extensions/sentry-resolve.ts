@@ -93,7 +93,9 @@ function searchSort(params: URLSearchParams): string {
 function searchQuery(params: URLSearchParams): string {
 	const environments = params.getAll("environment").filter((e) => e.trim())
 	if (environments.some((e) => ENVIRONMENT_SYNTAX.test(e)))
-		throw new Error("Unexpected environment name in the URL.")
+		throw new Error(
+			"An environment name in the URL contains whitespace, a comma, a bracket or a quote, which this command can't add to the search query.",
+		)
 	const query = params.get("query") ?? DEFAULTS.query
 	if (environments.length === 1)
 		return `${query} environment:${environments[0]}`

@@ -1,6 +1,6 @@
 ---
 description: Trim code comments and API descriptions without losing meaning.
-argument-hint: "<targets…>"
+argument-hint: "<path>..."
 ---
 
 # Trim comments

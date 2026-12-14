@@ -1,19 +1,20 @@
 ---
 description: Decide what to build or change without implementing it.
-argument-hint: "<decision or problem>"
+argument-hint: "{<decision> | <problem>}"
 ---
 
 # Design
 
 Decision: {{ args | tojson }}
 
-If empty, ask what to decide and stop. A quote request gets an estimate
-or the missing inputs only. Do not edit, prototype or start delivery.
-If the user explicitly requests implementation too, follow
-[/implement](implement.md) instead with the complete request. Resolve it
-in the project's `.omp/commands/` first, then `commands/` under
-`PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If unavailable, hold the
-build. Don't run two design passes.
+If the decision is empty, ask what to decide and stop. A quote request
+gets an estimate or the missing inputs only. Do not edit, prototype or
+start delivery.
+If the user explicitly requests implementation too, resolve
+[/implement](implement.md) in the project's `.omp/commands/` first, then
+`commands/` under `PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If
+unavailable, hold the build. Otherwise follow it instead with the complete
+request. Don't run two design passes.
 
 ## Decide
 

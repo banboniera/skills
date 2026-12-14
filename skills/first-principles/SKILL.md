@@ -48,15 +48,17 @@ conclusion it supports. A search snippet is a lead, not verification.
 
 Compare genuinely different mechanisms on the same cases. Include doing
 nothing, removing the need and the simplest viable alternative where they
-make sense. Reject violations of required behavior. Missing evidence is
-not a pass. Among viable choices, prefer the least complexity that meets
-the user's priorities.
+make sense. Reject any choice that violates required behavior. Missing
+evidence is not a pass. Among viable choices, prefer the least complexity
+that meets the user's priorities.
 
 Try to break the favorite. Which observable result would favor its closest
 rival? Check that first. Stop when further research is unlikely to change
 the choice. If a decisive fact remains unknown, give a conditional answer
 and the smallest check that would settle it. Ask only for a choice the
 user owns.
+
+## Report and hand off
 
 Lead with the recommendation, how it works, why the alternative loses and
 what would reverse the choice. Separate the best design from scratch from

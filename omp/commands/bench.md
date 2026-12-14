@@ -1,6 +1,6 @@
 ---
 description: Evaluate skill or harness changes.
-argument-hint: "<question, change to measure, or saved run directory>"
+argument-hint: "{<question> | <change> | <run-dir>}"
 ---
 
 # Bench
@@ -24,6 +24,9 @@ Define the decision and the action that would settle it. Loading a skill
 doesn't prove it worked. If isolation prevents the action, stop and propose
 a safe test.
 
+Get separate approvals for paid authors, the exact run receipt and budgets,
+and paid grading. Quotes and past approvals don't count.
+
 Follow the [trial procedure](../../bench/references/trials.md):
 
 - **Inspect:** check profiles, feasibility and graders offline. Stop there.
@@ -34,9 +37,6 @@ Follow the [trial procedure](../../bench/references/trials.md):
 - **Confirm:** for shared defaults, consequential changes or improvement
   claims, freeze the experiment before creating or opening independent cases.
   Label candidate-only freezes as legacy.
-
-Get separate approvals for paid authors, the exact run receipt and budgets,
-and paid grading. Quotes and past approvals don't count.
 
 ## Report
 

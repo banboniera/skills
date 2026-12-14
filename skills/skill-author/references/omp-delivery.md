@@ -12,9 +12,9 @@ checkout's `skills/` directory. A checkout alone doesn't install skills.
 
 Keep only `SKILL.md` and folders at the skill root: `references/` for detail,
 `scripts/` for helpers and `assets/` for data. Put a lone test beside the
-file it tests; use `tests/` only for several or where a loader would pick up
-the test, such as an OMP extensions folder. Resolve
-links from the containing file. Locate scripts in OMP bash with
+file it tests; use `tests/` only for several tests or where a loader would
+pick up the test, such as an OMP extensions folder. Resolve links from the
+containing file. Locate scripts in OMP bash with
 `realpath skill://<name>/scripts/<file>`.
 
 - **Discovery:** use a visible description. `globs` and `alwaysApply` don't

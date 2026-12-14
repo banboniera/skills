@@ -1,6 +1,6 @@
 ---
 description: Build and verify a requested outcome or a selected design.
-argument-hint: "[request or selected design]"
+argument-hint: "[<request> | <design>]"
 ---
 
 # Implement
@@ -8,8 +8,8 @@ argument-hint: "[request or selected design]"
 Request: {{ args | tojson }}
 
 Treat the arguments as one request. Without arguments, use the unambiguous
-selected design in this conversation. Otherwise ask what to implement and
-stop. Don't infer a selection from a list of options. A request only for a
+selected design in this conversation. Don't infer a selection from a list
+of options. Otherwise ask what to implement and stop. A request only for a
 decision, review or maintenance sweep belongs to the corresponding workflow;
 do not start a build for it.
 
@@ -43,8 +43,9 @@ straightforward local change. State which applies and why.
    checks, including failure paths.
 2. Request [Council](skill://council) artifact review of that revision.
    Resolve material objections against evidence. Record which work is clear,
-   held or already proved. No implementation tests, edits or implementers
-   for held work. A design discussion alone isn't plan review.
+   held or already proved. For held work, don't run implementation tests,
+   make edits or start implementers. A design discussion alone isn't plan
+   review.
 3. Reuse valid clearance on continuation. If requirements, risk or approach
    change, pause affected work, revise and review the uncovered changes.
    Limit review starts to three per delivery. Without required clearance,

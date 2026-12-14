@@ -1,6 +1,6 @@
 ---
 description: Design independently, compare after discussion, then deliver the best solution.
-argument-hint: "[task or additional constraints]"
+argument-hint: "[<task> | <constraints>]"
 ---
 
 # Best
@@ -16,10 +16,11 @@ advice-only request, recommend without building.
 
 Use [first principles](skill://first-principles). Default to independent
 mode: before inspecting the project, obtain a researched design, present
-it and stop for discussion. Keep the original distinct from later revisions.
-If the user also requires Council for this phase, resolve its independence
-and approval requirements before dispatch. If the user explicitly wants
-an in-context decision, skip the blind phase and compare directly.
+it and stop for discussion. Keep this original design distinct from later
+revisions. If the user also requires Council for this phase, resolve its
+independence and approval requirements before dispatch. If the user
+explicitly wants an in-context decision, skip the blind phase and compare
+directly.
 
 ## Compare when invited
 
@@ -44,9 +45,9 @@ Prove contracts are internal before relying on this grant. External breaks,
 destructive data operations, live changes and other repositories still
 require separate approval under the engineering rules.
 
-Read and follow [the implementation procedure](implement.md) from
-**Prepare delivery** onward with the selected design, scope and approvals.
-Resolve the active command in the project's `.omp/commands/` first, then
-`commands/` under `PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If it
-is unavailable, hold the build. Don't restart discovery. Include the
-research and comparison in the delivery report.
+Resolve the active [implementation procedure](implement.md) in the
+project's `.omp/commands/` first, then `commands/` under
+`PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If it is unavailable,
+hold the build. Otherwise read and follow it from **Prepare delivery**
+onward with the selected design, scope and approvals. Don't restart
+discovery. Include the research and comparison in the delivery report.

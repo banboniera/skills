@@ -1,6 +1,6 @@
 ---
 description: Simplify code without changing its behavior.
-argument-hint: "[paths…]"
+argument-hint: "[<path>...]"
 ---
 
 # Simplify
@@ -71,11 +71,11 @@ and for any behavior at risk that existing tests don't cover.
 
 ## Verify the result
 
-Compare the same maintenance task before and after the change. What can
-maintainers now understand or change with less tracing or coordination?
-Remove needless dependencies and indirection you introduced. Undo your
-edits if they offer no concrete benefit or merely shift complexity to
-callers, configuration or operations.
+Compare the same maintenance task before and after the change. Identify
+what maintainers can now understand or change with less tracing or
+coordination. Remove needless dependencies and indirection you introduced.
+Undo your edits if they offer no concrete benefit or merely shift
+complexity to callers, configuration or operations.
 
 Run required checks. Test through affected callers, including edge cases
 and failures. Never weaken tests. Fix regressions you introduced. If a
