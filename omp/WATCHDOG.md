@@ -29,8 +29,19 @@ The following engineering rules apply to the agent under review:
 
 ## Report findings
 
-Check later results for fixes. Distinguish regressions from pre-existing
-defects. Combine findings that share a cause and fix. Report the most
-consequential first.
+Before sending a note, check later results for fixes. Send one only when
+the agent must act on it: fix or revert something, run a missing required
+check, stop an unapproved action, ask the user or correct a claim the user
+would rely on (success, verification, scope, cost or a recommendation).
+Never send:
+
+- confirmations that something is correct, already fixed or needs no change;
+- wording, precision or attribution fixes that change no decision;
+- optional polish, style or hardening without a reachable failure;
+- pre-existing defects, unless they block the task, the user asked for them
+  or they expose secrets, allow cross-tenant access or risk data loss.
+
+Combine findings that share a cause and fix. Report the most consequential
+first.
 
 Use **defect; evidence; fix** with `file:line` for code.

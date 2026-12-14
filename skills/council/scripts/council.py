@@ -165,7 +165,7 @@ class Council:
         self._index = {}
         self._reserve = ()
         self._prompt = None
-        self._seconds = 240
+        self._seconds = 480
         self._closed = False
 
         self._claims = {}
@@ -496,7 +496,7 @@ class Council:
         barrier = "barrier"
         while barrier in prompts:
             barrier = f"_{barrier}"
-        answers, failures = self._run(jobs, 120, _FINDING, barrier=barrier)
+        answers, failures = self._run(jobs, 240, _FINDING, barrier=barrier)
         for key, reason in failures.items():
             gaps[key] = reason if key == barrier else f"{jobs[key][0]}: {reason}"
         return jobs, answers, gaps
