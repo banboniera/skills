@@ -31,13 +31,28 @@ project's roles, routes and test utilities.
 
 ## Edit without changing the contract
 
-Record the starting size. Walk through a task and its exception. Identify
-who acts, when, why, with what inputs and under whose authority. Preserve
-commands, flags, paths, limits, exceptions and entry points.
+Record the starting size. Walk through a task and its exception: who acts,
+when, why, with what inputs and under whose authority? Distinguish the
+requested improvement from accidental differences. Preserve commands,
+flags, paths, limits, exceptions and entry points unless the change is
+authorized. Get required approvals before acting.
 
-Clarify ownership and order. Merge matching triggers and procedures; split
-conflicting audiences or decisions. [Check callers](#move-or-retire) before
-moving or removing guidance.
+Clarify ownership and order. Merge matching triggers and procedures;
+split conflicting audiences or decisions. [Check callers](#move-or-retire)
+before moving or removing guidance.
+
+Choose a regression case based on what the edit could break:
+
+- **Narrow a filter:** check both what it should drop and the most
+  consequential exception it must still admit.
+- **Merge matching procedures or split audiences:** check that every
+  affected role still receives shared duties before acting.
+- **Reorder instructions:** check which actions each condition governs.
+  For example, does a finding discovered mid-task still need both proof
+  and approval?
+
+Stop cutting when the next cut would change a required decision.
+Check links to renamed headings. Report unrelated defects separately.
 
 ## Write for the decision
 
@@ -52,9 +67,6 @@ moving or removing guidance.
   emphasis.
 - **Resources:** keep routine tasks self-contained. Link optional details.
   Skip scaffolding, empty folders and duplicate policy.
-
-Replay the task and exception. Stop cutting when the decision would change.
-Check links to renamed headings. Report unrelated defects separately.
 
 ## Scripts
 
@@ -75,7 +87,8 @@ and recovery steps.
 
 ## Move or retire
 
-Use `/bench` for affected cases. Don't tailor checks or open sealed tasks.
+Use `/bench` for affected cases. Don't tailor acceptance checks to the
+proposed replacement or open sealed tasks.
 
 1. Search for filenames, headings, anchors, URIs, commands and distinctive
    wording. Check imports, worker allowlists, autoloads, installation links,

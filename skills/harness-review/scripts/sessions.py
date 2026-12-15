@@ -8,7 +8,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from session_facts import Evidence, Transcript, context, label
+from session_facts import SUMMARY_LEADS, Evidence, Transcript, context, label
 from session_sources import (
     agent_directory,
     decode,
@@ -84,28 +84,30 @@ def current_context():
     # Opt-in: use only session_init metadata and never add this run to the sample.
     current = os.environ.get("PI_SESSION_FILE")
     if not current:
-        return None
+        return {"status": "unset"}
     last = None
     try:
         journal = open_journal(Path(current))
     except FileNotFoundError:
-        return None
+        return {"status": "missing"}
     with journal as lines:
         for raw in lines:
             if (row := decode(raw)) and row["type"] == "session_init":
-                last = context(row)
-    return last
+                last = row
+    if last is None:
+        return {"status": "no_session_init"}
+    return {"status": "available", **context(last)}
 
 
 def audit(args):
-    evidence = Evidence()
+    evidence = Evidence(full=args.full)
     if args.locate:
         for path, _, _ in sources(args, evidence.coverage):
             if source_id(path) == args.locate:
                 return str(path)
         msg = "reference not found in scope"
         raise ValueError(msg)
-    report = inventory(args)
+    report = inventory(args) if args.full or args.inventory_only else {}
     if args.current:
         report["current_base"] = current_context()
     if args.inventory_only:
@@ -158,6 +160,11 @@ def main():
         help="include last session_init metadata from PI_SESSION_FILE",
     )
     output = cli.add_mutually_exclusive_group()
+    output.add_argument(
+        "--full",
+        action="store_true",
+        help=f"all leads, inventory, contexts, tools, loads and usage instead of top {SUMMARY_LEADS}",
+    )
     output.add_argument(
         "--inventory-only", action="store_true", help="skip historical journals"
     )

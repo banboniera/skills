@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 CONTEXT_NAMES = {"AGENTS.md", "CLAUDE.md"}
 PROVIDERS = {".omp", ".agent", ".agents", ".claude", ".codex", ".opencode"}
-RULE_SUFFIXES = {".md", ".mdc"}
+RULE_SUFFIXES = (".md", ".mdc")
 MARKDOWN_SUFFIXES = {".md", ".mdc", ".markdown"}
 SKIP_DIRS = {
     "node_modules",
@@ -158,7 +158,8 @@ def ancestors(start, boundary):
     )
 
 
-def project_files(root):
+def project_dirs(root):
+    """Yield (directory, filenames) for the pruned project walk."""
     for directory, dirs, filenames in os.walk(root):
         parent = Path(directory)
         dirs[:] = [
@@ -169,7 +170,7 @@ def project_files(root):
             and (not name.startswith(".") or name in WALK_DOT_DIRS)
             and not name.startswith("fixture-")
         ]
-        yield from (parent / filename for filename in filenames)
+        yield parent, filenames
 
 
 def extra_context(config):
@@ -339,18 +340,19 @@ class Audit:
         )
         roots.extend((self.home / ".agent", self.home / ".agents", self.root))
         for base in roots:
+            local = base.is_relative_to(self.root)
             for path in sorted((base / "rules").glob("*")):
                 if path.suffix not in RULE_SUFFIXES or not self.enabled(path):
                     continue
                 if (
                     path.stem not in self.rules
-                    and base.is_relative_to(self.root)
+                    and local
                     and base not in (self.root, self.profile)
                     and self.is_sticky_rule(path)
                 ):
                     self.always.add(path)
                 self.rules.setdefault(path.stem, path)
-                if base.is_relative_to(self.root):
+                if local:
                     self.guidance.add(path)
         for base in (self.profile, self.agent):
             if self.nonempty(user_sticky := base / "RULES.md"):
@@ -422,10 +424,12 @@ class Audit:
         return key
 
     def add_skill(self, path):
-        for doc in project_files(path.parent):
-            if doc.suffix == ".md" and doc.is_file():
-                self.guidance.add(doc)
-                self.bundles[doc] = path
+        for parent, filenames in project_dirs(path.parent):
+            for filename in filenames:
+                doc = parent / filename
+                if doc.suffix == ".md" and doc.is_file():
+                    self.guidance.add(doc)
+                    self.bundles[doc] = path
 
     def local_skill(self, path):
         if path in self.bundles or not path.is_file():
@@ -450,7 +454,6 @@ class Audit:
         self.skill_catalog()
         for path in files:
             parent = path.parent
-            self.filenames.add(path.name)
             if path.name == "SKILL.md":
                 self.local_skill(path)
             if (
@@ -471,7 +474,10 @@ class Audit:
                 self.guidance.add(path)
         self.guidance.update(self.always)
 
-    def repo_path(self, text, source):
+    def repo_path(self, text, source, *, portable):
+        # Portable guidance often names config files in the consumer's checkout.
+        if portable and ("/" not in text or text.startswith(".omp/")):
+            return None
         name = PATH_SUFFIX.sub("", text)
         if (
             not PATH_TOKEN.fullmatch(name)
@@ -480,13 +486,6 @@ class Audit:
         ):
             return None
         if name in self.filenames:
-            return None
-        # Portable guidance often names config files in the consumer's checkout.
-        if ("/" not in name or name.startswith(".omp/")) and (
-            source in self.bundles
-            or source.is_relative_to(self.profile)
-            or source.parent == self.bench
-        ):
             return None
         root_entry = name.split("/", 1)[0]
         if (
@@ -563,7 +562,7 @@ class Audit:
             return target
         return None
 
-    def link_leads(self, path, line, wrapped):
+    def link_leads(self, path, line):
         prose = CODE.sub("`", line)
         links = LINK.findall(prose)
         if definition := LINK_DEF.match(prose):
@@ -586,33 +585,44 @@ class Audit:
                 and unquote(fragment) not in self.anchors_for(found)
             ):
                 yield "dangling-anchor", link
+
+    def heading_leads(self, path, number, line):
+        lines = self.doc(path).lines
+        following = lines[number].strip() if number < len(lines) else ""
+        wrapped = (
+            f"{line} {following}" if following and following[0].islower() else line
+        )
         for match in PROSE_HEADING.finditer(wrapped):
             if match.start() < len(line):
                 heading, name = slug(match[1] or match[2]), match[3]
                 if heading not in self.anchors_for(self.local_path(name, path)):
                     yield "dangling-anchor", f"{name}#{heading}"
 
-    def references(self, path, number, line, wrapped):
+    def references(self, path, number, line, *, portable):
         for token in self.missing_imports.get((path, number), ()):
             yield "dangling-path", token
-        yield from self.uri_leads(line)
-        yield from self.link_leads(path, line, wrapped)
-        for match in CODE.finditer(line):
-            if repo_path := self.repo_path(match[2], path):
-                yield "dangling-path", repo_path
+        if "://" in line:
+            yield from self.uri_leads(line)
+        if "]" in line:
+            yield from self.link_leads(path, line)
+        if "the" in line.lower():
+            yield from self.heading_leads(path, number, line)
+        if "`" in line:
+            for match in CODE.finditer(line):
+                if repo_path := self.repo_path(match[2], path, portable=portable):
+                    yield "dangling-path", repo_path
 
     def guidance_leads(self, path):
         document = self.doc(path)
+        portable = (
+            path in self.bundles
+            or path.is_relative_to(self.profile)
+            or path.parent == self.bench
+        )
         for number, source in document.prose:
             if not (line := source.strip()):
                 continue
-            following = (
-                document.lines[number].strip() if number < len(document.lines) else ""
-            )
-            wrapped = (
-                f"{line} {following}" if following and following[0].islower() else line
-            )
-            for kind, target in self.references(path, number, line, wrapped):
+            for kind, target in self.references(path, number, line, portable=portable):
                 yield {"line": number, "kind": kind, "text": line, "target": target}
 
     def skill_root_leads(self):
@@ -659,51 +669,92 @@ class Audit:
                         },
                     )
 
-    def report(self):
+    def report(self, selected=None):
         self.context()
-        self.catalog(project_files(self.root))
-        result = []
-        for path in self.guidance:
+        files = []
+        for parent, filenames in project_dirs(self.root):
+            # Bare references can name any file, not just guidance.
+            self.filenames.update(filenames)
+            files.extend(
+                parent / name for name in filenames if name.endswith(RULE_SUFFIXES)
+            )
+        self.catalog(files)
+        paths = self.guidance
+        if selected is not None:
+            paths = paths.intersection(self.root / name for name in selected)
+        entries = {}
+        for path in paths:
             leads = list(self.guidance_leads(path))
-            entry = {"path": self.display(path), "leads": leads}
+            if selected is None and not leads and path not in self.always:
+                continue
+            name = self.display(path)
+            entry = {"path": name, "leads": leads}
             if path in self.always:
                 doc = self.doc(path)
                 entry["size"] = {"lines": len(doc.lines), "bytes": doc.size}
-            if leads or "size" in entry:
-                result.append(entry)
-        entries = {entry["path"]: entry for entry in result}
+            entries[name] = entry
         for path, lead in self.skill_root_leads():
+            if selected is not None and path not in selected:
+                continue
             entry = entries.setdefault(path, {"path": path, "leads": []})
             entry["leads"].insert(0, lead)
         return sorted(entries.values(), key=lambda entry: entry["path"])
 
 
 HELP = """\
-Scope: project guidance only. The root is the session directory; inside a
-checkout, the whole checkout is scanned, including a source profile in omp/
-and bench/references/. Build, vendor, cache, fixtures and .omp/evals directories
-are skipped by the walk. It follows directory symlinks only for known roots.
+Scope
+The audit checks only project guidance. It scans the session directory or,
+inside a checkout, the whole checkout, including the source profile in omp/
+and guidance in bench/references/.
+The walk skips build, vendor, cache, fixtures and .omp/evals directories.
+It follows directory symlinks only for known roots.
+The audit never modifies files, executes guidance or calls models.
 
-Sizes: raw lines/bytes of always-loaded files: one conventional context file per
-ancestor depth, project contextFiles.extra lists and local @ imports, the nearest
-nonempty .omp's RULES.md, and untriggered rules with literal alwaysApply: true.
-This is static discovery, not effective omp config; provider overrides, plugins,
-profile overlays and containment dedup can differ.
+File selection
+Use --files to report only selected files, including those with no leads.
+The audit still resolves references against the full catalog.
+Missing or unscanned paths are errors.
+Omit --files to check other files for broken references to a changed target.
 
-Leads: dangling local Markdown fragments and named sections, file-like @ imports
-in selected context (five hops), literal backticked paths, and skill:// or rule://
-targets missing from conventional project/user stores. Skill aliases are estimated
-from differing copies; checkout skills/ takes precedence. No live lookup.
-External links, globs, API routes, fenced examples, backticked parent-relative
-paths and backticked bare filenames or .omp/ paths in portable guidance
-are skipped. Use links for exact local file checks.
-Project skills: check layout, simple frontmatter, body and resource links.
-Line 0 marks a layout lead, including files beside SKILL.md. This is not a
-YAML validator. Confirm discovery in the intended environment.
+Context sizes
+Raw line and byte counts cover files identified as always loaded:
+  - One conventional context file per ancestor level
+  - Project contextFiles.extra lists and local @ imports
+  - RULES.md in the nearest nonempty .omp directory
+  - Untriggered rules with literal alwaysApply: true
+Static discovery may differ from the effective omp configuration because of
+provider overrides, plugins, profile overlays or containment deduplication.
 
-Leads are not verdicts. Exit 0 even when leads exist; usage or tool failures are
-nonzero. No files are modified, no guidance is executed, no models are called.
+Reference leads
+The audit checks for broken references in:
+  - Local Markdown links, fragments and named sections
+  - File-like @ imports in selected context (up to five hops)
+  - Literal backticked paths
+  - skill:// and rule:// references to conventional project and user stores
+The audit makes no live lookups. It estimates skill aliases from differing
+copies. The checkout's skills/ directory takes precedence.
+
+The audit skips external links, globs, API routes, fenced examples and
+backticked parent-relative paths. In portable guidance, it also skips
+backticked bare filenames and backticked .omp/ paths.
+Use links for exact local file checks.
+
+Project skills
+The audit checks layout, simple frontmatter, body and resource links.
+It does not validate YAML. Line 0 marks a layout lead, including files
+beside SKILL.md. Confirm discovery in the intended environment.
+
+Exit status
+Leads are not verdicts. Exit 0 even with leads; nonzero on usage or tool errors.
 """
+
+
+def checkout_path(value):
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        msg = f"expected a checkout-relative path without '..': {value}"
+        raise argparse.ArgumentTypeError(msg)
+    return str(path)
 
 
 def main():
@@ -723,12 +774,25 @@ def main():
         action="store_true",
         help="emit a JSON object with root and per-file sizes/leads",
     )
+    parser.add_argument(
+        "--files",
+        nargs="+",
+        action="extend",
+        type=checkout_path,
+        metavar="PATH",
+        help="report exact checkout-relative guidance paths, including clean files",
+    )
     args = parser.parse_args()
     root = args.root.expanduser().resolve()
     if not root.is_dir():
         parser.error(f"not a directory: {root}")
     audit = Audit(root)
-    files = audit.report()
+    selected = set(args.files) if args.files else None
+    files = audit.report(selected)
+    if selected:
+        missing = selected.difference(entry["path"] for entry in files)
+        if missing:
+            parser.error("not scanned: " + ", ".join(sorted(missing)))
     if args.json:
         print(json.dumps({"root": str(audit.root), "files": files}, indent=2))
         return
@@ -736,6 +800,8 @@ def main():
     for entry in files:
         size = entry.get("size")
         suffix = f" ({size['lines']} lines, {size['bytes']} bytes)" if size else ""
+        if selected and not entry["leads"]:
+            suffix += " (no leads)"
         print(f"\n{entry['path']}{suffix}")
         for lead in entry["leads"]:
             target = f" → {lead['target']}" if "target" in lead else ""

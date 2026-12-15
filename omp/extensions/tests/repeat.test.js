@@ -50,6 +50,7 @@ function session() {
 }
 
 const defaultLimit = 10
+const readOnly = /read-only/iu
 
 describe("/repeat [N] instruction", () => {
 	it("keeps the whole goal intact and stops after ten unmet passes", async () => {
@@ -76,7 +77,7 @@ describe("/repeat [N] instruction", () => {
 		assert.ok(run.prompts[0].includes(goal))
 		const next = run.stop("Pass 1/3 unmet: two broken links remain")
 		assert.ok(next.reason.includes(goal))
-		assert.equal(run.stop("All links passed."), undefined)
+		assert.equal(run.stop("Pass 2/3 done: all links passed"), undefined)
 		assert.deepEqual(run.notices, [])
 	})
 	it("enforces a one-pass limit even if the goal is unmet", async () => {
@@ -101,6 +102,66 @@ describe("/repeat [N] instruction", () => {
 	})
 })
 
+describe("/repeat convergence", () => {
+	it("requires a fresh clean pass after simplifying, even if checks pass", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.emit("tool_result", { input: {}, isError: false, toolName: "edit" })
+		const next = run.stop("Pass 1/3 done: removed duplicate logic, tests green")
+		assert.equal(next.decision, "block")
+		assert.ok(next.reason.includes("Pass 2/3"))
+		run.emit("tool_result", {
+			input: { path: "agent://peer" },
+			isError: false,
+			toolName: "write",
+		})
+		assert.equal(
+			run.stop("Pass 2/3 done: only cosmetic changes remain"),
+			undefined,
+		)
+		assert.deepEqual(run.notices, [])
+	})
+	it("recovers a missing verdict without spending a work pass", async () => {
+		const run = session()
+		await run.start("2 improve readability")
+		const review = run.stop("Removed two wrappers. All checks passed.")
+		assert.equal(review.decision, "block")
+		assert.match(review.reason, readOnly)
+		assert.deepEqual(run.emit("session.compacting", { sessionId: "main" }), {
+			context: [review.reason],
+		})
+		const next = run.stop("Pass 1/2 unmet: simplified two call sites")
+		assert.ok(next.reason.includes("Pass 2/2"))
+		assert.equal(run.stop("Pass 2/2 done: no worthwhile changes"), undefined)
+		assert.deepEqual(run.notices, [])
+	})
+	it("stops a blocked pass even after edits", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.emit("tool_result", { input: {}, isError: false, toolName: "edit" })
+		assert.equal(run.stop("Pass 1/3 blocked: approval needed"), undefined)
+		assert.deepEqual(run.notices, [])
+	})
+	it("allows an objective goal to finish in the pass that fixes it", async () => {
+		const run = session()
+		await run.start("3 Fix the failing test")
+		run.emit("tool_result", { input: {}, isError: false, toolName: "edit" })
+		assert.equal(run.stop("Pass 1/3 done: test passed"), undefined)
+		assert.deepEqual(run.notices, [])
+	})
+	it("respects the ceiling even after a productive last pass", async () => {
+		const run = session()
+		await run.start("1 simplify the parser")
+		run.emit("tool_result", {
+			input: { path: "parser.ts" },
+			isError: false,
+			toolName: "write",
+		})
+		assert.equal(run.stop("Pass 1/1 done: merged duplicate parsers"), undefined)
+		assert.equal(run.notices.length, 1)
+	})
+})
+
 describe("/repeat boundaries", () => {
 	for (const args of [
 		"",
@@ -120,16 +181,18 @@ describe("/repeat boundaries", () => {
 		})
 	}
 	for (const text of [
-		"Already green: all tests passed before edits.",
-		"Blocked: test data unavailable.",
+		"Summary without a verdict.",
+		"Pass 1/3 done:",
 		"Pass 1/3 unmet: ",
 		"Pass 2/3 unmet: stale result",
 		"Pass 1/3 unmet: one failure\nStop.",
 	]) {
-		it(`does not repeat on '${text}'`, async () => {
+		it(`requests at most one read-only correction for '${text}'`, async () => {
 			const run = session()
 			await run.start("3 Fix failures")
+			assert.match(run.stop(text).reason, readOnly)
 			assert.equal(run.stop(text), undefined)
+			assert.equal(run.notices.length, 1)
 			assert.equal(run.stop("Pass 1/3 unmet: one failure"), undefined)
 		})
 	}

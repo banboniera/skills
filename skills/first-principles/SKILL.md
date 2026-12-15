@@ -8,65 +8,88 @@ description: "Use to choose the best approach to an open design problem, rethink
 Decide what would solve the problem before deciding what to keep.
 A request for advice is not permission to build.
 
-**Independent design:** if the user wants a fresh solution before comparison,
-asks to work from scratch, or withholds the current approach, follow
-[independent research](references/independent.md) **before project discovery**.
-Otherwise work in context. A request to compare existing options is not a
-request to hide them.
+## Choose the research mode
+
+- If the user wants a fresh solution before comparison, asks to work from
+  scratch, or withholds the current approach, follow
+  [independent research](references/independent.md) **before project discovery**.
+- Otherwise, work in context, including when comparing existing options.
 
 ## Derive the requirements
 
+Respect explicit choices. Don't choose a technology yet.
+
 State who needs what outcome. Pick an ordinary case and a difficult case
-that a superficially correct solution could get wrong. What would an
-observer have to see in each? Separate non-negotiable behavior from
-preferences, proposed mechanisms and assumptions. Respect explicit choices.
+that a seemingly correct solution could mishandle. For each, identify
+what an observer must see to confirm success.
 
-For each apparent necessity, ask what would break without it. Derive the
-information, guarantees and actions needed to prevent that failure. Could
-removing a step or changing who owns a decision eliminate the problem?
-Don't choose a technology yet.
+Separate required behavior from preferences, proposed mechanisms and
+assumptions.
 
-For example, a retried send must not duplicate a message, but two intentional
-sends of identical text must both arrive. Text alone cannot distinguish
-those cases. The requirement is to distinguish intent, not to install a cache.
+For each apparent requirement, ask what would break without it. Identify
+the information, guarantees and actions needed to prevent that failure.
+Could removing a step or changing who decides eliminate the problem?
+
+For example, retrying a send must not duplicate a message, but two
+intentional sends of the same text must both arrive. The system must
+distinguish a retry from a new send, which text alone can't do.
+A cache is a proposed mechanism, not a requirement.
 
 ## Research what could change the choice
 
-In context, trace actual consumers, contracts and failure cases. Treat the
-implementation as evidence of behavior, not proof that the behavior is
-required. Don't reopen a settled decision without a conflicting fact.
+When working in context, trace actual consumers, contracts and failure
+cases. Treat the implementation as evidence of current behavior, not
+proof of required behavior. Don't reopen a settled decision unless a
+fact contradicts it.
 
-Search by outcome and constraint before searching by product. For an open
-design, examine the public web, relevant official documentation and real
-implementations. Check guarantees at the applicable version. Follow a
-concrete call into the deciding branch, its tests or a reported failure.
+Search by outcome and constraint before searching by product. A search
+snippet is a lead, not verification.
+
+For an open design, examine the public web, relevant official
+documentation and real implementations. Check guarantees for the
+applicable version. Trace a concrete call to the branch that determines
+the result, its tests or a reported failure.
+
 What conditions explain the choice? Do they hold here? Seek a contrasting
 case where the same approach loses. Cite the source and revision beside the
-conclusion it supports. A search snippet is a lead, not verification.
+conclusion it supports.
 
-## Choose and challenge
+## Compare options
 
-Compare genuinely different mechanisms on the same cases. Include doing
-nothing, removing the need and the simplest viable alternative where they
-make sense. Reject any choice that violates required behavior. Missing
-evidence is not a pass. Among viable choices, prefer the least complexity
+Compare genuinely different mechanisms on the same cases. Where relevant,
+include doing nothing, eliminating the need and the simplest viable option.
+
+Reject any option that violates required behavior. Don't treat missing
+evidence as proof that an option works. Prefer the simplest viable option
 that meets the user's priorities.
 
-Try to break the favorite. Which observable result would favor its closest
-rival? Check that first. Stop when further research is unlikely to change
-the choice. If a decisive fact remains unknown, give a conditional answer
-and the smallest check that would settle it. Ask only for a choice the
-user owns.
+## Challenge the leading option
 
-## Report and hand off
+What observable result would favor the closest rival? Check that first.
+Stop when further research is unlikely to change the choice.
+
+If a decisive fact remains unknown, give a conditional answer and the
+smallest check that would settle it. Ask the user only for decisions
+that are theirs to make.
+
+## Recommend a design and assess whether to switch
+
+Distinguish two questions:
+
+- What would you design from scratch?
+- Is it worth switching? Account for transition cost and risk unless
+  waived. Keep the existing solution when it wins.
 
 Lead with the recommendation, how it works, why the alternative loses and
-what would reverse the choice. Separate the best design from scratch from
-whether changing is worth it. Account for transition cost and risk unless
-waived. Keep the existing solution when it wins.
+what would reverse the choice.
 
-For advice, stop. For a requested build, carry the chosen behavior and its
-acceptance cases into implementation. Preserve required approvals, capture
-any baseline before edits, migrate affected callers and verify through them.
-If a discovery invalidates the decision, pause affected work and explain
-what changed before proceeding.
+If the user asked only for advice, stop here.
+
+## Hand off a requested build
+
+Preserve required approvals. If new information invalidates the decision,
+pause affected work and explain what changed before proceeding.
+
+Carry the chosen behavior and acceptance cases into implementation.
+Capture any baseline before editing. Migrate affected callers and verify
+the behavior through them.

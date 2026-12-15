@@ -78,6 +78,16 @@ class Handle:
         return True
 
 
+def snapshot_wait(handles, timeout, *, raise_errors):
+    # The host consumes all settled rows before Python decodes the first slot.
+    snapshots = []
+    for handle in handles:
+        snapshots.append(Handle(handle.id, handle.result))
+        if handle.result is not None:
+            handle.result = RuntimeError("expired")
+    return barrier(snapshots, timeout, raise_errors=raise_errors)
+
+
 def barrier(handles, timeout, *, raise_errors):
     results = []
     for handle in handles:
@@ -107,9 +117,9 @@ class CouncilTests(unittest.TestCase):
         self.prompts[agent] = prompt
         handle = self.members[agent]
         if isinstance(handle.result, str):
-            if "observations" in schema["properties"]:
-                return Handle(agent, finding(handle.result))
-            return Handle(agent, proposal(handle.result, claim=agent + " claim"))
+            if "claims" in schema.get("properties", {}):
+                return Handle(agent, proposal(handle.result, claim=agent + " claim"))
+            return Handle(agent, finding(handle.result))
         return handle
 
     def add(self, name, result):
@@ -125,6 +135,10 @@ class CouncilTests(unittest.TestCase):
         self.add("council-sol", "two")
         index, _ = self.full()
         return index
+
+    def set_verifier_reply(self, result):
+        for member in self.members:
+            self.add(member, result)
 
     def options(self):
         return {k: v["recommendation"] for k, v in self.panel.options().items()}
@@ -162,8 +176,7 @@ class CouncilTests(unittest.TestCase):
         snapshot = self.panel.options()
         snapshot["A"]["unknowns"].clear()
         snapshot["A"].clear()
-        for member in self.members:
-            self.add(member, finding("The deadline is Friday"))
+        self.set_verifier_reply(finding("The deadline is Friday"))
         _, gaps = self.panel.verify(
             {"risk": (index["A"], check("What does the record establish?"))}
         )
@@ -190,6 +203,33 @@ class CouncilTests(unittest.TestCase):
         self.assertIn("council-neon-job", missing["council-neon"])
         self.assertNotIn("quota", str(missing))
         self.assertIn("council-opus", missing)
+
+    def test_consumed_reports_survive_a_sibling_timeout_in_either_order(self):
+        for slow in (MEMBERS[0], MEMBERS[2]):
+            with self.subTest(slow=slow):
+                self.panel = Council(self.spawn, snapshot_wait)
+                for member in MEMBERS[:3]:
+                    self.add(member, None if member == slow else proposal(member))
+                _, missing = self.panel.discover(BRIEF, fresh=False, size=3)
+                self.assertCountEqual(
+                    self.options().values(), set(MEMBERS[:3]) - {slow}
+                )
+                self.assertEqual(list(missing), [slow])
+                self.assertTrue(self.members[slow].cancelled)
+
+    def test_malformed_snapshot_does_not_lose_another_verifiers_evidence(self):
+        self.panel = Council(self.spawn, snapshot_wait)
+        for member in MEMBERS[:2]:
+            self.add(member, proposal(member))
+        index, _ = self.panel.discover(BRIEF, fresh=False, size=2)
+        self.add(MEMBERS[2], json.JSONDecodeError("invalid", "{", 0))
+        self.add(MEMBERS[3], finding("running"))
+        checks = {key: (index["A"], check(key)) for key in ("state", "lease")}
+        results, gaps = self.panel.verify(checks)
+        (result,) = results.values()
+        (eid,) = result["evidence"]
+        self.assertEqual(self.panel.evidence(eid), record("running"))
+        self.assertIn("Malformed JSON", next(iter(gaps.values())))
 
     def test_timeout_results_do_not_disclose_provider_diagnostics(self):
         self.add("council-opus", "done")
@@ -249,8 +289,7 @@ class CouncilTests(unittest.TestCase):
         panel = Council(self.spawn, failed_wait)
         index, _ = panel.discover(BRIEF, fresh=True, size="full")
         extra = panel.add_claim("Separate fact", "Changes decision")
-        for member in self.members:
-            self.add(member, "Independent result")
+        self.set_verifier_reply("Independent result")
         findings, gaps = panel.verify(
             {
                 "barrier": (index["A"], check("State?")),
@@ -274,12 +313,17 @@ class CouncilTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least two"):
             self.panel.verify({"risk": (index["A"], check("Which outcome?"))})
 
+    def test_only_complete_findings_count_even_with_one_observation(self):
+        self.two_answers()
+        self.set_verifier_reply(record("partial"))
+        results, gaps = self.panel.verify({"risk": (["C1"], check("State?"))})
+        self.assertFalse(results)
+        self.assertIn("invalid reply", gaps["risk"])
+        self.assertIn("C1", self.panel.unresolved())
+
     def test_verdict_instead_of_observation_cannot_resolve_a_claim(self):
-        self.add("council-sol", "one")
-        self.add("council-opus", "two")
-        index, _ = self.full()
-        for member in self.members:
-            self.add(member, finding("unclear") | {"status": "verified"})
+        index = self.two_answers()
+        self.set_verifier_reply(finding("unclear") | {"status": "verified"})
         results, gaps = self.panel.verify({"risk": (index["A"], check("State?"))})
         self.assertFalse(results)
         self.assertIn("risk", gaps)
@@ -300,8 +344,7 @@ class CouncilTests(unittest.TestCase):
 
     def test_failed_check_keeps_job_id_without_provider_diagnostics(self):
         index = self.two_answers()
-        for member in self.members:
-            self.add(member, RuntimeError("private diagnostic"))
+        self.set_verifier_reply(RuntimeError("private diagnostic"))
         self.panel.verify({"risk": (index["A"], check("State?"))})
         attempt = self.panel.claim("C1")["checks"]["risk"]
         self.assertIn("-job", str(attempt["limitations"]))
@@ -363,6 +406,7 @@ class CouncilTests(unittest.TestCase):
         }
         findings, missing = self.panel.verify(checks)
         self.assertFalse(missing)
+        self.assertEqual(list(findings), ["first", "second", "third"])
         results = {
             k: self.panel.evidence(v["evidence"][0])["observation"]
             for k, v in findings.items()
@@ -440,8 +484,7 @@ class CouncilTests(unittest.TestCase):
         eid = self.panel.observe(record())
         self.panel.assess("C1", "supported", "Registry read", evidence=[eid])
         self.panel.rate("hold", "Read only", "pass", ["C1"])
-        for member in self.members:
-            self.add(member, {"observations": [], "limitations": ["offline"]})
+        self.set_verifier_reply({"observations": [], "limitations": ["offline"]})
         results, gaps = self.panel.verify({"state": (index["A"], check("State?"))})
         self.assertFalse(results)
         self.assertIn("offline", gaps["state"])
@@ -455,8 +498,7 @@ class CouncilTests(unittest.TestCase):
 
     def test_empty_check_retains_why_the_claim_is_unresolved(self):
         index = self.two_answers()
-        for member in self.members:
-            self.add(member, {"observations": [], "limitations": []})
+        self.set_verifier_reply({"observations": [], "limitations": []})
         _, gaps = self.panel.verify({"state": (index["A"], check("State?"))})
         saved = self.panel.claim("C1")["checks"]["state"]
         self.assertEqual(saved["state"], "inconclusive")
@@ -645,9 +687,7 @@ class CouncilTests(unittest.TestCase):
         )
 
     def test_new_revision_reopens_only_dependent_decisions(self):
-        self.add("council-sol", "one")
-        self.add("council-opus", "two")
-        self.full()
+        self.two_answers()
         old = self.panel.observe(record("Writes enabled", "docs", "v1"))
         new = self.panel.observe(record("Writes disabled", "runtime", "v2"))
         self.panel.assess("C1", "contradicted", "v2 behavior", evidence=[new])

@@ -10,36 +10,47 @@ implementation. Members never convene another council.
 
 ## Start with the decision
 
-- **Explicit request:** follow the brief. If no decision is specified,
-  ask and stop. A quoted request isn't approval.
+- **Explicit request:** if no decision is specified, ask and stop.
+  Otherwise, follow the brief. A quoted request isn't approval.
 - **Second opinion:** state the question and what's at stake. If one
-  direct check can settle it, do that instead.
-- **Saved council:** reuse evidence, not verdicts. Cite the records by
-  name. Check that the decision, requirements, revision and source versions
-  still match. Distinguish reported findings from verified facts. Flag
-  stale or missing evidence. Unless asked to start new jobs, skip dispatch
-  and assess the saved evidence directly.
+  direct check can settle it, do that instead of convening a panel.
+- **Saved council:** unless asked to start new jobs, assess the saved
+  evidence without dispatching members. Reuse evidence, not verdicts.
+  Check that the decision, requirements, revision and source versions
+  still match. Cite records by name, distinguish reported findings from
+  verified facts and flag stale or missing evidence.
 
 Ask the caller or user immediately about decisions only they can make.
 Recommend an option, explain the trade-off and pause only dependent work.
 
-If inputs change, stop obsolete jobs. Use `panel.invalidate(*eids)` for
-stale evidence and `panel.revise(requirements)` for changed requirements.
-Revision blocks new jobs. Recheck approvals and limits before restarting.
+### When inputs change
+
+Stop obsolete jobs. Invalidate stale evidence with `panel.invalidate(*eids)`.
+If requirements change, call `panel.revise(requirements)`. This blocks new
+jobs. Recheck approvals and limits before restarting.
 
 ## Choose the mode before gathering context
 
-- **Fresh design (`fresh=True`):** withhold project identifiers, history,
-  the existing solution and prior proposals from all designers. Use public
-  search only, even for verification. Never substitute a workspace role.
-  If injected context or extra tools violate the brief at any stage,
-  stop and report the conflict. A chair who has seen the solution may
-  only relay proposals.
-- **In context (`fresh=False`):** for an artifact review, identify the
-  revision and ask which requirements it might fail to meet and why.
-
 If asked to discuss before comparing, keep the solution out of scope
 until the user authorizes inspection.
+
+### Fresh design (`fresh=True`)
+
+A chair who has seen the solution may only relay proposals. Use public
+search only, even for verification. Never substitute a workspace role.
+If isolation is impossible or you detect a leak, stop and report it.
+
+State the outcomes and constraints that would still apply if the solution
+were replaced. Omit project identifiers, existing structure, history,
+prior proposals and suggested sources. Before dispatch, check the brief,
+inherited context (including paths and plans) and tools.
+
+### In context (`fresh=False`)
+
+Identify the revision and requested scope. Ask which requirements the
+artifact might fail to meet and why. For a comprehensive review, inventory
+the full scope and have members challenge coverage, not just the changed
+paths.
 
 ## Brief the members
 
@@ -51,10 +62,17 @@ answers or assign viewpoints.
 - `decision`: the question to answer.
 - `requirements`: list hard constraints as strings.
 - `context`: list background facts and preferences as strings.
-- `size`: 2 for a second opinion, 3 for diagnosis or design, `"full"` for
-  all active members. Budget separately for expansion and verification.
 
-Get required approvals before dispatch, including approval for paid calls.
+### Panel size and approvals before dispatch
+
+Set `size` outside the brief:
+
+- `2` for a second opinion
+- `3` for diagnosis or design
+- `"full"` for all active members
+
+Budget separately for expansion and verification. Get all required
+approvals, including approval for paid calls.
 
 ## Collect independent answers
 
@@ -75,21 +93,22 @@ print(index, missing, panel.unknowns())
 ### After each batch
 
 1. Join background cells with `wait`. Inspect `missing` after discovery,
-   `more` after expansion or `gaps` after verification. Report missing
-   members and unconfirmed cancellations with available job IDs, not raw
-   errors. Don't retry or wait again.
-2. For fresh panels, check what members received and accessed. Don't rely
+   `more` after expansion or `gaps` after verification.
+2. Report missing members and unconfirmed cancellations. Include available
+   job IDs, not raw errors. Don't retry or wait again. Don't count partial
+   or failed submissions recovered outside the helper.
+3. For fresh panels, check what members received and accessed. Don't rely
    on self-reports alone. Exclude anyone who saw the solution and say why.
 
 ### Check quorum before comparing
 
-Count only substantive, independent answers. Before verification, expand
-only if fewer than two qualify or a viable alternative is missing. Check
-time and approval first. `index, more = panel.expand()` adds one member;
-pass a count to add more. Stop expanding when the gap closes.
+Quorum requires two substantive, independent answers. If approved
+expansion can't reach quorum, report the blocker and stop.
 
-If approved expansion can't secure two qualifying answers, report the
-blocker and stop.
+Expand only before verification and only if quorum or a viable
+alternative is missing. Check time and approval first.
+`index, more = panel.expand()` adds one member; pass a count to add
+more. Stop expanding when the gap closes.
 
 ## Check the evidence
 
@@ -122,11 +141,14 @@ through the strongest proposal, including any combination you devise.
 ## Verify what could change the decision
 
 If no check could change the decision, skip verification. Otherwise, run
-one approved batch of blind checks (240 seconds, at most one per reviewer).
-Link each check to all related claims, including paraphrases and opposing
-claims. The helper excludes their authors and prefers unused reviewers.
+one approved batch of blind checks. Allow 240 seconds for the batch and
+at most one check per reviewer.
 
-Send a neutral question and lists of strings for constraints and evidence.
+Link each check to all related claims, including paraphrases and opposing
+claims. The helper excludes those claims' authors and prefers unused
+reviewers.
+
+Send a neutral question. Supply constraints and evidence as lists of strings.
 Omit identities, votes, proposals and expected answers. For fresh panels,
 relay public source excerpts with URLs, revisions and contrary passages.
 Flag any source the reviewer needs but can't access.
@@ -137,12 +159,14 @@ findings, gaps = panel.verify({"state": (relevant_claim_ids, check)})
 print(findings, gaps)
 ```
 
+### Resolve verification gaps
+
 Read `panel.claim(cid)["checks"]` for evidence IDs and limitations.
 Failed, unassigned or inconclusive checks support neither side.
 Investigate gaps yourself. If evidence still conflicts, make one decisive
 check within budget. Don't dispatch another batch.
 
-## Decide and report
+## Assess claims and rate options
 
 Only the chair judges claims. In assessments, cite the IDs of records
 you inspected. Register your own evidence with `panel.observe(record)`.
@@ -164,12 +188,20 @@ print(panel.scorecard(candidate), panel.unresolved())
 
 Reject any candidate with a `fail` rating. Make recommendations conditional
 on unresolved requirements. Weigh preferences only among viable options.
-Stop when further evidence can't change the decision.
 
-Lead with the recommendation and rationale or the blocker. Cite sources
-and revisions, not internal IDs. Within the requested length, cover
-alternatives, dissent, remaining gaps, their impact and what would change
-your mind.
+## Check coverage before stopping
+
+Before recommending a stop, compare what you examined with the requested
+scope. Agreement doesn't establish coverage. Limit conclusions to the
+revision and areas examined. Name the gaps and keep uncovered work open.
+Stop when further evidence can't change the decision within that scope.
+
+## Report the decision
 
 If asked to discuss first, present the proposals and end the turn.
 Wait for permission before inspecting the existing solution.
+
+Lead with what you recommend and why, or with the blocker. Cite sources
+and revisions, not internal IDs. Within the requested length, cover
+alternatives, dissent, remaining gaps, their impact and what would change
+your mind.

@@ -39,8 +39,8 @@ class AuditTest(unittest.TestCase):
             check=False,
         )
 
-    def report(self, *args):
-        result = self.run_audit("--json", *args)
+    def report(self, *args, agent_dir=None):
+        result = self.run_audit("--json", *args, agent_dir=agent_dir)
         self.assertEqual(result.returncode, 0, result.stderr)
         return {entry["path"]: entry for entry in json.loads(result.stdout)["files"]}
 
@@ -216,6 +216,21 @@ class AuditTest(unittest.TestCase):
                 (3, "AGENTS.md#removed-topic"),
                 (5, "docs/policy.md#live-section"),
             ],
+        )
+
+    def test_selected_file_resolves_source_names_and_wrapped_headings(self):
+        self.put("src/helper.py", "pass\n")
+        self.put("guide.markdown", "# Setup\n")
+        self.put(
+            "AGENTS.md",
+            "Use `helper.py` or `missing.py`.\n"
+            "Read THE Setup section of guide.markdown.\n"
+            "Read THE Removed\nheading of guide.markdown.\n",
+        )
+        report = self.report("--files", "AGENTS.md")
+        self.assertEqual(
+            [(lead["line"], lead["target"]) for lead in report["AGENTS.md"]["leads"]],
+            [(1, "missing.py"), (3, "guide.markdown#removed")],
         )
 
     def test_root_relative_markdown_links_start_at_checkout_not_cwd(self):
@@ -487,18 +502,11 @@ class AuditTest(unittest.TestCase):
 
     def test_an_empty_agent_dir_means_the_default_one(self):
         self.put("AGENTS.md", "See `skill://installed`.\n")
-        installed = self.home / ".omp/agent/skills/installed/SKILL.md"
-        installed.parent.mkdir(parents=True)
-        installed.write_text(
+        self.put(
+            self.home / ".omp/agent/skills/installed/SKILL.md",
             "---\nname: installed\ndescription: Check\n---\nInstalled.\n",
-            encoding="utf-8",
         )
-        result = self.run_audit("--json", agent_dir="")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        leads = {e["path"]: e for e in json.loads(result.stdout)["files"]}["AGENTS.md"]
-        self.assertEqual(
-            [lead for lead in leads["leads"] if lead["kind"] == "dangling-uri"], []
-        )
+        self.assertEqual(self.report(agent_dir="")["AGENTS.md"]["leads"], [])
 
     def test_backticked_repo_paths_ignore_routes_globs_and_commands(self):
         self.put(
@@ -513,6 +521,58 @@ class AuditTest(unittest.TestCase):
             [(lead["line"], lead["target"]) for lead in self.leads("dangling-path")],
             [(1, "src/stale.rs"), (2, ".omp/gone.md")],
         )
+
+    def test_selected_files_keep_clean_results_and_use_the_full_catalog(self):
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put("pkg/AGENTS.md", "See skill://check and @missing.md.\n")
+        self.put("skills/check/SKILL.md", "---\ndescription: Check\n---\n# Usage\n")
+        clean = "omp/commands/check.md"
+        self.put(clean, "See skill://check#usage.\n")
+        self.put("omp/commands/other.md", "See skill://check#removed.\n")
+
+        args = ("--root", "pkg", "--files", clean, "pkg/AGENTS.md")
+        report = self.report(*args)
+        self.assertEqual(set(report), {clean, "pkg/AGENTS.md"})
+        self.assertEqual(report[clean]["leads"], [])
+        (lead,) = report["pkg/AGENTS.md"]["leads"]
+        self.assertEqual(lead["target"], "missing.md")
+        self.assertIn("size", report["pkg/AGENTS.md"])
+        result = self.run_audit(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{clean} (no leads)", result.stdout)
+        self.assertIn("1 [dangling-path]", result.stdout)
+        self.assertNotIn("other.md", result.stdout)
+
+        full = self.report("--root", "pkg")
+        self.assertNotIn(clean, full)
+        (lead,) = full["omp/commands/other.md"]["leads"]
+        self.assertEqual(lead["target"], "skill://check#removed")
+
+    def test_unscanned_targets_fail_without_partial_output(self):
+        self.put("AGENTS.md", "Check.\n")
+        self.put("notes.md", "Not guidance.\n")
+        self.put("fixtures/AGENTS.md", "Skipped.\n")
+        for path in (
+            "missing.md",
+            "notes.md",
+            "fixtures/AGENTS.md",
+            "fixtures",
+            "../AGENTS.md",
+            str(self.project / "AGENTS.md"),
+        ):
+            with self.subTest(path=path):
+                result = self.run_audit("--json", "--files", "AGENTS.md", path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.assertNotEqual(self.run_audit("--files").returncode, 0)
+
+    def test_selected_skill_layout_leads_are_not_lost(self):
+        self.put("skills/check/SKILL.md", "---\ndescription: Check\n---\nCheck.\n")
+        path = "skills/check/stray.py"
+        self.put(path, "pass\n")
+        (lead,) = self.report("--files", path)[path]["leads"]
+        self.assertEqual(lead["kind"], "skill-root-file")
 
     def test_text_groups_results_and_nonexistent_root_is_an_error(self):
         self.put("AGENTS.md", "Read `docs/gone.md`.\n")

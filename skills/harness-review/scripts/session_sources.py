@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from itertools import islice
@@ -162,37 +162,41 @@ def session_groups(args, coverage):
 
 def sources(args, coverage):
     """Resolve fork labels before reading entries; a path in a header is never opened."""
-    groups = list(session_groups(args, coverage))
-    counts = Counter(
-        head.get("id") for head, _ in groups if isinstance(head.get("id"), str)
-    )
-    labels = {str(group[0]): str(group[0]) for _, group in groups}
-    for head, group in groups:
-        name = head.get("id")
-        if isinstance(name, str) and counts[name] == 1:
-            labels[name] = str(group[0])
+    groups = []
+    labels = {}
     parents = {}
-    for head, group in groups:
+    for head, group in session_groups(args, coverage):
+        groups.append(group)
+        main = str(group[0])
+        name = head.get("id")
+        if isinstance(name, str):
+            # Only unique IDs alias a file. Ambiguous IDs stay literal labels.
+            labels[name] = name if name in labels else main
         parent = head.get("continuationOf") or head.get("parentSession")
         if isinstance(parent, str) and head.get("forkTrigger") not in (
             "task",
             "linked",
         ):
-            parents[str(group[0])] = labels.get(parent, parent)
-    for _, group in groups:
+            parents[main] = parent
+
+    # A parent can appear later in the scan, or be outside the selected scope.
+    for group in groups:
         family = str(group[0])
         seen = set()
         while family in parents and family not in seen:
             seen.add(family)
-            family = parents[family]
+            parent = parents[family]
+            family = labels.get(parent, parent)
         for path in group:
             yield path, family, path != group[0]
 
 
-def index_entries(path, gaps):
-    children = defaultdict(list)
+def index_entries(path, gaps, since, until):
     before = path.stat()
+    entries = []
     ids = set()
+    previous = None
+    linear = True
     with open_journal(path) as lines:
         for line, raw in enumerate(lines, 1):
             row = decode(raw)
@@ -214,17 +218,38 @@ def index_entries(path, gaps):
             ):
                 gaps["bad_entry_id"] += 1
                 continue
+            if parent != previous:
+                linear = False
+            previous = entry
             ids.add(entry)
-            children[parent].append((line, stamp, row))
+            entries.append((line, stamp if since <= stamp < until else None, row))
     after = path.stat()
     if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
         gaps["changed_during_scan"] += 1
-    return children, ids
+    return entries, ids, linear
 
 
-def records(path, gaps):
-    """Visit siblings independently. Exit events let the caller undo branch state."""
-    children, ids = index_entries(path, gaps)
+def records(path, gaps, since, until):
+    """Keep ancestors for state, but only give in-window entries a report stamp."""
+    entries, ids, linear = index_entries(path, gaps, since, until)
+    if linear:
+        # File order is already ancestry order, with no gaps or cycles.
+        if any(stamp is not None for _, stamp, _ in entries):
+            yield from entries
+            for _ in entries:
+                yield None
+        return
+
+    # Even outside the window, broken ancestry contributes to coverage gaps.
+    children = defaultdict(list)
+    for entry in entries:
+        children[entry[2].get("parentId")].append(entry)
+    del entries
+    yield from _walk_branches(children, ids, gaps)
+
+
+def _walk_branches(children, ids, gaps):
+    """Visit sibling branches independently, counting entries we cannot reach."""
     count = len(ids)
     stack = []
     for parent, items in children.items():
@@ -238,7 +263,7 @@ def records(path, gaps):
         yield item
         if item is not None:
             count -= 1
-            stack.append(None)
-            stack.extend(reversed(children.get(item[2]["id"], ())))
+            stack.append(None)  # Undo branch state after the last child.
+            stack.extend(reversed(children.pop(item[2]["id"], ())))
     if count:
         gaps["unreachable"] += count

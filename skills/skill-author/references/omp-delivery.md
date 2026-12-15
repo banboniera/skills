@@ -61,10 +61,16 @@ Check [matching](omp://rulebook-matching-pipeline.md) separately from
 
 Get approval before paid probes. Use `/bench` for comparisons.
 
-1. **Structure:** review [audit](../scripts/audit.py) findings even on exit
-   zero. `--root` sets the session directory; the scan covers its checkout.
-   `--json` shows per-file leads and estimated context sizes. The audit
-   approximates frontmatter, aliases and context, not the live profile.
+1. **Structure:** run the [audit](../scripts/audit.py) directly. A nonzero
+   exit means the check failed; zero still requires reviewing the leads.
+   `--root` sets the session directory. `--json` returns leads and estimated
+   context sizes. The audit approximates frontmatter, aliases and context,
+   not the live profile.
+
+   Use `--files PATH ...` for exact checkout-relative guidance paths.
+   Each selected file appears in the report even without leads. Missing or
+   unscanned paths are errors. Omit `--files` to find issues in other files,
+   such as links to a renamed heading.
 2. **Availability:** start a fresh session or worker in the intended directory.
    Run `omp skill list --json` or `omp ttsr list --json`. Check name, source,
    visibility, description, body and assets.

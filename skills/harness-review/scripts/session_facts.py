@@ -11,6 +11,7 @@ from session_sources import records, source_id
 
 LARGE_RESULT = 16 * 1024
 SAMPLES = 3
+SUMMARY_LEADS = 10
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:+-]{0,95}")
 CORRECTION = re.compile(
     r"(?:^\s*(?:no\b|stop\b|wrong\b|actually\b)|\b(?:i (?:asked|said|told you|meant)|you (?:missed|forgot|ignored)|not what i|don't do that|do not do that)\b)",
@@ -129,32 +130,32 @@ def load_key(path, resolved=None):
     return None
 
 
-def read_keys(path, msg):
-    if not isinstance(path, str) or body(msg).startswith(
+def read_keys(path, text, details):
+    if not isinstance(path, str) or text.startswith(
         ("[Skills]", "[Rules]", "Available skills:", "Available rules:")
     ):
         return
-    paths = [part.strip() for part in path.split(";") if part.strip()]
-    details = mapping(msg.get("details"))
+    paths = [part for part in map(str.strip, path.split(";")) if part]
+    resolved = details.get("resolvedPath") if len(paths) == 1 else None
     displayed = items(details.get("displayReadTargets"))
-    links = items(details.get("displayReadTargetLinks"))
+    linked = None
+    if len(paths) > 1 and displayed != paths:
+        # Partial results need a link per target, still in request order.
+        links = items(details.get("displayReadTargetLinks"))
+        linked = {
+            target
+            for target, link in zip(displayed, links, strict=False)
+            if link and isinstance(target, str)
+        }
     notes = items(details.get("notes"))
     for target in paths:
+        if linked is not None and target not in linked:
+            continue
         if any(
             isinstance(note, str) and note.startswith(f"Could not read {target}:")
             for note in notes
         ):
             continue
-        if (
-            len(paths) > 1
-            and displayed != paths
-            and not any(
-                actual == target and link
-                for actual, link in zip(displayed, links, strict=False)
-            )
-        ):
-            continue
-        resolved = details.get("resolvedPath") if len(paths) == 1 else None
         if key := load_key(target, resolved):
             yield key
 
@@ -199,7 +200,8 @@ def tool_stats():
 
 
 class Evidence:
-    def __init__(self):
+    def __init__(self, *, full):
+        self.full = full
         self.coverage = {
             "transcripts": 0,
             "workers": 0,
@@ -217,25 +219,38 @@ class Evidence:
         self.families = set()
 
     def report(self):
-        rows = [
-            {**row, "families": len(row["families"])} for row in self.leads.values()
-        ]
-        rows.sort(
+        rows = sorted(
+            self.leads.values(),
             key=lambda row: (
-                -row["families"],
+                -len(row["families"]),
                 -row["count"],
                 row["signal"],
                 row["subject"],
-            )
+            ),
         )
+        if self.full:
+            details = {
+                "tools": self.tools,
+                "loads": self.loads,
+                "usage": self.usage,
+                "recorded_contexts": list(self.contexts.values()),
+            }
+        else:
+            del rows[SUMMARY_LEADS:]
+            details = {"omitted_leads": len(self.leads) - len(rows)}
         return {
             "coverage": {**self.coverage, "families": len(self.families)},
-            "leads": rows,
-            "tools": self.tools,
-            "loads": self.loads,
-            "usage": self.usage,
-            "recorded_contexts": list(self.contexts.values()),
+            "leads": [{**row, "families": len(row["families"])} for row in rows],
+            **details,
         }
+
+    def first_copy(self, scope, stamp, entry_id):
+        key = (scope, stamp, entry_id)
+        if key in self.seen:
+            self.coverage["copies_skipped"] += 1
+            return False
+        self.seen.add(key)
+        return True
 
     def load(self, key, via, ref):
         row = self.loads[key]
@@ -273,10 +288,16 @@ class Transcript:
                 self.state[key] = old
 
     def lead(self, signal, subject):
-        row = self.evidence.leads.setdefault(
-            (signal, subject),
-            {"signal": signal, "subject": subject, "count": 0, "families": set()},
-        )
+        leads = self.evidence.leads
+        key = (signal, subject)
+        if key not in leads:
+            leads[key] = {
+                "signal": signal,
+                "subject": subject,
+                "count": 0,
+                "families": set(),
+            }
+        row = leads[key]
         row["count"] += 1
         if self.family not in row["families"]:
             sample(row, self.ref)
@@ -286,6 +307,12 @@ class Transcript:
         model = label(msg.get("model"))
         if provider := msg.get("provider"):
             model = f"{label(provider)}/{model}"
+        if msg.get("stopReason") == "error":
+            self.lead("model-error", model)
+        elif msg.get("stopReason") == "aborted":
+            self.lead("aborted", model)
+        if not self.evidence.full:
+            return
         row = self.evidence.usage[model].setdefault(purpose, {"requests": 0})
         row["requests"] += 1
         sample(row, self.ref)
@@ -294,10 +321,6 @@ class Transcript:
             metric(row, key, usage.get(key))
         metric(row, "cost", mapping(usage.get("cost")).get("total"))
         metric(row, "duration_ms", msg.get("duration"))
-        if msg.get("stopReason") == "error":
-            self.lead("model-error", model)
-        elif msg.get("stopReason") == "aborted":
-            self.lead("aborted", model)
 
     def assistant(self, msg):
         self.remember("assistant", value=True)
@@ -312,7 +335,8 @@ class Transcript:
                 self.remember(("call", call_id), (tool, mapping(args).get("path")))
             if not self.ref:
                 continue
-            self.evidence.tools[tool]["calls"] += 1
+            if self.evidence.full:
+                self.evidence.tools[tool]["calls"] += 1
             key = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).digest()
             if self.remember((self.state.get("turn"), tool, key), value=True):
                 self.lead("repeat-call", tool)
@@ -320,22 +344,29 @@ class Transcript:
     def result(self, msg):
         call_id = msg.get("toolCallId")
         call = self.state.get(("call", call_id)) if isinstance(call_id, str) else None
-        if not call:
+        if call:
+            tool, path = call
+        else:
             self.evidence.coverage["gaps"]["unlinked_result"] += 1
-        tool = label(msg.get("toolName")) if not call else call[0]
+            tool, path = label(msg.get("toolName")), None
+        text = body(msg)
+        size = nbytes(text)
+        if size >= LARGE_RESULT:
+            self.lead("large-result", tool)
+        error = failed(msg)
+        if error:
+            self.lead("tool-error", tool)
+        if not self.evidence.full:
+            return
         stats = self.evidence.tools[tool]
         stats["results"] += 1
-        size = nbytes(body(msg))
         if size > stats["max_text_bytes"]:
             stats["max_text_bytes"] = size
             stats["max_ref"] = self.ref
-        if size >= LARGE_RESULT:
-            self.lead("large-result", tool)
-        if failed(msg):
+        if error:
             stats["errors"] += 1
-            self.lead("tool-error", tool)
-        elif tool == "read" and call and not msg.get("excludeFromContext"):
-            for key in read_keys(call[1], msg):
+        elif tool == "read" and not msg.get("excludeFromContext"):
+            for key in read_keys(path, text, mapping(msg.get("details"))):
                 self.evidence.load(key, "read", self.ref)
 
     def job(self, result, tool):
@@ -390,48 +421,53 @@ class Transcript:
             and (msg.get("steering") or CORRECTION.search(body(msg)))
         ):
             self.lead("possible-correction", "user")
-        if (
-            not msg.get("excludeFromContext")
-            and (
-                role == "developer" or custom == "skill-prompt" or msg.get("synthetic")
-            )
-            and (skill := skill_prompt(msg))
-        ):
-            self.evidence.load("skill:" + skill[0], skill[1], self.ref)
+        if self.evidence.full:
+            self.delivery(row, msg, custom)
         self.event(kind, row)
 
     def event(self, kind, row):
         if kind == "model_usage":
             self.model(row, label(row.get("purpose")))
-        elif kind == "session_init":
-            self.evidence.capture_context(row, self.ref)
-        elif kind == "ttsr_injection":
-            for rule in labels(row.get("injectedRules")):
-                self.evidence.load("rule:" + rule, "injection", self.ref)
         elif kind in {"compaction", "reset_boundary", "branch_summary"}:
             self.lead(kind, "context")
         elif kind == "model_change" and row.get("fallback"):
             self.lead("model-fallback", label(row.get("modelId")))
 
+    def delivery(self, row, msg, custom):
+        if (
+            not msg.get("excludeFromContext")
+            and (
+                msg.get("role") == "developer"
+                or custom == "skill-prompt"
+                or msg.get("synthetic")
+            )
+            and (skill := skill_prompt(msg))
+        ):
+            name, via = skill
+            self.evidence.load("skill:" + name, via, self.ref)
+        if row["type"] == "session_init":
+            self.evidence.capture_context(row, self.ref)
+        elif row["type"] == "ttsr_injection":
+            for rule in labels(row.get("injectedRules")):
+                self.evidence.load("rule:" + rule, "injection", self.ref)
+
     def visit(self, path, args, *, worker):
         coverage = self.evidence.coverage
         source = source_id(path)
+        scope = source if worker else self.family
         included = False
-        for item in records(path, coverage["gaps"]):
+        for item in records(path, coverage["gaps"], args.since, args.until):
             if item is None:
                 self.restore()
                 continue
             line, stamp, row = item
             self.stack.append([])
             self.ref = ""
-            if args.since <= stamp < args.until:
+            if stamp is not None:
                 included = True
-                key = (source if worker else self.family, stamp, row["id"])
-                if key in self.evidence.seen:
-                    coverage["copies_skipped"] += 1
-                else:
-                    self.evidence.seen.add(key)
+                if self.evidence.first_copy(scope, stamp, row["id"]):
                     self.ref = f"{source}:{line}"
+            # Even unreported ancestors establish turn boundaries and call IDs.
             self.observe(row)
         if included:
             coverage["transcripts"] += 1

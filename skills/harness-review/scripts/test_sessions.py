@@ -128,6 +128,27 @@ class SessionsTest(unittest.TestCase):
             log.save()
         return self.cli(*args)
 
+    def test_summary_keeps_ranked_refs_and_gaps_when_leads_overflow(self):
+        self.log.add("session_init", tools=["read"], systemPrompt="private")
+        self.log.result("read", "orphan")
+        for i in range(10):
+            self.log.say("assistant", call(f"tool{i}"))
+            self.log.result(f"tool{i}", isError=True)
+        self.log.say("assistant", model="fast", stopReason="error")
+        self.log.say("assistant", model="fast", stopReason="error")
+        summary = self.scan()
+        full = self.cli("--full")
+        self.assertEqual(summary["coverage"]["gaps"], {"unlinked_result": 1})
+        self.assertEqual(summary["coverage"], full["coverage"])
+        self.assertEqual(summary["window"], full["window"])
+        self.assertEqual(summary["leads"], full["leads"][:10])
+        self.assertEqual(summary["omitted_leads"], 1)
+        self.assertEqual(summary["leads"][0]["signal"], "model-error")
+        self.assertEqual(full["leads"][-1]["subject"], "tool9")
+        self.assertEqual(full["recorded_contexts"][0]["tools"], ["read"])
+        self.assertNotIn("recorded_contexts", summary)
+        self.assertNotIn("private", json.dumps(full))
+
     def test_metadata_only_with_local_evidence_locator(self):
         self.log.say("user", text("private request"))
         self.log.say(
@@ -170,7 +191,7 @@ class SessionsTest(unittest.TestCase):
         other = Log(self.log.path.with_name("other.jsonl"), self.project, "other")
         other.say("assistant", call("read", path="different"))
         other.result("read", isError=True)
-        report = self.scan(other)
+        report = self.scan(other, args=("--full",))
         self.assertEqual(report["leads"][0]["signal"], "tool-error")
         self.assertEqual(report["leads"][0]["families"], 2)
         self.assertEqual(
@@ -232,7 +253,7 @@ class SessionsTest(unittest.TestCase):
             excludeFromContext=True,
         )
         worker.add("ttsr_injection", injectedRules=["guard"])
-        report = self.scan(worker)
+        report = self.scan(worker, args=("--full",))
         self.assertNotIn("private", json.dumps(report))
         self.assertEqual(report["loads"]["skill:check"]["read"], 1)
         self.assertEqual(report["loads"]["skill:explicit"]["invoked"], 1)
@@ -273,7 +294,7 @@ class SessionsTest(unittest.TestCase):
         fork.say(
             "assistant", model="fast", stopReason="error", errorMessage="private reason"
         )
-        report = self.scan(fork)
+        report = self.scan(fork, args=("--full",))
         chat = report["usage"]["fast"]["assistant"]
         self.assertEqual(chat["requests"], 2)
         self.assertEqual(chat["totalTokens"], {"sum": 10, "observations": 1})
@@ -284,6 +305,47 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(judge["cost"]["observations"], 1)
         self.assertNotIn("totalTokens", judge)
         self.assertEqual(report["leads"][0]["signal"], "model-error")
+
+    def test_forks_resolve_forward_references_but_not_ambiguous_ids(self):
+        def journal(name, session_id, **header):
+            path = self.log.path.with_name(name + ".jsonl")
+            return Log(path, self.project, session_id, **header)
+
+        fork = journal("a", "child", parentSession="middle")
+        middle = journal("b", "middle", continuationOf="root")
+        for log in (self.log, middle, fork):
+            log.add("compaction")
+        copies = [journal(name, "duplicate") for name in ("c", "d")]
+        ambiguous = journal("e", "other", parentSession="duplicate")
+        for log in (*copies, ambiguous):
+            log.add("reset_boundary")
+
+        report = self.scan(fork, middle, *copies, ambiguous)
+        self.assertEqual(report["coverage"]["copies_skipped"], 2)
+        self.assertEqual(report["coverage"]["families"], 4)
+        self.assertEqual(
+            [(lead["signal"], lead["families"]) for lead in report["leads"]],
+            [("reset_boundary", 3), ("compaction", 1)],
+        )
+
+    def test_copied_calls_link_new_results_and_sibling_overrides_are_local(self):
+        pivot = self.log.say("assistant", call("read", path="skill://original"))
+        fork = Log(
+            self.log.path.with_name("z.jsonl"),
+            self.project,
+            "fork",
+            parentSession="root",
+        )
+        fork.rows.extend(self.log.rows[1:])
+        fork.say("assistant", call("read", path="skill://override"))
+        fork.result("read")
+        fork.say("toolResult", text("ok"), toolCallId="call-read", parent=pivot)
+
+        report = self.scan(fork, args=("--full",))
+        self.assertEqual(report["coverage"]["copies_skipped"], 1)
+        self.assertEqual(report["coverage"]["gaps"], {})
+        self.assertEqual(report["tools"]["read"]["calls"], 2)
+        self.assertEqual(list(report["loads"]), ["skill:override", "skill:original"])
 
     def test_window_exclusions_live_tree_and_project_boundary(self):
         self.log.say("assistant", call("read", path="skill://valid"))
@@ -310,11 +372,23 @@ class SessionsTest(unittest.TestCase):
             "2026-01-24T00:00:03Z",
             "--exclude",
             "excluded*",
+            "--full",
         )
         self.assertEqual(report["leads"], [])
         self.assertEqual(report["loads"]["skill:valid"]["read"], 1)
         self.assertEqual(report["coverage"]["transcripts"], 1)
         self.assertEqual(report["tools"]["read"]["calls"], 0)
+
+    def test_out_of_window_journal_still_reports_broken_ancestry(self):
+        self.log.add("compaction", parent="missing")
+        cycle = self.log.add("compaction")
+        self.log.rows[-1]["parentId"] = cycle
+        report = self.scan(args=("--since", "2026-01-24T12:00:00Z"))
+        self.assertEqual(report["coverage"]["transcripts"], 0)
+        self.assertEqual(
+            report["coverage"]["gaps"], {"missing_parent": 1, "unreachable": 1}
+        )
+        self.assertEqual(report["leads"], [])
 
     def test_explicit_file_can_be_outside_scope_but_directory_scan_cannot(self):
         self.log.rows[0]["cwd"] = str(self.project / "../other")
@@ -323,12 +397,29 @@ class SessionsTest(unittest.TestCase):
         report = self.cli("--sessions", self.log.path)
         self.assertEqual(report["leads"][0]["signal"], "compaction")
 
-    def test_missing_current_file_does_not_hide_history(self):
-        self.env["PI_SESSION_FILE"] = str(self.root / "stale.jsonl")
+    def test_unavailable_current_context_does_not_hide_history(self):
         self.log.add("compaction")
         report = self.scan(args=("--current",))
-        self.assertIsNone(report["current_base"])
+        self.assertEqual(report["current_base"]["status"], "unset")
+        self.env["PI_SESSION_FILE"] = str(self.root / "stale.jsonl")
+        report = self.cli("--current")
+        self.assertEqual(report["current_base"]["status"], "missing")
         self.assertEqual(report["coverage"]["transcripts"], 1)
+        self.env["PI_SESSION_FILE"] = str(self.log.path)
+        report = self.cli("--current", "--inventory-only")
+        self.assertEqual(report["current_base"]["status"], "no_session_init")
+
+    def test_partial_read_counts_only_linked_targets_in_request_order(self):
+        self.log.say("assistant", call("read", path="skill://a; skill://b; skill://c"))
+        self.log.result(
+            "read",
+            details={
+                "displayReadTargets": ["skill://c", "skill://b", "skill://a"],
+                "displayReadTargetLinks": ["c", None, "a"],
+            },
+        )
+        loads = self.scan(args=("--full",))["loads"]
+        self.assertEqual(list(loads), ["skill:a", "skill:c"])
 
     def test_namespaced_skill_read_needs_whole_skill_evidence(self):
         for path, target in (
@@ -337,7 +428,7 @@ class SessionsTest(unittest.TestCase):
         ):
             self.log.say("assistant", call("read", path=path))
             self.log.result("read", details={"resolvedPath": target})
-        loads = self.scan()["loads"]
+        loads = self.scan(args=("--full",))["loads"]
         self.assertEqual(list(loads), ["skill:tools/verify"])
         self.assertEqual(loads["skill:tools/verify"]["read"], 1)
 
@@ -392,7 +483,8 @@ class SessionsTest(unittest.TestCase):
         )
         self.log.say("assistant", call("read", path="private"))
         self.env["PI_SESSION_FILE"] = str(self.log.path)
-        report = self.scan(args=("--current",))
+        report = self.scan(args=("--current", "--full"))
+        self.assertEqual(report["current_base"]["status"], "available")
         self.assertEqual(report["current_base"]["tools"], ["read"])
         self.assertEqual(report["current_base"]["modelRole"], "slow")
         self.assertTrue(report["current_base"]["readOnly"])
@@ -412,7 +504,7 @@ class SessionsTest(unittest.TestCase):
         )
         other = Log(self.log.path.with_name("other.jsonl"), self.project, "other")
         other.add("compaction")
-        report = self.scan(other, args=("--sessions", self.log.path))
+        report = self.scan(other, args=("--sessions", self.log.path, "--full"))
         self.assertEqual(report["leads"], [])
         self.assertEqual(report["loads"], {})
         self.assertEqual(report["coverage"]["gaps"]["unlinked_result"], 1)
