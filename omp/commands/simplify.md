@@ -9,15 +9,23 @@ Reduce what maintainers must learn, trace or keep in sync to predict behavior
 and change code safely. Make necessary complexity explicit. Don't optimize
 for line count or diff size.
 
+## Set the scope
+
 Paths: {{ args | tojson }}
 
-Start with the listed files and directories recursively. Strip one leading
-`@` per path. Stop if any path is missing. Without arguments, start with
-uncommitted changes, including untracked files.
+- With arguments, strip one leading `@` per path. Stop if any path is missing.
+  Start with the listed files and directories, including subdirectories.
+- Without arguments, start with uncommitted changes, including untracked files.
+
 Never edit generated files or applied migrations. Stop if nothing qualifies.
 
 Use the working tree as the baseline. Preserve unrelated work. Don't stage,
 unstage or commit. Work silently.
+
+## Preserve behavior and get approval
+
+Unless explicitly authorized, preserve contracts, accepted inputs, results,
+errors, side effects, ordering, synchronization and resource limits.
 
 Use `ask` before changing behavior or taking any action requiring approval.
 Batch independent decisions in one form. Describe each change and its impact
@@ -27,23 +35,23 @@ no approval.
 
 ## Understand the problem
 
+For broad targets, track scope internally by area. Reconcile reviewed areas,
+justified exclusions and gaps, including delegated work, before stopping.
+Search hits and reviewer agreement identify candidates, not coverage.
+Review any remaining areas or report the gaps instead of claiming completion.
+
 Trace callers, tests and docs. Distinguish requirements from implementation
 choices. Identify what makes behavior hard to predict or code hard to change.
-Refactor related code and tests across the project. Avoid unrelated edits
-and reformatting.
-
-Unless explicitly authorized, preserve contracts, accepted inputs, results,
-errors, side effects, ordering, synchronization and resource limits.
 
 ## Choose a design
 
 Consider eliminating the source of complexity, reusing existing code,
 refactoring in place, replacing the implementation or leaving it unchanged.
-Choose the clearest solution that meets all requirements. Among equally
+Choose the clearest solution that meets all requirements. For equally
 clear solutions, prefer fewer concepts, components and dependencies.
 
 - Follow project conventions unless requirements differ or a simpler
-  one replaces several.
+  convention replaces several.
 - When exceptions accumulate, reconsider the rule or data model. Prevent
   invalid states by design where practical. Keep genuine exceptions visible.
 - Share rules that must change together. Keep independent policies separate
@@ -60,12 +68,14 @@ remain in the starting points or the causes traced from them.
 Plan checks before editing. Establish a behavioral baseline before rewrites
 and for any behavior at risk that existing tests don't cover.
 
+Refactor related code and tests across the project. Avoid unrelated edits
+and reformatting.
+
 - Check references, configuration and dynamic lookups before declaring
   code unused. Delete superseded code. When authorized to retire an
   interface, migrate all callers without shims or aliases.
-- Remove redundant conversions and state. If a value is inexpensive to
-  calculate, derive it instead of keeping copies in sync. Preserve
-  historical snapshots.
+- Remove redundant conversions and state. Preserve historical snapshots.
+  Derive values that are cheap to compute instead of keeping copies in sync.
 - Keep validation at trust boundaries. Remove a guard only if every path
   already guarantees its condition.
 
