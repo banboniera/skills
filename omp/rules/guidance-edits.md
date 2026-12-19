@@ -17,10 +17,10 @@ repeatMode: once
 Read and follow [skill-author](skill://skill-author) in full, even for
 incidental edits. Define scope, what to preserve and how to verify it.
 
-- If the guidance has already been edited, compare it with the version
-  before the edits under review. Fix only gaps.
+- If the guidance has already been edited, compare it with the version before
+  the edits under review. Fix only gaps.
 - Add guidance for demonstrated failures.
 - Remove guidance only when evidence shows it no longer helps.
 
-After the last edit, check for unintended changes in meaning. Run
-applicable project checks. Run the guidance audit on files it supports.
+After the last edit, check for unintended changes in meaning. Run applicable
+project checks. Run the guidance audit on files it supports.

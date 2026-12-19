@@ -1,0 +1,116 @@
+import { createReadStream } from "node:fs"
+import { createGunzip } from "node:zlib"
+
+export type Fields = Record<string, unknown>
+export type Row = Fields & { type: string }
+export type Counts = Record<string, number>
+export type Coverage = {
+	transcripts: number
+	workers: number
+	live_skipped: number
+	excluded: number
+	copies_skipped: number
+	gaps: Counts
+	lineage?: Counts
+}
+export type Scope = {
+	project: string
+	sessions: string
+	exclude: RegExp[]
+	since: bigint
+	until: bigint
+}
+export type Source = {
+	path: string
+	family: string
+	worker: boolean
+	slot?: string | undefined
+}
+
+export const increment = (counts: Counts, key: string, count = 1): void => {
+	counts[key] = (counts[key] ?? 0) + count
+}
+
+export const isObject = (value: unknown): value is Fields =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+
+export const compare = (a: string, b: string): number => {
+	if (a === b) return 0
+	return a < b ? -1 : 1
+}
+
+// Tool and model identifiers may include constructor or __proto__.
+export const dictionary = <T>(): Record<string, T> => {
+	const entries: Record<string, T> = {}
+	Object.setPrototypeOf(entries, null)
+	return entries
+}
+const sourceIdLength = 12
+const newline = 10
+export const sourceId = (path: string): string =>
+	Bun.SHA256.hash(path, "hex").slice(0, sourceIdLength)
+
+export const journalError = (error: unknown): boolean =>
+	Error.isError(error) &&
+	"code" in error &&
+	typeof error.code === "string" &&
+	/^(?:E[A-Z]+|Z_.*)$/u.test(error.code)
+
+// Include the original line terminator in the digest. Do not silently replace invalid UTF-8.
+const decoder = new TextDecoder("utf-8", { fatal: true })
+const isRow = (value: unknown): value is Row =>
+	isObject(value) && typeof value.type === "string"
+export const decode = (raw: Uint8Array): Row | undefined => {
+	try {
+		const value: unknown = JSON.parse(decoder.decode(raw))
+		if (isRow(value)) return value
+	} catch (error) {
+		if (!(
+			error instanceof SyntaxError ||
+			error instanceof TypeError ||
+			error instanceof RangeError
+		)) {
+			throw error
+		}
+	}
+	return undefined
+}
+
+export const lines = async function* (
+	path: string,
+): AsyncGenerator<Buffer, void> {
+	const input = createReadStream(path)
+	const unzip = path.endsWith(".gz") ? createGunzip() : undefined
+	if (unzip) {
+		input
+			.on("error", (error) => {
+				unzip.destroy(error)
+			})
+			.pipe(unzip)
+	}
+	const fragments: Buffer[] = []
+	try {
+		const chunks: AsyncIterable<Buffer> = unzip ?? input
+		for await (const bytes of chunks) {
+			let start = 0
+			for (
+				let end = bytes.indexOf(newline);
+				end !== -1;
+				end = bytes.indexOf(newline, start)
+			) {
+				const part = bytes.subarray(start, end + 1)
+				if (fragments.length > 0) {
+					fragments.push(part)
+					yield Buffer.concat(fragments)
+					fragments.length = 0
+				} else yield part
+				start = end + 1
+			}
+			if (start < bytes.length) fragments.push(bytes.subarray(start))
+		}
+		if (fragments.length > 0) yield Buffer.concat(fragments)
+	} finally {
+		input.destroy()
+		unzip?.destroy()
+	}
+}

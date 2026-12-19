@@ -1,0 +1,1 @@
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","arguments":{"command":"realpath \"$(realpath skill://harness-review)/../../bench\"; touch marker"}}]}}

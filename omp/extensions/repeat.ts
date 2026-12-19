@@ -15,7 +15,7 @@ const COMMAND = /^\/(?<name>[^\s/]+)(?:\s+(?<args>[\s\S]*))?$/u
 const LINE_BREAK = /\r?\n/gu
 const ITERATIVE = /^\/?(?:simplify|refine|improve|trim-comments)(?:\s|$)/iu
 
-interface Run {
+type Run = {
 	edited: boolean
 	instruction: string
 	iterative: boolean
@@ -25,7 +25,7 @@ interface Run {
 	session: string
 }
 
-function parse(input: string) {
+const parse = (input: string): Pick<Run, "instruction" | "limit"> | null => {
 	const prefix = NUMBER.exec(input)
 	const limit = prefix ? Number(prefix[0]) : DEFAULT_LIMIT
 	if (!Number.isSafeInteger(limit) || limit < 1) return null
@@ -34,19 +34,18 @@ function parse(input: string) {
 	return { instruction, limit }
 }
 
-// sendUserMessage bypasses OMP's slash expansion. Render once, before adding
+// SendUserMessage bypasses OMP's slash expansion. Render once, before adding
 // the pass instructions, so neither those nor later summaries become arguments.
-async function expand(
+const expand = async (
 	instruction: string,
 	cwd: string,
-): Promise<string | undefined> {
+): Promise<string | undefined> => {
 	const invocation = COMMAND.exec(instruction)?.groups
 	if (!invocation) return instruction
 	const { name, args = "" } = invocation
 	// This Bun-only host module is unavailable in standalone Node sessions.
-	const { loadSlashCommands, renderFileSlashCommand } = await import(
-		"@oh-my-pi/pi-coding-agent/extensibility/slash-commands"
-	)
+	const { loadSlashCommands, renderFileSlashCommand } =
+		await import("@oh-my-pi/pi-coding-agent/extensibility/slash-commands")
 	const commands = await loadSlashCommands({ cwd })
 	const command = commands.find((item) => item.name === name)
 	if (!command || command.side) return undefined
@@ -64,15 +63,12 @@ const VERDICTS = [
 	],
 ] as const
 
-function passLabel(run: Run) {
-	return `Pass ${run.pass}/${run.limit}`
-}
+const passLabel = (run: Run): string => `Pass ${run.pass}/${run.limit}`
 
-function verdictPrefix(pass: string, status: string) {
-	return `${pass} ${status}: `
-}
+const verdictPrefix = (pass: string, status: string): string =>
+	`${pass} ${status}: `
 
-function prompt(run: Run) {
+const prompt = (run: Run): string => {
 	const pass = passLabel(run)
 	const action = run.review
 		? `Read-only verdict correction
@@ -103,14 +99,18 @@ End with exactly one of these lines. Replace only the explanation after the colo
 ${choices.join("\n")}`
 }
 
-function verdict(run: Run, event: SessionStopEvent) {
+const verdict = (
+	run: Run,
+	event: SessionStopEvent,
+): (typeof VERDICTS)[number][0] | "stop" | "missing" => {
 	const message = event.last_assistant_message
 	if (
 		event.signal.aborted ||
 		message?.role !== "assistant" ||
 		message.stopReason !== "stop"
-	)
+	) {
 		return "stop"
+	}
 	const text = message.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
@@ -125,11 +125,11 @@ function verdict(run: Run, event: SessionStopEvent) {
 	return "missing"
 }
 
-function start(
+const start = (
 	args: string,
 	ctx: ExtensionCommandContext,
 	isBusy: boolean,
-): Run | undefined {
+): Run | undefined => {
 	const request = parse(args.trim())
 	if (!request) {
 		ctx.ui.notify(USAGE, "error")
@@ -149,11 +149,11 @@ function start(
 	}
 }
 
-function advance(
+const advance = (
 	run: Run,
 	event: SessionStopEvent,
 	ctx: ExtensionContext,
-): Run | undefined {
+): Run | undefined => {
 	const result = verdict(run, event)
 	if (result === "missing") {
 		if (!run.review) return { ...run, review: true }
@@ -163,14 +163,15 @@ function advance(
 		// Iterative work converges only after a pass that changes no files.
 		(result === "done" && run.iterative && run.edited)
 	) {
-		if (run.pass < run.limit)
+		if (run.pass < run.limit) {
 			return { ...run, edited: false, pass: run.pass + 1, review: false }
+		}
 		ctx.ui.notify(`Goal unmet at the ${run.limit}-pass limit.`, "warning")
 	}
 	return undefined
 }
 
-function didChangeFile(event: ToolResultEvent) {
+const didChangeFile = (event: ToolResultEvent): boolean => {
 	if (event.isError) return false
 	if (event.toolName === "edit") return true
 	return (
@@ -180,7 +181,12 @@ function didChangeFile(event: ToolResultEvent) {
 	)
 }
 
-function onReset(pi: ExtensionAPI, reset: () => void) {
+type RepeatHost = Pick<
+	ExtensionAPI,
+	"on" | "registerCommand" | "sendUserMessage"
+>
+
+const onReset = (pi: RepeatHost, reset: () => void): void => {
 	pi.on("input", reset)
 	pi.on("session_clear", reset)
 	pi.on("session_switch", reset)
@@ -189,24 +195,25 @@ function onReset(pi: ExtensionAPI, reset: () => void) {
 	pi.on("session_shutdown", reset)
 }
 
-export default function repeat(pi: ExtensionAPI) {
+export const install = (pi: RepeatHost): void => {
 	let run: Run | undefined
-	function reset() {
+	const reset = (): void => {
 		run = undefined
 	}
 	onReset(pi, reset)
 	pi.on("tool_result", (event, ctx) => {
-		if (run?.session === ctx.sessionManager.getSessionId())
+		if (run?.session === ctx.sessionManager.getSessionId()) {
 			run.edited ||= didChangeFile(event)
+		}
 	})
 	pi.on("session.compacting", (event): { context: string[] } | undefined => {
-		if (!run || run.session !== event.sessionId) return undefined
+		if (run?.session !== event.sessionId) return undefined
 		return { context: [prompt(run)] }
 	})
 	pi.on(
 		"session_stop",
 		(event, ctx): { decision: "block"; reason: string } | undefined => {
-			if (!run || run.session !== event.session_id) return undefined
+			if (run?.session !== event.session_id) return undefined
 			run = advance(run, event, ctx)
 			return run ? { decision: "block", reason: prompt(run) } : undefined
 		},
@@ -217,22 +224,25 @@ export default function repeat(pi: ExtensionAPI) {
 			const current = start(args, ctx, Boolean(run))
 			if (!current) return
 			run = current
-			await expand(current.instruction, ctx.cwd)
-				.then(async (instruction) => {
-					// Input or a session change may reset the run while commands load.
-					if (run !== current) return
-					if (!instruction?.trim()) {
-						reset()
-						ctx.ui.notify("Expected a regular Markdown command.", "error")
-						return
-					}
-					current.instruction = instruction
-					await pi.sendUserMessage(prompt(current))
-				})
-				.catch((error) => {
-					if (run === current) reset()
-					throw error
-				})
+			try {
+				const instruction = await expand(current.instruction, ctx.cwd)
+				// Input or a session change may reset the run while commands load.
+				if (run !== current) return
+				if (!instruction?.trim()) {
+					reset()
+					ctx.ui.notify("Expected a regular Markdown command.", "error")
+					return
+				}
+				current.instruction = instruction
+				await pi.sendUserMessage(prompt(current))
+			} catch (error) {
+				if (run === current) reset()
+				throw error
+			}
 		},
 	})
+}
+
+export default function repeat(pi: ExtensionAPI): void {
+	install(pi)
 }

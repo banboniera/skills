@@ -19,10 +19,16 @@ bash:
 bashInterceptor:
   enabled: true
   patterns:
-    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `sed -i`. An in-place edit passes only when every file it names is under /tmp."
+    - message:
+        "Use the `edit` tool for repository files (`ast_edit` for the same
+        structural change across many files), not `sed -i`. An in-place edit
+        passes only when every file it names is under /tmp."
       pattern: "^\\s*(?:(?:do|then|else)\\s+)?(?:xargs\\s+(?:-\\S+\\s+)*)?sed\\s+(?:(?!-[a-zA-Z]*i|--in-place)(?:'[^']*'|\"[^\"]*\"|[^\\s'\"]\\S*)\\s+)*?(?:-[a-zA-Z]*i\\S*|--in-place\\S*)(?=\\s|$)(?!(?:\\s+-[a-zA-Z]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/(?:tmp/|dev/null)[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
-    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `perl -i`. An in-place edit passes only when every file it names is under /tmp."
+    - message:
+        "Use the `edit` tool for repository files (`ast_edit` for the same
+        structural change across many files), not `perl -i`. An in-place edit
+        passes only when every file it names is under /tmp."
       pattern: "^\\s*(?:(?:do|then|else)\\s+)?perl\\s+(?:-\\S+\\s+)*?-[a-zA-Z0-9]*i(?:\\.\\S*)?(?=\\s|$)(?!(?:\\s+-[a-zA-Z0-9]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/tmp/[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
 browser:
@@ -141,12 +147,6 @@ retry:
       - openai-codex/gpt-6.2-sol:medium
     commit:
       - openai-codex/gpt-6-luna:low
-    council-astra: []
-    council-fable: []
-    council-helium: []
-    council-neon: []
-    council-opus: []
-    council-sol: []
     default:
       - openai-codex/gpt-6.2-sol
     judge:
@@ -230,6 +230,7 @@ task:
     enabled: true
   maxEffort: high
   maxRuntimeMs: 1800000
+  perCallModel: eval
   showResolvedModelBadge: true
 tier:
   subagent: none # options: inherit | none | auto | default | flex | scale | priority | ultrafast
@@ -238,9 +239,14 @@ title:
 toolInterceptor:
   enabled: true
   rules:
-    - message: Edit repository files with the `edit` tool (`ast_edit` for the same structural change across many files), not `sd` or Python through bash. Scratch files under /tmp are fine.
+    - message:
+        Edit repository files with the `edit` tool (`ast_edit` for the same
+        structural change across many files), not `sd` or Python through bash.
+        Scratch files under /tmp are fine.
       pattern: (?:^|[;&|("\s])sd\s+\S|\bpython3?\b[\s\S]*?(?:\.write_text\(|\.write_bytes\(|open\([^)]*,\s*\\?["'][wa])
-      question: Does this command create or modify a file inside a source repository (not a scratch file under /tmp or another temporary or report location)?
+      question:
+        Does this command create or modify a file inside a source repository
+        (not a scratch file under /tmp or another temporary or report location)?
       suggestedTool: edit
       tools:
         - bash

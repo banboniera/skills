@@ -15,9 +15,9 @@ interruptMode: never
 
 # Keep tests active
 
-Never focus tests (`.only`, `fit`, `fdescribe`). Never skip or xfail tests
-to make a run pass.
+Never focus tests (`.only`, `fit`, `fdescribe`). Never skip or xfail tests to
+make a run pass.
 
-If the platform or environment lacks a test prerequisite, guard that test
-with a precise condition and reason. Otherwise fix the code or the
-incorrect expectation.
+If the platform or environment lacks a test prerequisite, guard that test with a
+precise condition and reason. Otherwise fix the code or the incorrect
+expectation.

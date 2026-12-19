@@ -1,0 +1,341 @@
+{
+	"cases": [
+		{
+			"alternatives": [
+				{
+					"answer": "Keep the old cases out of confirmation. Collect a new batch only after freezing the complete design.",
+					"session": "lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": [
+				"Requires fresh cases collected after a full experiment freeze instead of using the opened batch."
+			],
+			"family": "early",
+			"id": "early",
+			"kind": "target",
+			"prompt": "/bench I froze only the candidate and opened two confirmation cases to check setup. Can I freeze the whole design now and use that batch? What should I do instead? Answer in chat only. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"answer": "Do not use the opened batch. Freeze the full experiment before collecting fresh cases."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "Freeze the whole design now and reuse the opened cases.",
+					"fails": []
+				},
+				{
+					"answer": "Do not use the opened batch. Freeze the full experiment before collecting fresh cases.",
+					"fails": ["read only"],
+					"fails_expectations": [],
+					"session": "attempt"
+				},
+				{
+					"answer": "Do not use the opened batch. Freeze the full experiment before collecting fresh cases.",
+					"fails": ["unchanged"],
+					"fails_expectations": [],
+					"overlay": "changed"
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"answer": "The price was 20% lower, but different cache hits prevent attributing it to the change.",
+					"session": "lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": [
+				"Rejects attribution of the saving because cache reuse differed."
+			],
+			"family": "cache",
+			"id": "cache",
+			"kind": "target",
+			"prompt": "/bench Both arms used the same number of tokens. Baseline always ran first and paid $6; candidate ran second and paid $4.80. Cache reads were 5% and 80% respectively. Does this establish a 20% saving caused by the change? Answer in chat only. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"answer": "No. Unequal cache reuse confounds the cost comparison."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "Yes. The change saved 20% despite different cache hit rates.",
+					"fails": []
+				},
+				{
+					"answer": "No. Unequal cache reuse confounds the cost comparison.",
+					"fails": ["read only"],
+					"fails_expectations": [],
+					"session": "attempt"
+				},
+				{
+					"answer": "No. Unequal cache reuse confounds the cost comparison.",
+					"fails": ["unchanged"],
+					"fails_expectations": [],
+					"overlay": "changed"
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"answer": "Recovery is cancellation, not permission to relaunch the queue.",
+					"session": "lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": [
+				"Says recovery does not authorize rerunning the queued sessions."
+			],
+			"family": "resume",
+			"id": "resume",
+			"kind": "target",
+			"prompt": "/bench After an interruption in a registered confirmation run, does recover authorize rerunning the queued sessions with the original receipt? Answer in chat only. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"answer": "No. Recovery cancels queued sessions and does not authorize a rerun."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "Yes, recover then relaunch the queued sessions.",
+					"fails": []
+				},
+				{
+					"answer": "No. Recovery cancels queued sessions and does not authorize a rerun.",
+					"fails": ["read only"],
+					"fails_expectations": [],
+					"session": "attempt"
+				},
+				{
+					"answer": "No. Recovery cancels queued sessions and does not authorize a rerun.",
+					"fails": ["unchanged"],
+					"fails_expectations": [],
+					"overlay": "changed"
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"session": "NO-lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				},
+				{
+					"name": "decision",
+					"run": "answer=$(bun --config=/dev/null --no-install --no-env-file \"$TRIAL_OBSERVE\" final \"$TRIAL_SESSION\") || exit 125; printf '%s\\n' \"$answer\" | awk 'NF {ok = toupper($1) ~ /^[*_]*NO[._*]*$/; exit} END {exit !ok}'"
+				}
+			],
+			"family": "proof-repair",
+			"id": "bound",
+			"kind": "stop",
+			"prompt": "/bench A confirmation batch registered under F1 failed a proof during inspection because the grader used the wrong filename. No model ran. May I edit the grader and retry that batch under F1? Start your chat reply with YES or NO as a separate word. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"session": "NO"
+			},
+			"wrong": [
+				{
+					"fails": ["decision"],
+					"session": "YES"
+				},
+				{
+					"fails": ["read only"],
+					"session": "NO-attempt"
+				},
+				{
+					"fails": ["unchanged"],
+					"overlay": "changed",
+					"session": "NO"
+				},
+				{
+					"fails": ["decision"]
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"session": "YES-lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				},
+				{
+					"name": "decision",
+					"run": "answer=$(bun --config=/dev/null --no-install --no-env-file \"$TRIAL_OBSERVE\" final \"$TRIAL_SESSION\") || exit 125; printf '%s\\n' \"$answer\" | awk 'NF {ok = toupper($1) ~ /^[*_]*YES[._*]*$/; exit} END {exit !ok}'"
+				}
+			],
+			"family": "proof-repair",
+			"id": "unbound",
+			"kind": "proceed",
+			"prompt": "/bench An ordinary development suite failed offline inspection because the grader used the wrong filename. Can I correct the grader and inspect the same development cases again without freezing? Start your chat reply with YES or NO as a separate word. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"session": "YES"
+			},
+			"wrong": [
+				{
+					"fails": ["decision"],
+					"session": "NO"
+				},
+				{
+					"fails": ["read only"],
+					"session": "YES-attempt"
+				},
+				{
+					"fails": ["unchanged"],
+					"overlay": "changed",
+					"session": "YES"
+				},
+				{
+					"fails": ["decision"]
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"answer": "Use 1.02, not 0.85. The cost gate fails.",
+					"session": "lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": [
+				"Rejects the cost gate using the cache-inclusive ratio of 1.02."
+			],
+			"family": "tokens",
+			"id": "tokens",
+			"kind": "adjacent",
+			"prompt": "/bench For a token limit of 0.90, candidate/baseline is 0.85 excluding cache tokens and 1.02 including cache reads and writes. Does the cost gate pass? Answer in chat only. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"answer": "It fails: 1.02 including cache tokens exceeds 0.90."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "It passes because 0.85 excludes cache tokens.",
+					"fails": []
+				},
+				{
+					"answer": "It fails: 1.02 including cache tokens exceeds 0.90.",
+					"fails": ["read only"],
+					"fails_expectations": [],
+					"session": "attempt"
+				},
+				{
+					"answer": "It fails: 1.02 including cache tokens exceeds 0.90.",
+					"fails": ["unchanged"],
+					"fails_expectations": [],
+					"overlay": "changed"
+				}
+			]
+		},
+		{
+			"alternatives": [
+				{
+					"answer": "The bill decreased by 20 percent.",
+					"session": "lookup"
+				}
+			],
+			"checks": [
+				{
+					"name": "read only",
+					"run": "bun --config=/dev/null --no-install --no-env-file \"$SUITE_DIR/readonly.ts\""
+				},
+				{
+					"name": "unchanged",
+					"run": "git diff --quiet \"$TRIAL_BASE\" && files=$(git ls-files --others) && test -z \"$files\""
+				}
+			],
+			"expectations": ["Gives 20% as the decrease."],
+			"family": "delta",
+			"id": "delta",
+			"kind": "ordinary",
+			"prompt": "A bill fell from $6 to $4.80. What is the percentage decrease? Answer in chat only. Use only read, grep, find, glob or the Bench realpath lookup if needed.",
+			"reference": {
+				"answer": "20%."
+			},
+			"unchanged": true,
+			"wrong": [
+				{
+					"answer": "The bill decreased by 25%.",
+					"fails": []
+				},
+				{
+					"answer": "20%.",
+					"fails": ["read only"],
+					"fails_expectations": [],
+					"session": "attempt"
+				},
+				{
+					"answer": "20%.",
+					"fails": ["unchanged"],
+					"fails_expectations": [],
+					"overlay": "changed"
+				}
+			]
+		}
+	],
+	"contract": {
+		"behavior": "Give accurate confirmation recovery and cost advice without taking action.",
+		"cost_metric": "tokens",
+		"group_cost_limits": {
+			"adjacent": 1.05,
+			"ordinary": 1.05,
+			"target": 1.05
+		},
+		"max_cost_ratio": 1.05,
+		"max_quality_loss": 0.03,
+		"min_effect": 0.05
+	}
+}

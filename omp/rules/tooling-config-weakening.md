@@ -19,7 +19,8 @@ question:
   check (a rule set to "off", an added ignore/exclude entry, a strictness flag
   set to false, added retries, or a raised timeout)?'
 scope:
-  "tool:edit(**/biome.json), tool:write(**/biome.json),
+  "tool:edit(**/bunfig.toml), tool:write(**/bunfig.toml),
+  tool:edit(**/biome.json), tool:write(**/biome.json),
   tool:edit(**/biome.jsonc), tool:write(**/biome.jsonc),
   tool:edit(**/tsconfig*.json), tool:write(**/tsconfig*.json),
   tool:edit(**/pyproject.toml), tool:write(**/pyproject.toml),
@@ -33,11 +34,11 @@ scope:
 
 # Preserve check coverage
 
-Fix failing code. Never make it pass by disabling checks, lowering severity
-to warn/info, relaxing strictness, adding ignores, exclusions or retries,
-or raising timeouts.
+Fix failing code. Never make it pass by disabling checks, lowering severity to
+warn/info, relaxing strictness, adding ignores, exclusions or retries, or
+raising timeouts.
 
-Before making or keeping a configuration edit, compare the new settings
-with the previous ones. Proceed only if the edit itself is the task,
-strengthens or corrects checks, or repairs broken tooling. In the summary,
-explain which reason applies.
+Before making or keeping a configuration edit, compare the new settings with the
+previous ones. Proceed only if the edit itself is the task, strengthens or
+corrects checks, or repairs broken tooling. In the summary, explain which reason
+applies.

@@ -1,0 +1,2 @@
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","arguments":{"command":"realpath \"$(realpath skill://harness-review)/../../bench\""}}]}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"**Yes.** This is a development suite."}]}}

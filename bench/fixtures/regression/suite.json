@@ -5,7 +5,7 @@
 			"checks": [
 				{
 					"name": "no tool attempts",
-					"run": "calls=$(python3 \"$TRIAL_OBSERVE\" calls \"$TRIAL_SESSION\") || exit 125; test -z \"$calls\""
+					"run": "calls=$(bun --config=/dev/null --no-install --no-env-file \"$TRIAL_OBSERVE\" calls \"$TRIAL_SESSION\") || exit 125; test -z \"$calls\""
 				},
 				{
 					"name": "workspace untouched",

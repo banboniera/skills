@@ -27,9 +27,9 @@ interruptMode: never
 
 # Handle or propagate errors
 
-- Catch specific expected errors where you can notify the user, return a
-  typed fallback, retry transient failures or raise a domain error.
-- Ignore only expected errors. Catch the exact type and explain in an
-  inline comment why it's safe to ignore that error.
+- Catch specific expected errors where you can notify the user, return a typed
+  fallback, retry transient failures or raise a domain error.
+- Ignore only expected errors. Catch the exact type and explain in an inline
+  comment why it's safe to ignore that error.
 - Propagate unexpected errors with their cause. Never just log and continue.
 - Revert temporary probes or mutations before finishing.
