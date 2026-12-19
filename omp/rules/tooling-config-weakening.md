@@ -33,9 +33,11 @@ scope:
 
 # Preserve check coverage
 
-Compare settings before making or keeping an edit. Change configuration
-only when it's the task, to strengthen or correct checks, or to repair
-broken tooling. Explain why in the summary.
+Fix failing code. Never make it pass by disabling checks, lowering severity
+to warn/info, relaxing strictness, adding ignores, exclusions or retries,
+or raising timeouts.
 
-Fix failing code. Never disable checks, lower severity to warn/info, relax
-strictness, add ignores, exclusions or retries, or raise timeouts to pass.
+Before making or keeping a configuration edit, compare the new settings
+with the previous ones. Proceed only if the edit itself is the task,
+strengthens or corrects checks, or repairs broken tooling. In the summary,
+explain which reason applies.

@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from gateway import Gateway, Grant, Price, stream_usage
+from gateway import Gateway, Grant, Price, stream_cost
 
 D = Decimal
 CATALOG_MODEL = {
@@ -78,10 +78,10 @@ class GatewayTests(unittest.TestCase):
     def test_charged_error_over_hold_closes_the_grant(self):
         grant = Grant(D("1"))
         held, _ = grant.reserve(self.price, 100, 1024)
-        cost, counts = stream_usage(
+        cost = stream_cost(
             'data: {"type":"error","error":{"usage":{"cost":{"total":0.01}}}}\n\n'
         )
-        self.assertIsNone(counts)
+        self.assertEqual(cost, D("0.01"))
         grant.settle(held, cost)
         self.assertIsNone(grant.reserve(self.price, 100, 1024))
         self.assertEqual(grant.revoke(), D(".01"))
@@ -105,10 +105,10 @@ class GatewayTests(unittest.TestCase):
     def test_missing_reported_cost_spends_whole_hold(self):
         grant = Grant(D("1"))
         held, _ = grant.reserve(self.price, 100, 4096)
-        reported, counts = stream_usage(
+        reported = stream_cost(
             'data: {"type":"done","message":{"usage":{"input":10}}}\n\n'
         )
-        self.assertIsNone(counts)
+        self.assertIsNone(reported)
         grant.settle(held, reported)
         self.assertEqual(grant.spent, D("0.02068"))
         self.assertIsNone(grant.reserve(self.price, 100, 4096))
@@ -117,27 +117,21 @@ class GatewayTests(unittest.TestCase):
         grant = Grant(D("0.016"))
         held, _ = grant.reserve(self.price, 2000, 1024)
         prior = 'data: {"type":"done","message":{"usage":{"input":0,"cacheRead":900,"cacheWrite":0,"cost":{"total":0.001}}}}\n\n'
-        reported, _ = stream_usage(prior)
-        grant.settle(held, reported)
+        grant.settle(held, stream_cost(prior))
         self.assertEqual(grant.reserve(self.price, 2000, 4096), (D("0.015"), 2200))
 
-    def test_stream_usage_reads_only_final_events(self):
+    def test_stream_cost_reads_only_final_events(self):
         delta = (
             'data: {"type":"text_delta","message":{"usage":{"cost":{"total":1}}}}\n\n'
         )
-        self.assertEqual(stream_usage(delta), (None, None))
+        self.assertIsNone(stream_cost(delta))
         sse = (
             delta
             + 'data: {"type":"done","message":{"usage":{"input":2,"cacheRead":3,"cacheWrite":4,"cost":{"total":0.0001234567890123456789}}}}\n\n'
             "data: [DONE]\n\n"
         )
-        self.assertEqual(
-            stream_usage(sse),
-            (
-                D("0.0001234567890123456789"),
-                {"input": 2, "cacheRead": 3, "cacheWrite": 4},
-            ),
-        )
+        self.assertEqual(stream_cost(sse), D("0.0001234567890123456789"))
+        self.assertIsNone(stream_cost(sse + 'data: {"type":"error"}\n'))
 
     @contextmanager
     def local_gateway(self):

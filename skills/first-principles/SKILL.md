@@ -13,6 +13,9 @@ A request for advice is not permission to build.
 - If the user wants a fresh solution before comparison, asks to work from
   scratch, or withholds the current approach, follow
   [independent research](references/independent.md) **before project discovery**.
+  Present the proposal and **end the turn** for discussion. Wait for the
+  user to ask for comparison or implementation before inspecting the
+  project. Respect any remaining exclusions.
 - Otherwise, work in context, including when comparing existing options.
 
 ## Derive the requirements
@@ -77,8 +80,9 @@ that are theirs to make.
 Distinguish two questions:
 
 - What would you design from scratch?
-- Is it worth switching? Account for transition cost and risk unless
-  waived. Keep the existing solution when it wins.
+- When comparison with the existing solution is in scope, is it worth
+  switching? Account for transition cost and risk unless waived. Keep
+  the existing solution when it wins.
 
 Lead with the recommendation, how it works, why the alternative loses and
 what would reverse the choice.
@@ -90,6 +94,6 @@ If the user asked only for advice, stop here.
 Preserve required approvals. If new information invalidates the decision,
 pause affected work and explain what changed before proceeding.
 
-Carry the chosen behavior and acceptance cases into implementation.
-Capture any baseline before editing. Migrate affected callers and verify
-the behavior through them.
+Capture any baseline before editing. Carry the chosen behavior and
+acceptance cases into implementation. Migrate affected callers and
+verify the behavior through them.

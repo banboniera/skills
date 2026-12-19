@@ -172,14 +172,19 @@ def require_output(result: subprocess.CompletedProcess, what: str) -> str:
     return result.stdout
 
 
-def _setup(case: dict, copy: Copy):
+def _prepare_case(
+    case: dict, suite_dir: Path, built: profiles.Snapshot, root: Path
+) -> Copy:
+    work = root / "work"
+    base = prepare_copy(case, suite_dir, built, work)
     if command := case.get("setup"):
         result = invoke(
             ["/bin/sh", "-c", command],
-            sandbox.View(copy.work, [copy.work]),
+            sandbox.View(work, [work]),
             timeout=duration_seconds(case.get("max_time", "20m")),
         )
         require_output(result, "setup")
+    return Copy(work, base)
 
 
 def run_checks(
@@ -216,13 +221,13 @@ def _prove_state(
 ) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="omp-proof-") as temp:
         root = Path(temp)
-        work = root / "work"
-        copy = Copy(work, prepare_copy(case, suite_dir, built, work))
-        _setup(case, copy)
+        copy = _prepare_case(case, suite_dir, built, root)
         if overlay := evidence.get("overlay"):
-            _plain_tree(work)
+            _plain_tree(copy.work)
             # A preserved fixture mtime can hide a same-size edit from Git.
-            _copy_tree(_suite_path(suite_dir, overlay), work, copy_function=shutil.copy)
+            _copy_tree(
+                _suite_path(suite_dir, overlay), copy.work, copy_function=shutil.copy
+            )
         if path := evidence.get("session"):
             transcript = _suite_path(suite_dir, path)
             _plain_tree(transcript)
@@ -258,47 +263,40 @@ def _positive_proof(prefix, checks):
     return problems
 
 
-def _proof_states(case, *, legacy):
-    unchanged = not legacy and case.get("unchanged", False)
-    if case["kind"] == "target" or (
-        not legacy and (unchanged or case["kind"] in {"ordinary", "adjacent"})
-    ):
-        yield "start state", {}, unchanged
-    yield "reference", case["reference"], True
-    if not legacy:
-        for i, alt in enumerate(case.get("alternatives", ()), 1):
-            yield f"alternative[{i}]", alt, True
+def _proof_states(case):
+    unchanged = case.get("unchanged", False)
+    if unchanged or case["kind"] in {"target", "ordinary", "adjacent"}:
+        yield "start state", {}, "accept" if unchanged else "reject start"
+    yield "reference", case["reference"], "accept"
+    for i, alt in enumerate(case.get("alternatives", ()), 1):
+        yield f"alternative[{i}]", alt, "accept"
     for i, wrong in enumerate(case["wrong"], 1):
-        answer_only = (
-            not legacy and bool(case.get("expectations")) and wrong.get("fails") == []
-        )
-        yield f"wrong[{i}]", wrong, answer_only
+        answer_only = case.get("expectations") and wrong.get("fails") == []
+        yield f"wrong[{i}]", wrong, "accept" if answer_only else "reject proof"
 
 
-def prove(
-    case: dict, suite_dir: Path, built: profiles.Snapshot, *, legacy: bool = False
-) -> list[str]:
+def prove(case: dict, suite_dir: Path, built: profiles.Snapshot) -> list[str]:
     if not case.get("checks"):
         return []
     problems = []
     uncovered = {check["name"] for check in case["checks"]}
-    for label, evidence, must_pass in _proof_states(case, legacy=legacy):
+    for label, evidence, expectation in _proof_states(case):
         prefix = f"{case['id']} {label}"
         try:
             checks = _prove_state(case, suite_dir, built, evidence)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             problems.append(f"{prefix}: {error}")
             continue
-        if must_pass:
+        if expectation == "accept":
             problems.extend(_positive_proof(prefix, checks))
-        elif label == "start state":
+        elif expectation == "reject start":
             if not any(check["passed"] is False for check in checks):
                 problems.append(f"{prefix}: no check failed")
         else:
             problems.extend(_negative_proof(prefix, checks, evidence, uncovered))
     if uncovered:
         message = f"{case['id']}: no negative proof for {sorted(uncovered)}"
-        if legacy or problems:
+        if problems:
             print(message)
         else:
             problems.append(message)
@@ -610,9 +608,7 @@ def run_trial(
     status, code, evidence = "setup-failed", None, {}
     granted = False
     try:
-        work = job.path / "work"
-        copy = Copy(work, prepare_copy(job.case, trial.suite_dir, trial.built, work))
-        _setup(job.case, copy)
+        copy = _prepare_case(job.case, trial.suite_dir, trial.built, job.path)
         current = profile(job.path, trial.built, read_only=job.read_only)
         token = gateway.issue(trial.cap, trial.models)
         granted = True

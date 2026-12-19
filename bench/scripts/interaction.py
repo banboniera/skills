@@ -160,6 +160,9 @@ class Script:
                 return index
         return None
 
+    def can_reply(self, index) -> bool:
+        return type(index) is int and index in self.remaining
+
     def reply(self, index: int) -> str:
         rule = self.remaining.pop(index)
         kind = rule["kind"]

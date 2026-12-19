@@ -2,8 +2,6 @@ import os
 import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 
 import profiles
@@ -78,19 +76,11 @@ class ProofTests(unittest.TestCase):
                 self.case["kind"] = kind
                 self.assertIn("start state: no check failed", self.prove())
 
-    def test_legacy_unnamed_rejection_and_advisory_coverage(self):
-        del self.case["alternatives"]
+    def test_unnamed_rejection_still_requires_a_failed_check(self):
         self.case["wrong"][0]["fails"] = []
         self.assertEqual(self.prove(), "")
-        self.case["checks"].append({"name": "other", "run": "true"})
-        output = self.enterContext(redirect_stdout(StringIO()))
-        self.assertEqual(
-            session.prove(self.case, self.suite, self.built, legacy=True), []
-        )
-        self.assertIn("no negative proof for ['other']", output.getvalue())
         self.case["wrong"][0]["overlay"] = "good"
-        problems = session.prove(self.case, self.suite, self.built, legacy=True)
-        self.assertIn("wrong[1]: no check failed", "\n".join(problems))
+        self.assertIn("wrong[1]: no check failed", self.prove())
 
     def test_unchanged_explanations_and_attempts_test_separate_failures(self):
         self.case.update(

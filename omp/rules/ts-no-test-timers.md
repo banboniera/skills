@@ -20,7 +20,8 @@ time. For platform clock integration tests, explain why fake time cannot work.
 
 - Playwright: use locator auto-waiting and web-first assertions or
   `expect.poll`, never `page.waitForTimeout`.
-- Vitest/Testing Library: use `vi.useFakeTimers()` and
-  `vi.advanceTimersByTime()` for timers, `findBy*` or `waitFor` for state.
+- Vitest/Testing Library:
+  - To control timers, use `vi.useFakeTimers()` and `vi.advanceTimersByTime()`.
+  - To wait for observable state, use `findBy*` or `waitFor`.
 
 Revert temporary probes before finishing.

@@ -228,7 +228,9 @@ class StatsTests(unittest.TestCase):
             pair("gate", "fail", kind="control"),
         ]
         result = stats.evaluate(pairs, QUALITY)
-        self.assertEqual(result["families"], {"same": 1, "other": -1})
+        self.assertEqual(
+            result["slices"]["target"]["families"], {"same": 1, "other": -1}
+        )
         self.assertEqual(result["mean"], 0)
         self.assertEqual(stats.evaluate(pairs[:150], QUALITY)["quality"], "uncertain")
 
@@ -241,12 +243,14 @@ class StatsTests(unittest.TestCase):
             pair("single", candidate="fail"),
         ]
         data = stats.evaluate(pairs, QUALITY)
-        self.assertEqual(data["families"], {"mixed": 0.25, "single": -1})
+        target = data["slices"]["target"]
+        self.assertEqual(target["families"], {"mixed": 0.25, "single": -1})
         self.assertEqual(data["mean"], -0.375)
+        self.assertEqual(target["pass_rate"], {"baseline": 0.625, "candidate": 0.25})
         pairs.append(pair("mixed", "incomplete"))
-        self.assertEqual(
-            stats.evaluate(pairs, QUALITY)["families"], {"mixed": None, "single": -1}
-        )
+        target = stats.evaluate(pairs, QUALITY)["slices"]["target"]
+        self.assertEqual(target["families"], {"mixed": None, "single": -1})
+        self.assertEqual(target["pass_rate"], {"baseline": None, "candidate": 0.3})
 
     def test_feasibility_predicts_bound_not_power(self):
         contract = QUALITY | {"min_effect": 0.1}

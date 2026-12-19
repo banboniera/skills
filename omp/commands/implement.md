@@ -7,59 +7,88 @@ argument-hint: "[<request> | <design>]"
 
 Request: {{ args | tojson }}
 
-Treat the arguments as one request. Without arguments, use the unambiguous
-selected design in this conversation. Don't infer a selection from a list
-of options. Otherwise ask what to implement and stop. A request only for a
-decision, review or maintenance sweep belongs to the corresponding workflow;
-do not start a build for it.
+## Identify what to implement
+
+- **With arguments:** treat them as one request.
+- **Without arguments:** use the design selected in this conversation.
+  Don't infer a selection from a list of options. If the selection is
+  missing or ambiguous, ask what to implement and stop.
+
+For a decision, review or maintenance sweep alone, use the corresponding
+workflow. Don't start a build.
 
 Keep settled choices. For an open consequential choice, use
 [first principles](skill://first-principles) before deciding. If independent
-research is requested, honor its discussion stop before reading the project.
+research is requested, present the proposal and stop for discussion
+before reading the project.
 
 ## Prepare delivery
 
-Recover the latest request, constraints, approved actions, checkout and any
-work already underway. Check the design against actual callers and tests.
-For each outcome, identify a public acceptance check, failure cases and
-baseline evidence needed before editing. Include required project checks.
-Treat an infeasible decision as a blocker for affected work, not permission
-to silently substitute another design.
+Recover the latest request, constraints, approved actions, checkout and
+work in progress. Check the design against actual callers and tests.
+Before editing, define each outcome from the caller's perspective:
+what should succeed, what should fail and what must stay unchanged.
+Choose checks that distinguish those results from a plausible but
+incomplete fix. Identify baseline evidence and required project checks.
 
-Settle technical questions from evidence. Batch user-only decisions in
-`ask` with consequences and a recommendation. Approval must cover the
-actual action and target before any check, wrapper or worker can perform it.
-Silence and design selection are not action approvals. Continue independent
-work when one decision is blocked.
+### Decisions and approvals
+
+Neither silence nor design selection authorizes an action. Approval must
+cover the exact action and target before any check, wrapper or worker
+can perform it.
+
+Resolve technical questions using evidence. Use `ask` to group decisions
+only the user can make. Include consequences and a recommendation.
+
+If a decision is infeasible, block the affected work. Don't silently
+substitute another design. If a decision is blocked, continue work that
+doesn't depend on it.
 
 ## Review consequential plans before edits
 
 Use this gate for contract, storage, schema or dependency changes, coordinated
 changes across components, or distinct correctness risks. Skip it for a
-straightforward local change. State which applies and why.
+straightforward local change. State whether review is required and why.
+
+Start at most three plan reviews per delivery. When resuming, reuse valid
+clearance. If requirements, risk or approach change, pause affected work,
+revise the plan and review the changes not covered by prior clearance.
 
 1. Save a sanitized revision at `local://implement-<slug>-r<N>.md`. Include
    requirements, evidence, affected callers, proposed changes, ordering and
    checks, including failure paths.
 2. Request [Council](skill://council) artifact review of that revision.
-   Resolve material objections against evidence. Record which work is clear,
-   held or already proved. For held work, don't run implementation tests,
-   make edits or start implementers. A design discussion alone isn't plan
-   review.
-3. Reuse valid clearance on continuation. If requirements, risk or approach
-   change, pause affected work, revise and review the uncovered changes.
-   Limit review starts to three per delivery. Without required clearance,
-   report the held scope and plan path; don't bypass the gate.
+   A design discussion alone isn't plan review.
+3. Resolve material objections against evidence. Record which work is
+   cleared, held or already proved.
+
+For held work, don't run implementation tests, make edits or start
+implementers. Without required clearance, report the held scope and plan
+path; don't bypass the gate.
 
 ## Build and prove
 
-Capture the baseline including uncommitted changes. For changed behavior,
-observe the intended failure before fixing it, then prove success through
-the same interface. Use a user-level observation or measurement when a test
-can't express it. Preserve unaffected behavior, migrate every affected
-caller and remove superseded paths. Don't weaken assertions to get green.
+Preserve baseline evidence including uncommitted changes. For changed
+behavior, establish the prior result from existing evidence or a safe
+reproduction when needed.
 
+Don't weaken assertions to make checks pass. Treat reviewed acceptance
+tests as fixed unless the user approves a change. If one conflicts with
+the request, surface the conflict before changing the test.
+
+Preserve unaffected behavior, migrate every affected caller and remove
+superseded paths.
+
+After the last edit, prove the intended result through the same interface.
+Follow the project's verification instructions when available, including
+the relevant user flow and a failure case where applicable.
+If a test can't express the intended result, use a user-level observation
+or measurement.
 Verify the final state under the engineering rules, including inherited
-checks and any checkout handoff. Report delivered outcomes, evidence,
-consequential choices, approvals still needed and anything unverified.
-For reviewed plans, include the revision, material deviations and dissent.
+checks and any checkout handoff.
+
+## Report
+
+Include delivered outcomes, evidence, consequential choices, approvals
+still needed and anything unverified. For reviewed plans, include the
+revision, material deviations and dissent.

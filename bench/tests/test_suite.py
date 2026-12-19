@@ -98,17 +98,17 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(self._problems(), "")
         self.data["confirm"] = True
         self._save()
-        self.assertEqual(suite.load(self.path, legacy=True), self.data)
+        self.assertEqual(suite.load(self.path), self.data)
 
-    def test_legacy_proof_validation_preserves_existing_artifacts(self):
+    def test_empty_positive_answer_cannot_be_used_for_confirmation(self):
         case = self.data["cases"][0]
         case.update(
             reference={"answer": ""}, wrong=[{"answer": "Extraneous", "fails": []}]
         )
         self.data["confirm"] = True
         self._save()
-        self.assertIn("reference.answer", self._problems())
-        self.assertEqual(suite.load(self.path, legacy=True), self.data)
+        with self.assertRaisesRegex(SystemExit, "reference.answer"):
+            suite.load(self.path)
 
     def test_every_answer_property_requires_a_negative_proof(self):
         case = self.data["cases"][0]

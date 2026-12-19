@@ -32,47 +32,80 @@ Don't parse journals by hand. In Python eval, assign results to variables
 and use `silent=True`.
 
 1. Find candidates with `archive.calls` or `archive.grep`. Include workers
-   with `subagents=True`.
-2. Read the deciding agent's `archive.transcript`, then use
-   `archive.messages` for exact events.
+   with `subagents=True`. If results reach `limit`, split the window
+   before claiming complete coverage.
+2. Read the deciding agent's `archive.transcript` and check `omitted`.
+   Even when `omitted` is zero, the transcript can shorten individual
+   messages. For exact events, narrow the transcript with `turns` and
+   `detail` before using `archive.messages`.
 
 ### Scan for patterns and coverage
 
-The scan covers 14 days of project journals and workers by default,
-excluding this session tree. Audit worktrees and archived files separately.
+Use the scanner for broad audits or to check coverage and fork families.
+By default it covers 14 days of project journals and workers. It uses
+`PI_SESSION_FILE` to exclude the live session tree. If unset, don't
+assume the scan excluded this session. Audit worktrees and archived
+files separately.
 
-For broad audits or to check coverage and fork families, run from the
-project root:
+Use at most one output mode per run. If you need loads, tools, usage or
+contexts, use `--full` from the start and filter the report locally.
+
+| Output mode | Result |
+| --- | --- |
+| `--full` | All leads, inventory, contexts, tools, loads and usage |
+| `--inventory-only` | Inventory of local files without scanning history |
+| `--locate SOURCE` | Path for the ID before `:` in a lead's `source:line` |
+
+| Scope option | Effect |
+| --- | --- |
+| `--project DIR`, `--agent-dir DIR` | Project and profile |
+| `--since`, `--until` | UTC start inclusive, end exclusive |
+| `--exclude GLOB` | Skip matching journals; repeat as needed |
+| `--sessions DIR` | Project groups and loose journals |
+| `--sessions FILE` | One `.jsonl[.gz]` from any project, without workers |
+
+Excluding a main journal also excludes its workers. Run from the project
+root and append the options you need to the second line:
 
 ```sh
 S="$(realpath skill://harness-review/scripts/sessions.py)"
 python3 -B "$S"
 ```
 
+- With `--locate`, keep the scan's scope options. Decode the returned
+  JSON string and pass the private path to `archive.transcript`.
+- To include the latest base inventory from `PI_SESSION_FILE`, add
+  `--current` to a scan or inventory. Check `current_base.status`. If it
+  isn't `available`, consult `/context` if accessible or report the gap.
+  Missing inventory doesn't mean empty inventory.
+
+### Interpret scan results
+
 The scan ranks leads by number of fork families, then frequency.
 Start with coverage, gaps and the top ten leads. If `omitted_leads` is
 nonzero, check the locally filtered `--full` report before ruling out
 a signal.
 
-| Option | Scope |
-| --- | --- |
-| `--full` | All leads, inventory, contexts, tools, loads and usage |
-| `--current` | Latest base inventory from `PI_SESSION_FILE` |
-| `--inventory-only` | Inspect local files without scanning history |
-| `--project DIR`, `--agent-dir DIR` | Project and profile |
-| `--since`, `--until` | UTC start inclusive, end exclusive |
-| `--exclude GLOB` | Skip matching journals; repeat as needed |
-| `--sessions DIR` | Project groups and loose journals |
-| `--sessions FILE` | One `.jsonl[.gz]` from any project, without workers |
-| `--locate SOURCE` | Resolve the ID before `:` in a lead's `source:line` |
+When present, `coverage.lineage` counts unresolved or ambiguous parent
+links and journals in cycles. It covers all scanned main journal headers,
+even outside the time window. A parent may be out of scope. The scanner
+keeps uncertain histories separate, so check for copies before totaling usage.
 
-- With `--locate`, keep the scan's scope and pass the returned private
-  path to `archive.transcript`.
-- With `--current`, check `current_base.status`. If it isn't `available`,
-  consult `/context` if accessible or report the gap. Missing inventory
-  doesn't mean empty inventory.
+The scanner deduplicates worker entries only when the fork family,
+relative worker path, worker ID and entry bytes match. The worker count
+still refers to files.
 
 ## Verify before recommending
+
+### Choose the first check by symptom
+
+| Symptom | Check first |
+| --- | --- |
+| Wrong tool, rejected arguments, retries | Descriptions, schema, recovery |
+| High cost | Filtering, paging, injected context, memory, compaction |
+| Missed or spurious action | Timing, discovery, command expansion, handoff |
+| Unsafe or blocked action | Approval policy, permissions, hooks |
+| Slow or poor result | Model, routing, effort, fallback, task split, setup |
 
 ### Check counts, usage and elapsed time
 
@@ -87,21 +120,18 @@ Don't add overlapping durations to estimate elapsed time or savings.
 
 Compare the deciding agent's prompt or `/context` with `/settings`, files,
 overrides, plugins, MCP servers and hooks. Check what survived resets and
-compaction. A listing, an excerpt or a late reminder doesn't prove timely
-delivery to the deciding agent. Neither does a parent agent reading the
-instructions.
-
-| Symptom | Check first |
-| --- | --- |
-| Wrong tool, rejected arguments, retries | Descriptions, schema, recovery |
-| High cost | Filtering, paging, injected context, memory, compaction |
-| Missed or spurious action | Timing, discovery, command expansion, handoff |
-| Unsafe or blocked action | Approval policy, permissions, hooks |
-| Slow or poor result | Model, routing, effort, fallback, task split, setup |
+compaction. Neither a listing, an excerpt, a late reminder nor a parent
+agent reading the instructions proves timely delivery to the deciding agent.
 
 ### Distinguish skill discovery from delivery and use
 
 Was the skill available, selected, delivered in time, applied and useful?
+The scanner counts load events, not decisions. Its `refs` are samples.
+In `--full`, `skill_reads` groups successful requests by `uri` or `path`
+and marks line selectors with `_range`. Don't add these counts to `loads`
+or infer intent from the path. A maintenance read can count, and a fork
+can inherit a read. Check the deciding agent's actions before counting use.
+
 Explicit invocation doesn't test discovery. Check filters, name collisions
 and competing skills. To test discovery, vary only the description on
 tasks that don't name the skill and on near misses.
@@ -109,13 +139,10 @@ tasks that don't name the skill and on near misses.
 ## Compare capabilities
 
 Look for agents rebuilding commands or code, repeating calculations,
-gathering and filtering data by hand or checking objective conditions
-manually. Can you eliminate the step, use an existing tool or script it
-once? For judgment calls, look for ways to automate evidence collection
-and checks without deciding the outcome.
-
-Distinguish a missing helper from one the agent skipped, one that returned
-a wrong result and one that correctly left an exception for judgment.
+gathering and filtering data by hand, or checking objective conditions
+manually. Can you eliminate the step, use an existing tool or script it once?
+For judgment calls, look for ways to automate evidence collection and
+checks without deciding the outcome.
 
 Count relevant tasks, including those solved without the tool. Compare
 availability, choice, arguments, result and use against the best alternative.
@@ -124,19 +151,39 @@ necessary clarifications.
 
 ## Decide what to recommend
 
+Before recommending a fix, check whether an existing rule or tool covers
+the decision.
+
+- **Late or missing delivery:** recommend fixing delivery rather than
+  duplicating a rule.
+- **Step skipped:** check conflicts, access and handoffs.
+- **Step followed:** distinguish a faulty procedure or result from an
+  exception correctly left to judgment.
+- **Uncertain cause:** make the recommendation conditional and name the
+  check that would settle it.
+
+Leave guidance edits to `skill-author` and experiments to `/bench`.
+Match the recommendation to the evidence:
+
 - **Add** for an unmet need or brittle workaround.
 - **Change** confusing boundaries, arguments, errors or bulky output.
-  Test a better interface before merging tools.
-- **Remove** a tool or guidance only if a reversible test without it
-  preserves required behavior. Without that evidence, propose a `/bench`
-  case instead.
+  Test a better interface before merging tools. When broadening a trigger,
+  check for unwanted actions on near misses.
+- **Remove or narrow** a tool or guidance only if a reversible test
+  shows that the proposal preserves required behavior. Without that
+  evidence, propose a `/bench` case instead.
+  - Require the same evidence for making a step optional, narrowing a
+    trigger or changing a default where coverage could be lost.
+  - Compare the baseline with the exact proposal on affected tasks.
+    Overhead alone doesn't show the change is safe.
   - Check consumers, rare critical uses and combined removals.
   - Does the substitute cover the same trigger, role, permissions and
     timing? What happens if it fails or hits quota?
   - Overlapping wording and structural checks don't prove equivalence.
     Hiding a tool doesn't revoke access.
-- **Keep** unique capabilities. Limit exposure for rare ones. Without a
-  relevant task, the tool's value is unknown.
+- **Keep** unique capabilities. Apply the same coverage check before
+  limiting exposure for rare ones. Without a relevant task, the tool's
+  value is unknown.
 
 ## Rank findings and hand off
 

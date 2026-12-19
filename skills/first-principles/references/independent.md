@@ -25,11 +25,12 @@ priorities. For each detail, ask: would this still be required if the
 current solution disappeared? Permission to rewrite doesn't waive external
 obligations. Don't read the project to fill gaps.
 
-Before dispatch, check what the brief treats as optional. For example,
-if the user mentions two databases, must both keep working? Ask about
-required behavior if the answer would change the choice, or mark the
-requirement as unknown and have the researcher consider both cases.
-Don't ask how the current solution works.
+Before dispatch, check what the brief treats as optional. Ask the user
+whether a behavior is required if the answer would change the design
+choice, or mark the requirement as unknown and have the researcher
+consider both possibilities. Don't ask how the current solution works.
+
+For example, if the user mentions two databases, must both keep working?
 
 ## Check Council requirements
 
@@ -64,7 +65,7 @@ brief and stop.
 
 ## Relay public sources
 
-When the researcher requests sources:
+When the researcher requests sources, the coordinator must:
 
 1. Exclude the target project, mirrors, private or local destinations
    and authenticated sessions.
@@ -90,7 +91,8 @@ to the solution based on a prompt or self-report alone.
 
 If you received a preview, read the full reply at `agent://<id>`.
 Present the researcher's original proposal, evidence and limitations in
-chat. An exposed coordinator must relay it verbatim. **End the turn.**
+chat. An exposed coordinator must relay all three verbatim.
+**End the turn.**
 
 Send corrections to the researcher. Present revisions separately with
 their reasons.
@@ -98,12 +100,10 @@ their reasons.
 ## Compare only when invited
 
 Wait until the user asks to compare or proceed with implementation.
-Then inspect current behavior, callers, tests and integration constraints.
-Respect any remaining exclusions.
+Respect any remaining exclusions. Normal action approvals still apply.
+Compare without building unless a build was requested.
 
+Inspect current behavior, callers, tests and integration constraints.
 Evaluate both designs on the same cases. Label newly discovered
 requirements and apply them to both. Explain what changed the
 recommendation, if anything.
-
-Compare without building unless a build was requested. Normal action
-approvals still apply.

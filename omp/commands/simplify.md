@@ -35,10 +35,11 @@ no approval.
 
 ## Understand the problem
 
-For broad targets, track scope internally by area. Reconcile reviewed areas,
-justified exclusions and gaps, including delegated work, before stopping.
-Search hits and reviewer agreement identify candidates, not coverage.
-Review any remaining areas or report the gaps instead of claiming completion.
+For broad targets, track scope internally by area. Search hits and reviewer
+agreement identify candidates, not coverage. Before stopping, account for
+each area, including delegated work. Identify what was reviewed and justify
+any exclusions. Review the remaining areas or report the gaps instead of
+claiming completion.
 
 Trace callers, tests and docs. Distinguish requirements from implementation
 choices. Identify what makes behavior hard to predict or code hard to change.
@@ -56,28 +57,33 @@ clear solutions, prefer fewer concepts, components and dependencies.
   invalid states by design where practical. Keep genuine exceptions visible.
 - Share rules that must change together. Keep independent policies separate
   even when they look alike. Split unrelated workflows instead of adding flags.
-- Group related decisions. Choose names that convey purpose. Extract a
-  helper if its contract lets readers skip the details, even with one caller.
-  Inline helpers that obscure the logic without hiding meaningful complexity.
+- Group related decisions. Choose names that convey purpose.
+- Extract a helper if its contract lets readers skip the details, even
+  with one caller. Inline helpers that obscure the logic without hiding
+  meaningful complexity.
 
-Skip cosmetic or speculative changes. Stop when no worthwhile simplifications
-remain in the starting points or the causes traced from them.
+Skip cosmetic or speculative changes.
 
 ## Apply the design
 
-Plan checks before editing. Establish a behavioral baseline before rewrites
-and for any behavior at risk that existing tests don't cover.
+Plan checks before editing. Establish a behavioral baseline before every
+rewrite. Even without a rewrite, establish a baseline for any behavior
+at risk that existing tests don't cover.
 
-Refactor related code and tests across the project. Avoid unrelated edits
-and reformatting.
+Refactor related code and tests across the project. Never weaken tests.
+Avoid unrelated edits and reformatting.
 
 - Check references, configuration and dynamic lookups before declaring
-  code unused. Delete superseded code. When authorized to retire an
-  interface, migrate all callers without shims or aliases.
-- Remove redundant conversions and state. Preserve historical snapshots.
+  code unused. Delete superseded code.
+- When authorized to retire an interface, migrate all callers without
+  shims or aliases.
+- Preserve historical snapshots. Remove redundant conversions and state.
   Derive values that are cheap to compute instead of keeping copies in sync.
 - Keep validation at trust boundaries. Remove a guard only if every path
   already guarantees its condition.
+
+When no worthwhile simplifications remain in the starting points or the
+causes traced from them, stop simplifying and verify any changes you made.
 
 ## Verify the result
 
@@ -88,6 +94,5 @@ Undo your edits if they offer no concrete benefit or merely shift
 complexity to callers, configuration or operations.
 
 Run required checks. Test through affected callers, including edge cases
-and failures. Never weaken tests. Fix regressions you introduced. If a
-change is unsafe or unverifiable, undo only your edits to that change
-and rerun affected checks.
+and failures. Fix regressions you introduced. If a change is unsafe or
+unverifiable, undo only your edits to that change and rerun affected checks.

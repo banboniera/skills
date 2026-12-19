@@ -5,16 +5,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from copy import deepcopy
 from secrets import SystemRandom
+from string import ascii_uppercase
 from time import monotonic
 from typing import NamedTuple
 
 _QUORUM = 2
 _MEMBERS = (
     "council-opus",
-    "council-sol",
+    "council-helium",
     "council-fable",
     "council-astra",
     "council-neon",
+    "council-sol",
 )
 _FRESH = """Work independently. Don't seek the existing solution.
 If you see it, stop and set exposed to true.
@@ -465,7 +467,7 @@ class Council:
             if self._fresh and proposal["exposed"]:
                 missing[member] = "exposed to existing solution"
                 continue
-            label = "ABCDE"[len(self._submissions)]
+            label = ascii_uppercase[len(self._submissions)]
             option = {
                 k: v for k, v in proposal.items() if k not in {"claims", "exposed"}
             }

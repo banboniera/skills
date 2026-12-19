@@ -96,18 +96,11 @@ def _status(db: sqlite3.Connection, plan_id: str) -> dict:
 class Freeze:
     id: str
     digest: str
-    experiment: dict | None
+    experiment: dict
     holdout: str | None = None
-    registered: bool = False
-
-    @property
-    def legacy(self):
-        return self.experiment is None
 
     def check_design(self, design):
-        if not self.legacy and fingerprint(self.experiment["design"]) != fingerprint(
-            design
-        ):
+        if fingerprint(self.experiment["design"]) != fingerprint(design):
             msg = "confirmation suite does not match the frozen design"
             raise ValueError(msg)
 
@@ -117,29 +110,28 @@ def _available(db, freeze_id):
         """SELECT freezes.digest, fields,
                   EXISTS(SELECT 1 FROM batches WHERE freeze_id = freezes.id)
            FROM freezes
-           LEFT JOIN experiments ON experiments.freeze_id = freezes.id
+           JOIN experiments ON experiments.freeze_id = freezes.id
            WHERE freezes.id = ?""",
         (freeze_id,),
     ).fetchone()
     if row is None:
         msg = f"unknown freeze {freeze_id}"
         raise ValueError(msg)
-    if row[1] is not None and row[2]:
+    if row[2]:
         msg = f"freeze {freeze_id} already registered; use a fresh freeze"
         raise ValueError(msg)
-    # Historical candidate-only freezes have no experiment row.
-    return Freeze(freeze_id, row[0], json.loads(row[1]) if row[1] is not None else None)
+    return Freeze(freeze_id, row[0], json.loads(row[1]))
 
 
-def _inspected(db, freeze, batch_digest, holdout):
-    # Match either identity, or the one allowed panel of a modern experiment.
+def _inspected(db, freeze_id, batch_digest, holdout):
+    # A tree, panel or freeze cannot be reused in a different combination.
     # Both inspection and registration hold the write lock through the transition.
     row = db.execute(
         """SELECT digest, holdout, freeze_id FROM inspections
            WHERE digest = ? OR holdout = ? OR freeze_id = ?""",
-        (batch_digest, holdout, None if freeze.legacy else freeze.id),
+        (batch_digest, holdout, freeze_id),
     ).fetchone()
-    if row is not None and row != (batch_digest, holdout, freeze.id):
+    if row is not None and row != (batch_digest, holdout, freeze_id):
         msg = "confirmation already inspected; use the original freeze, tree and panel"
         raise ValueError(msg)
     return row is not None
@@ -174,6 +166,13 @@ class Ledger:
             db.execute("PRAGMA foreign_keys = ON")
             yield db
 
+    @contextmanager
+    def _transaction(self):
+        """Take the write lock before reading any state used to decide a write."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
     def record_plan(self, fields: dict, answer: str, budget: Decimal) -> str:
         plan_id = secrets.token_hex(6)
         with self._connect() as db:
@@ -193,8 +192,7 @@ class Ledger:
     ) -> list[int] | None:
         """Reserve every session or none, including across concurrent invocations."""
         stored = _money(cap)
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             if session_ceiling(cap, len(keys)) > _status(db, plan_id)["left"]:
                 return None
             tickets = [
@@ -219,8 +217,7 @@ class Ledger:
 
     def recover(self, plan_id: str) -> int:
         # Legacy and in-flight tickets have no pending marker. Never guess spend.
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             _status(db, plan_id)
             count = db.execute(
                 """UPDATE sessions SET cost = '0' WHERE plan_id = ?
@@ -235,8 +232,7 @@ class Ledger:
             return count
 
     def settle(self, session: int, cost: Decimal) -> None:
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             db.execute("DELETE FROM pending_launch WHERE ticket = ?", (session,))
             if not db.execute(
                 "UPDATE sessions SET cost = ? WHERE id = ? AND cost IS NULL",
@@ -254,8 +250,7 @@ class Ledger:
             msg = "new freezes require an experiment design"
             raise ValueError(msg)
         freeze_id = secrets.token_hex(6)
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             db.execute(
                 "INSERT INTO freezes (id, target, digest) VALUES (?, ?, ?)",
                 (freeze_id, target, fingerprint(experiment)),
@@ -270,7 +265,7 @@ class Ledger:
         """Inspection can name either an unused or an already registered freeze."""
         with self._connect() as db:
             if not db.execute(
-                "SELECT 1 FROM freezes WHERE id = ?", (freeze_id,)
+                "SELECT 1 FROM experiments WHERE freeze_id = ?", (freeze_id,)
             ).fetchone():
                 msg = f"unknown freeze {freeze_id}"
                 raise ValueError(msg)
@@ -282,10 +277,9 @@ class Ledger:
 
     def inspect(self, batch_digest: str, freeze_id: str, holdout: str) -> None:
         """Pin an unregistered holdout before exposing any inspection results."""
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            freeze = _available(db, freeze_id)
-            if _inspected(db, freeze, batch_digest, holdout):
+        with self._transaction() as db:
+            _available(db, freeze_id)
+            if _inspected(db, freeze_id, batch_digest, holdout):
                 return
             if db.execute(
                 """SELECT 1 FROM batches WHERE digest = ?
@@ -303,14 +297,13 @@ class Ledger:
         self,
         batch_digest: str,
         freeze_id: str,
-        design: dict | None,
+        design: dict,
         holdout: str,
     ) -> None:
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             freeze = _available(db, freeze_id)
             freeze.check_design(design)
-            if _inspected(db, freeze, batch_digest, holdout):
+            if _inspected(db, freeze_id, batch_digest, holdout):
                 db.execute("DELETE FROM inspections WHERE digest = ?", (batch_digest,))
             if not db.execute(
                 "INSERT INTO batches (digest, freeze_id) VALUES (?, ?) ON CONFLICT(digest) DO NOTHING",
@@ -339,23 +332,22 @@ class Ledger:
             ).fetchone()
         if row is None:
             return None
+        if row[2] is None or row[3] is None:
+            msg = "confirmation registration requires a full experiment and panel"
+            raise ValueError(msg)
         if row[4] is not None and not inspect:
             msg = "confirmation batch has already been claimed"
             raise ValueError(msg)
-        return Freeze(
-            row[0],
-            row[1],
-            json.loads(row[2]) if row[2] is not None else None,
-            row[3],
-            registered=True,
-        )
+        return Freeze(row[0], row[1], json.loads(row[2]), row[3])
 
     def claim(self, batch_digest: str, plan_id: str, digest: str) -> str | None:
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             row = db.execute(
                 """SELECT batches.plan_id, freezes.digest FROM batches
-                   JOIN freezes ON batches.freeze_id = freezes.id WHERE batches.digest = ?""",
+                   JOIN freezes ON batches.freeze_id = freezes.id
+                   JOIN experiments ON experiments.freeze_id = freezes.id
+                   JOIN panels ON panels.batch_digest = batches.digest
+                   WHERE batches.digest = ?""",
                 (batch_digest,),
             ).fetchone()
             if row is None:

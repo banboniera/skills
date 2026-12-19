@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import profiles
+import run_index
 
 import bench
 
@@ -54,14 +55,8 @@ class ComparisonTests(unittest.TestCase):
         self.b = self.root / "b.json"
         self.a.write_text('{"tools":["read"]}', encoding="utf-8")
         self.b.write_text('{"tools":["read","grep"]}', encoding="utf-8")
-        self.args = [
-            "--suite",
-            str(self.spec),
-            "--baseline",
-            str(self.a),
-            "--candidate",
-            str(self.b),
-        ]
+        self.profile_args = ["--baseline", str(self.a), "--candidate", str(self.b)]
+        self.args = ["--suite", str(self.spec), *self.profile_args]
 
     def cli(self, mode, *args):
         return subprocess.run(
@@ -203,7 +198,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("receipt", result.stderr.lower())
         self.assertFalse(out.exists())
 
-    def test_unregistered_confirmation_never_reveals_feasibility(self):
+    def save_confirmation(self):
         self.data["confirm"] = True
         for case in self.data["cases"]:
             case.update(
@@ -212,6 +207,9 @@ class ComparisonTests(unittest.TestCase):
                 author={"agent": "writer", "model": "other/model"},
             )
         self.spec.write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_unregistered_confirmation_never_reveals_feasibility(self):
+        self.save_confirmation()
         result = self.cli(
             "compare",
             "--model",
@@ -253,14 +251,7 @@ class ComparisonTests(unittest.TestCase):
         self.data["cases"] = [
             {**target, "id": str(i), "family": str(i)} for i in range(22)
         ] + [control]
-        self.data["confirm"] = True
-        for case in self.data["cases"]:
-            case.update(
-                source="local",
-                origin="independent task",
-                author={"agent": "writer", "model": "other/model"},
-            )
-        self.spec.write_text(json.dumps(self.data), encoding="utf-8")
+        self.save_confirmation()
         self.out = self.root / "run"
         self.options = [
             "--model",
@@ -303,7 +294,7 @@ class ComparisonTests(unittest.TestCase):
             "freeze",
             "--design",
             str(self.design),
-            *self.args[2:],
+            *self.profile_args,
             *self.options,
             error=error,
         )
@@ -491,10 +482,7 @@ class ComparisonTests(unittest.TestCase):
         self.invoke("inspect", *self.args, "--freeze", original)
         other = self.freeze()
         # A different manifest in the same tree is not the inspected panel.
-        original_path = self.spec
-        self.spec = alternate
-        self.register(other, "already")
-        self.spec = original_path
+        self.invoke("register", str(alternate), "--freeze", other, error="already")
         source = self.spec.read_bytes()
         self.spec.write_bytes(source + b"\n")
         self.register(other, "already")
@@ -565,78 +553,61 @@ class ComparisonTests(unittest.TestCase):
         self.register(freeze)
         index = self.launch()
         self.assertEqual(index["freeze_id"], freeze)
-        self.assertFalse(index["legacy_freeze"])
+        self.assertEqual(index["index_version"], run_index.VERSION)
         self.assertEqual(index["seed"], 12)
         self.out = self.root / "again"
         self.compare(error="already been claimed")
 
-    def legacy_freeze(self):
-        ledger = bench.Ledger()
-        candidate = profiles.build(self.b, self.root / "legacy", None)
-        with contextlib.closing(sqlite3.connect(ledger.path)) as db, db:
-            db.execute(
-                "INSERT INTO freezes (id, target, digest) VALUES (?, ?, ?)",
-                ("old", str(self.b), profiles.fingerprint(candidate.manifest())),
-            )
-
-    def test_legacy_confirmation_cannot_grade_conditional_turns(self):
+    def test_candidate_only_freeze_is_rejected_before_opening_cases(self):
         self.confirmation()
-        self.legacy_freeze()
-        self.data["cases"][0]["interaction"] = [{"kind": "stop", "match": "ready"}]
-        self.spec.write_text(json.dumps(self.data), encoding="utf-8")
+        with contextlib.closing(sqlite3.connect(bench.Ledger().path)) as db, db:
+            db.execute("INSERT INTO freezes VALUES ('old', 'widget', 'candidate')")
+        self.invoke("register", "missing", "--freeze", "old", error="unknown freeze")
         self.invoke(
-            "register", str(self.spec), "--freeze", "old", error="fresh experiment"
+            "inspect",
+            "--suite",
+            "missing",
+            *self.profile_args,
+            "--freeze",
+            "old",
+            error="unknown freeze",
         )
 
-    def test_registration_predating_panel_tracking_can_still_be_inspected(self):
+    @unittest.skipUnless(shutil.which("bwrap"), "requires bubblewrap")
+    def test_unnamed_rejection_in_inspect_register_and_compare(self):
+        self.confirmation(real_proofs=True)
+        self.data["cases"] = self.data["cases"][-7:]
+        self.data["cases"][0]["wrong"][0]["fails"] = []
+        self.policy["families"]["target"] = 6
+        self.design.write_text(json.dumps(self.policy), encoding="utf-8")
+        self.save_confirmation()
+        freeze = self.freeze()
+        self.assertIn(
+            "Inspection:", self.invoke("inspect", *self.args, "--freeze", freeze)
+        )
+        self.register(freeze)
+        self.assertIn("Inspection:", self.invoke("inspect", *self.args))
+        self.assertIn("Receipt:", self.compare())
+
+    def test_registration_without_a_panel_cannot_disclose_or_launch(self):
         self.confirmation()
-        self.legacy_freeze()
+        freeze = self.freeze()
         digest = bench.suite.digest(self.spec)
         with contextlib.closing(sqlite3.connect(bench.Ledger().path)) as db, db:
             db.execute(
-                "INSERT INTO batches (digest, freeze_id) VALUES (?, 'old')", (digest,)
+                "INSERT INTO batches (digest, freeze_id) VALUES (?, ?)",
+                (digest, freeze),
             )
-        self.assertIn("Inspection:", self.invoke("inspect", *self.args))
-        self.invoke("inspect", *self.args, "--freeze", "old")
-        self.assertIn("Receipt:", self.compare())
+        self.invoke("inspect", *self.args, error="panel")
+        self.invoke("inspect", *self.args, "--freeze", freeze, error="panel")
+        self.compare(error="panel")
 
-    @unittest.skipUnless(shutil.which("bwrap"), "requires bubblewrap")
-    def test_legacy_validation_and_negative_proof_in_inspect_register_and_compare(self):
-        self.confirmation(real_proofs=True)
-        self.legacy_freeze()
-        self.data["cases"] = self.data["cases"][-7:]
-        self.data["cases"][0]["wrong"][0]["fails"] = []
-        self.spec.write_text(json.dumps(self.data), encoding="utf-8")
-        self.assertIn("legacy", self.invoke("inspect", *self.args, "--freeze", "old"))
-        self.register("old")
-        self.assertIn("legacy", self.invoke("inspect", *self.args))
-        self.assertIn("Receipt:", self.compare())
-
-    def test_new_development_run_uses_separate_answer_evidence(self):
+    def test_development_run_writes_a_gradeable_index(self):
         self.confirmation()
         self.data["confirm"] = False
         self.spec.write_text(json.dumps(self.data), encoding="utf-8")
-        self.assertFalse(self.launch()["legacy_freeze"])
-
-    def test_legacy_confirmation_preserves_candidate_only_rule_and_marks_evidence(self):
-        self.confirmation()
-        self.legacy_freeze()
-        self.assertIn("legacy", self.register("old"))
-        self.a.write_text('{"tools":["glob"]}', encoding="utf-8")
-        self.assertIn("legacy", self.compare())
-        self.assertTrue(self.launch()["legacy_freeze"])
-
-    def test_historical_and_legacy_schedules_keep_the_alternating_order(self):
-        historical = {
-            "cases": {"old": {"id": "old"}},
-            "routing": [],
-            "reps": 2,
-        }
-        for index in (historical, {**historical, "legacy_freeze": True, "seed": 41}):
-            self.assertEqual(
-                [job.arm for job in bench.schedule(index, self.root)],
-                ["baseline", "candidate", "candidate", "baseline"],
-            )
+        self.launch()
+        self.assertEqual(run_index.load(self.out)["split"], "dev")
 
     def test_seed_randomizes_paired_order_reproducibly(self):
         index = {

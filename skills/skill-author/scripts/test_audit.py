@@ -567,6 +567,32 @@ class AuditTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
         self.assertNotEqual(self.run_audit("--files").returncode, 0)
 
+    def test_unscanned_files_report_checkout_root_not_session_directory(self):
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put("pkg/AGENTS.md", "Check.\n")
+        self.put("docs/setup.md", "Setup.\n")
+        self.put(".omp/WATCHDOG.yml", "enabled: true\n")
+        args = (
+            "--root",
+            "pkg",
+            "--files",
+            "pkg/AGENTS.md",
+            "missing.md",
+            "docs/setup.md",
+            ".omp/WATCHDOG.yml",
+        )
+        for flags in ((), ("--json",)):
+            with self.subTest(flags=flags):
+                result = self.run_audit(*flags, *args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"Audit root: {self.project.resolve()}\n", result.stderr)
+                self.assertIn(
+                    "not scanned: .omp/WATCHDOG.yml, docs/setup.md, missing.md",
+                    result.stderr,
+                )
+                self.assertNotIn("pkg/AGENTS.md", result.stderr)
+
     def test_selected_skill_layout_leads_are_not_lost(self):
         self.put("skills/check/SKILL.md", "---\ndescription: Check\n---\nCheck.\n")
         path = "skills/check/stray.py"

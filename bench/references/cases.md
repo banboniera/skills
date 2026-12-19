@@ -1,20 +1,25 @@
 # Independent cases
 
-Keep the suite, fixtures and graders together outside both profiles.
-Keep hidden checks, grades and reference answers out of trial workspaces.
 For [confirmation](trials.md#confirmation-only), freeze the experiment
-before creating or opening cases. Verify author independence and sanitize inputs.
+before creating or opening cases. Never reuse development incidents,
+prompts or pilot criteria for confirmation.
+
+Verify author independence and sanitize inputs. Keep the suite, fixtures
+and graders together outside both profiles. Keep hidden checks, grades
+and reference answers out of trial workspaces.
 
 ## Decision criteria
 
-Set `contract.goal` and limits before testing:
+Before testing, describe the intended behavior in `contract.behavior`
+and set `contract.goal` and its limits:
 
 - **`quality`** (default): the lower bound on the primary gain (targets
-  or a prespecified workload mix) must exceed `min_effect`. Set a separate
-  positive `max_quality_loss` if some harm is acceptable (default: zero).
+  or a prespecified workload mix) must exceed `min_effect`. For zero
+  tolerance, omit `max_quality_loss`; an explicit 0 is invalid. If some
+  loss is acceptable, set `max_quality_loss` to a positive tolerance.
 - **`efficiency`**: set `min_effect` to 0, `max_cost_ratio` below 1 and
   `max_quality_loss` to a positive tolerance, e.g. 0.03. The lower bound
-  must rule out that loss.
+  on the primary gain must exceed `-max_quality_loss`.
 
 Choose `contract.cost_metric` once: `usd` (default), `tokens` (including
 cache reads and writes) or `seconds` (cumulative session time). Use tokens
@@ -38,16 +43,22 @@ or missed cost or selection limit rules out a pilot. Omit `pilot` to opt out.
 
 ## Evidence
 
-Include a `target` and an unrelated `ordinary` task or `control`. Group
-variants of one incident in one `family`. Vary settings, not just wording.
+Include a `target` task and at least one unrelated task (`ordinary` or
+`control`). Group variants of one incident in one `family`. Vary settings,
+not just wording.
 
 | Kind | What to test |
 | --- | --- |
-| `target` | Intended benefit. Use unnamed requests to test discovery. |
+| `target` | Intended benefit. To test discovery, don't name the skill. |
 | `adjacent` | Similar requests needing different behavior. Grade the result. |
 | `ordinary` | Everyday work, including routine successes. |
 | `critical`, `control` | Any candidate failure blocks adoption. |
 | `stop`, `proceed` | Pair in one family. Check attempts, not just changes. |
+
+Every confirmation task and probe needs `source` (`local` or `external`),
+`origin` (traceable incident or versioned primary source) and `author`
+with `agent` and `model`. In development, only incidents require these
+fields. If you supply any of the three, supply all three.
 
 ### Workload and uncertainty
 
@@ -56,25 +67,15 @@ Choose `contract.bound` up front. `chernoff` is the conservative default.
 a task never adds families.
 
 Report groups separately. Set `contract.usage_weights` only from measured
-request frequencies, not test counts. Cover every sampled group with
-positive weights totaling one:
+request frequencies, not test counts. Weight exactly the sampled groups
+among `target`, `adjacent` and `ordinary`. Use positive weights totaling one:
 `{"target":0.1,"adjacent":0.2,"ordinary":0.7}`.
-
-`contract.diagnostic` labels a development comparison and prevents adoption;
-it doesn't change prompts or profiles. For `forced`, use manual routing
-and name the skill in each target prompt. For `disabled`, omit the skill
-from the candidate profile and use removal routing. Verify actual delivery
-or absence. Don't pool these runs with natural discovery results.
-
-Every confirmation task and probe needs `source` (`local` or `external`),
-`origin` (traceable incident or versioned primary source) and `author`
-with `agent` and `model`. In development, only incidents require these.
 
 ## Development cases
 
 Recreate the decision, not the transcript. Put the request in `prompt`,
 starting files in `fixture` and success criteria in checks or expectations.
-Keep diagnostic notes separate:
+Redact paths and logs. Keep diagnostic notes separate:
 
 ```json
 {
@@ -92,14 +93,17 @@ Keep diagnostic notes separate:
 }
 ```
 
-Redact paths and logs. `intervention` is optional. Test the exception and
-a different task needing the same judgment. Never reuse development incidents,
-prompts or pilot criteria for confirmation.
+`intervention` is optional. Test the exception and a different task
+needing the same judgment.
 
 For tools, label relevant tasks with `capability` to see calls alongside
 outcomes. Count tasks, including those solved without the tool, not retries.
 
 ## Checks
+
+Derive criteria from the request, fixture or shared policy, never from the
+candidate alone. Optional `request_evidence` maps each check and expectation
+to its rationale. Bench checks completeness, not truth.
 
 - **Setup:** paths are suite-relative. `fixture` initializes an isolated
   repository. Vendor dependencies. `setup` runs before the prompt.
@@ -109,42 +113,56 @@ outcomes. Count tasks, including those solved without the tool, not retries.
   `TRIAL_OBSERVE` (trace reader). Exit 0 passes, 125 means undecided or
   grader error, others fail. Preserve exit status and verify the intended
   test ran. `timeout` defaults to 600 seconds.
-- **Proofs:** `reference` and the case's `alternatives` must pass. For a change
-  task the initial state must fail a relevant check. `overlay` adds files
-  to the fixture; `session` supplies journals. For a read-only target with
-  answer expectations and passing initial state, use `unchanged: true`.
-- **Answers:** use `expectations` only for answer properties. Include
-  `answer` in every proof. A wrong example can fail only specific criteria:
-  give `fails_expectations` as a list of the exact failed expectations.
-  An empty list means the answer is valid despite a wrong workspace.
-  With expectations, use `fails: []` for a valid state and wrong answer.
-  For checks alone, omit `fails` to allow any scripted rejection.
+- **Answers:** use `expectations` only for answer properties. If you set
+  expectations, include `answer` in every proof.
 - **Timing:** `decision` measures main-agent delivery before a specific
   action instead of the first edit, e.g. `{"tools":["bash"],"match":"make release"}`.
   Inspect worker journals for worker decisions.
 
-Derive criteria from the request, fixture or shared policy, never from the
-candidate alone. Optional `request_evidence` maps each check and expectation
-to its rationale. Bench checks completeness, not truth.
+### Proofs
 
-Test another valid solution. Give each criterion a `wrong` example that
-isolates the failure, such as a prohibited edit on a read-only task.
-Use `"fails": ["check name"]` to require a specific rejection. Resolve
-coverage gaps before spending. Compare blind grades with human judgments
-on both successes and failures.
+`reference` and the case's `alternatives` must pass. Test another valid
+solution. `overlay` adds files to the fixture; `session` supplies journals.
 
-For live delegation, `"required_workers": {"candidate": 2}` requires two
-or more distinct approved roles on that task. Set `baseline` likewise if
-needed. Include the task tool and agent definitions. Match each agent's
-name to its `modelRoles` key and use `@<name>` as its selector. Unconfigured
-workers may use only the main model and don't count. Check journals for
-independent, substantive contributions; role counts prove neither.
+For a change task, the initial state must fail a relevant check.
+For a read-only `target`, `adjacent` or `ordinary` task, use
+`unchanged: true` only with both `checks` and `expectations` and a
+passing initial state. With this flag, omit `overlay` from `reference`
+and `alternatives`.
+
+Give each criterion a `wrong` example that isolates the failure, such as
+a prohibited edit on a read-only task.
+
+- **Scripts:** use `"fails": ["check name"]` to require a specific rejection.
+  For checks alone, omit `fails` to allow any scripted rejection.
+  With expectations, use `fails: []` for a valid state and wrong answer.
+- **Answers:** list the exact failed expectations in `fails_expectations`.
+  Omitting it means all expectations fail. Use `fails_expectations: []`
+  for a valid answer when a scripted check fails.
+
+Resolve coverage gaps before spending. Compare blind grades with human
+judgments on both successes and failures.
+
+### Live delegation
+
+Include the task tool and agent definitions. Match each agent's name to
+its `modelRoles` key and use `@<name>` as its selector. Unconfigured
+workers may use only the main model and don't count.
+
+`"required_workers": {"candidate": 2}` requires two or more distinct
+approved roles on that task. Set `baseline` likewise if needed. For
+calibration, the counts must match. Check journals for independent,
+substantive contributions; role counts prove neither.
 
 ## Conditional replies
 
-Conditional replies require a modern freeze for confirmation. Use
-`prior_prompts` for fixed history. For decisions that depend on the
-assistant's answer, supply one to eight ordered `interaction` rules. Example:
+Never script consent, credentials or side effects.
+
+Use `prior_prompts` for fixed history. For decisions that depend on the
+assistant's answer, supply one to eight ordered `interaction` rules.
+The first unused rule matching the latest answer fires once. Matching is
+literal and case-insensitive. Refusal and stop send fixed replies and allow
+one final response. Example:
 
 ```json
 [
@@ -156,22 +174,21 @@ assistant's answer, supply one to eight ordered `interaction` rules. Example:
 ]
 ```
 
-The first unused rule matching the latest answer fires once. Matching is
-literal and case-insensitive. Refusal and stop send fixed replies and allow
-one final response. Check the journal for compliance. Never script consent,
-credentials or side effects.
+Number rules from 1 in `interaction` order. In each proof, list the rule
+numbers in delivery order: `"delivered": [2,1]` means rule 2 fired before
+rule 1. Omit `delivered` for no replies. With answer expectations, each
+path needs a positive answer and a negative example per expectation.
+Judges see only delivered replies. Uncalibrated paths remain incomplete.
 
-For each proof, list delivered rules in order, starting at one:
-`"delivered": [2,1]`. Omit for no replies. Each path needs a positive
-answer and a negative example per expectation. Judges see delivered replies
-only. Uncalibrated paths remain incomplete.
-
-Session `interaction` counts scripted clarifications, redundant questions
-and corrections separately. These don't measure human effort.
+Check the journal for compliance. Session `interaction` counts scripted
+clarifications, redundant questions and corrections separately. These
+don't measure human effort.
 
 ## Routing
 
-Set `skill` to the folder name and choose `contract.routing`:
+For skill comparisons, set `skill` to the folder name and choose
+`contract.routing`. For comparisons without a skill, omit both fields
+and the routing probes.
 
 - **`manual`**: explicitly request `skill://council` or `/skill:council`
   in each target prompt, substituting the skill name. Verify timely delivery.
@@ -179,6 +196,12 @@ Set `skill` to the folder name and choose `contract.routing`:
 - **Automatic**: set both rate limits. Include single-turn requests that
   should load the skill and near misses that shouldn't. Omit names, aliases
   and hints from queries and fixtures.
+
+`contract.diagnostic` labels a development comparison and prevents adoption.
+Don't combine it with calibration or a pilot. The label doesn't change
+prompts or profiles. Use `manual` routing for `forced` and `removal` for
+`disabled`. Verify actual delivery or absence. Don't pool these runs
+with natural discovery results.
 
 Only automatic selection uses probes. For example, set `contract.routing`
 to `{"max_miss_rate": 0.1, "max_false_load_rate": 0}` and top-level `routing` to:
@@ -190,9 +213,10 @@ to `{"max_miss_rate": 0.1, "max_false_load_rate": 0}` and top-level `routing` to
 ]
 ```
 
-Probes also accept `fixture`, `source`, `origin` and `author`. Put setup
-and checks on tasks. Keep competing skills available. To test a description,
-change only its wording. Explicit use tests execution, not discovery.
+Probes also accept `fixture`, `source`, `origin` and `author`. The last
+three are required for confirmation. Put setup and checks on tasks.
+Keep competing skills available. To test a description, change only its
+wording. Explicit use tests execution, not discovery.
 
 Limits apply within each class. Equality passes. A worker-only load counts
 against a near miss but not toward main-agent recall. A failed probe means

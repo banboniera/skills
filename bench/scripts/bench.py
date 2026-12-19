@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -19,6 +18,7 @@ import gateway
 import profiles
 import report
 import rulecases
+import run_index
 import sandbox
 import session
 import stats
@@ -50,46 +50,41 @@ def _snapshot(path, root, digest, *, dev):
     return target
 
 
-def _pairs(index, seed):
-    for group, items in [
-        ("runs", index["cases"].values()),
-        ("probes", index["routing"]),
-    ]:
-        for i, item in enumerate(items):
-            probe = group == "probes"
-            case = {**item, "prompt": item["query"]} if probe else item
+def _pairs(index):
+    seed = index["seed"]
+    for group, items in (
+        (run_index.RUNS, index["cases"].values()),
+        (run_index.PROBES, index["routing"]),
+    ):
+        for item in items:
+            case = (
+                {**item, "prompt": item["query"]} if group == run_index.PROBES else item
+            )
             for rep in range(1, index["reps"] + 1):
-                if seed is None:
-                    yield "", (i + rep) % 2, group, case, rep
-                else:
-                    # Independent bits for pair position and first arm, stable
-                    # across Python versions and unrelated random draws.
-                    key = profiles.fingerprint([seed, group, item["id"], rep])
-                    yield key[1:], key[0] < "8", group, case, rep
+                # Independent bits for pair position and first arm, stable
+                # across Python versions and unrelated random draws.
+                key = profiles.fingerprint([seed, group, item["id"], rep])
+                yield key[1:], key[0] < "8", group, case, rep
 
 
 def schedule(index, out):
     """Reconstruct paired submission order from a run index."""
-    seed = None if index.get("legacy_freeze") else index.get("seed")
-    pairs = _pairs(index, seed)
-    if seed is not None:
-        pairs = sorted(pairs)
-    for _, baseline_first, group, case, rep in pairs:
+    for _, baseline_first, group, case, rep in sorted(_pairs(index)):
         order = (
             ("baseline", "candidate") if baseline_first else ("candidate", "baseline")
         )
+        probe = group == run_index.PROBES
         for name in order:
-            path = out / group / case["id"] / f"{name}-{rep}"
-            yield session.Job(case, name, rep, path, read_only=group == "probes")
+            path = out / run_index.trial_dir(group, case["id"], name, rep)
+            yield session.Job(case, name, rep, path, read_only=probe)
 
 
-def _prove(data, pair, folder, *, legacy):
+def _prove(data, pair, folder):
     errors = []
     for name, built in pair.items():
         for case in data["cases"]:
             errors.extend(
-                f"{name}: {problem}"
-                for problem in session.prove(case, folder, built, legacy=legacy)
+                f"{name}: {problem}" for problem in session.prove(case, folder, built)
             )
     if errors:
         raise ValueError("\n".join(errors))
@@ -262,7 +257,7 @@ def _settings(args, root, data, pair, broker):
                 msg = f"{case['id']}: insufficient dispatchable roles in {name}; check task tool, agents and modelRoles"
                 raise ValueError(msg)
     return {
-        "index_version": report.INDEX_VERSION,
+        "index_version": run_index.VERSION,
         "model": model,
         "models": models,
         "roles": roles,
@@ -336,9 +331,7 @@ def _validate_contract(design):
         msg = f"development options cannot be frozen: {sorted(dev)}"
         raise ValueError(msg)
     skill = design.get("skill")
-    if "skill" in design and (
-        not isinstance(skill, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", skill)
-    ):
+    if "skill" in design and not suite.valid_skill_name(skill):
         msg = "design.skill must be a skill name"
         raise ValueError(msg)
     if errors := suite.routing_contract_problems(skill, contract):
@@ -396,6 +389,11 @@ def _read_design(path):
 
 
 def _feasibility(design, *, confirm):
+    def unreachable(message):
+        if confirm:
+            raise ValueError(message)
+        return message
+
     contract = design["contract"]
     counts = {
         kind: len(sizes) if isinstance(sizes, list) else sizes
@@ -406,31 +404,27 @@ def _feasibility(design, *, confirm):
         if kind in counts and not stats.collateral_feasible(
             contract, counts[kind], parts
         ):
-            message = f"Confirmation unreachable: too few {kind} families."
-            if confirm:
-                raise ValueError(message)
-            return message
+            return unreachable(f"Confirmation unreachable: too few {kind} families.")
     if "usage_weights" in contract:
         if stats.workload_feasible(contract, counts):
             return (
                 "Weighted quality bound attainable at all wins. Not a power estimate."
             )
-        message = "Confirmation unreachable even if every weighted family improves."
-    else:
-        count = counts["target"]
-        required = stats.required_gain(contract, count)
-        if required is not None:
-            return (
-                f"{count} target families: minimum observed mean change ≈ {required:+.2%} "
-                "for the quality bound (optimistic zero variance). Not a power estimate."
-            )
-        message = (
+        return unreachable(
+            "Confirmation unreachable even if every weighted family improves."
+        )
+
+    count = counts["target"]
+    required = stats.required_gain(contract, count)
+    if required is None:
+        return unreachable(
             f"Confirmation unreachable with {count} target families even if every "
             "pair improves. Repetitions cannot add independent families."
         )
-    if confirm:
-        raise ValueError(message)
-    return message
+    return (
+        f"{count} target families: minimum observed mean change ≈ {required:+.2%} "
+        "for the quality bound (optimistic zero variance). Not a power estimate."
+    )
 
 
 def _profiles(args, root, data, freeze=None):
@@ -453,11 +447,8 @@ def _profiles(args, root, data, freeze=None):
     return pair
 
 
-def _describe(*, pair=None, freeze=None):
-    if freeze is not None and freeze.legacy:
-        print("legacy freeze: candidate-only binding under the original rules")
-    if pair is not None:
-        print("Baseline -> candidate:", *profiles.difference(*pair.values()), sep="\n")
+def _describe(pair):
+    print("Baseline -> candidate:", *profiles.difference(*pair.values()), sep="\n")
 
 
 def _budget(args, items):
@@ -474,28 +465,14 @@ def _freeze(args, root):
     print(_feasibility(design, confirm=True))
     _budget(args, items)
     pair = _profiles(args, root, design)
-    _describe(pair=pair)
+    _describe(pair)
     with gateway.Gateway(root / "gateway.sock", root / "gateway.log") as broker:
         settings = _settings(args, root, design, pair, broker)
     print(Ledger().freeze(str(args.candidate), _experiment(settings, design)))
 
 
-def _legacy(data):
-    if data["contract"].keys() & {
-        "usage_weights",
-        "bound",
-        "calibration",
-        "diagnostic",
-    } or any(
-        "interaction" in c or c["kind"] not in {"target", "control", "stop", "proceed"}
-        for c in data["cases"]
-    ):
-        msg = "new confirmation rules require a fresh experiment freeze"
-        raise ValueError(msg)
-
-
 def _load_panel(target, freeze):
-    data = suite.load(target, legacy=freeze is not None and freeze.legacy)
+    data = suite.load(target)
     design = _design(data)
     if freeze is None:
         if data.get("confirm"):
@@ -509,17 +486,14 @@ def _load_panel(target, freeze):
     if freeze.holdout is not None and freeze.holdout != holdout:
         msg = "confirmation panel is not registered"
         raise ValueError(msg)
-    if freeze.legacy:
-        _legacy(data)
-    else:
-        freeze.check_design(design)
-        if _confirmation_authors(data) & {
-            model.split("/", 1)[-1]
-            for models in freeze.experiment["models"].values()
-            for model in models
-        }:
-            msg = "confirmation author must differ from the frozen trial and worker models"
-            raise ValueError(msg)
+    freeze.check_design(design)
+    if _confirmation_authors(data) & {
+        model.split("/", 1)[-1]
+        for models in freeze.experiment["models"].values()
+        for model in models
+    }:
+        msg = "confirmation author must differ from the frozen trial and worker models"
+        raise ValueError(msg)
     return data, design, holdout
 
 
@@ -535,7 +509,6 @@ def _register(args, root):
     _, design, holdout = _load_panel(target, freeze)
     feasibility = _feasibility(design, confirm=True)
     db.register(digest, args.freeze, design, holdout)
-    _describe(freeze=freeze)
     print(feasibility)
     print(f"Registered {digest}")
 
@@ -555,16 +528,12 @@ def _lookup(db, args, digest):
 
 
 def _check_profiles(pair, freeze):
-    if freeze.legacy:
-        matches = profiles.fingerprint(pair["candidate"].manifest()) == freeze.digest
-    else:
-        matches = all(
-            profiles.fingerprint(profile.manifest())
-            == freeze.experiment["profiles"][arm]
-            and profiles.directories(profile) == freeze.experiment["directories"][arm]
-            for arm, profile in pair.items()
-        )
-    if not matches:
+    experiment = freeze.experiment
+    if not all(
+        profiles.fingerprint(profile.manifest()) == experiment["profiles"][arm]
+        and profiles.directories(profile) == experiment["directories"][arm]
+        for arm, profile in pair.items()
+    ):
         msg = "confirmation profiles do not match the freeze"
         raise ValueError(msg)
 
@@ -596,12 +565,11 @@ def _compare(args, root):
     folder = target.parent
     data, design, holdout = _load_panel(target, freeze)
     pair = _profiles(args, root, data, freeze)
-    if confirm and not freeze.registered:
+    if confirm and freeze.holdout is None:
         db.inspect(digest, freeze.id, holdout)
-    _describe(pair=pair, freeze=freeze)
+    _describe(pair)
     print(_feasibility(design, confirm=confirm))
-    legacy = confirm and freeze.legacy
-    _prove(data, pair, folder, legacy=legacy)
+    _prove(data, pair, folder)
     if args.command == "inspect":
         return 0
     count, total = _budget(args, len(data["cases"]) + len(data.get("routing", [])))
@@ -611,14 +579,11 @@ def _compare(args, root):
     with gateway.Gateway(root / "gateway.sock", root / "gateway.log") as broker:
         index = _settings(args, root, data, pair, broker)
         if confirm:
-            if not legacy and (
-                profiles.fingerprint(_experiment(index, design)) != freeze.digest
-            ):
+            if profiles.fingerprint(_experiment(index, design)) != freeze.digest:
                 msg = "confirmation experiment does not match the freeze"
                 raise ValueError(msg)
             index.update(freeze_id=freeze.id, freeze_digest=freeze.digest)
         index.update(
-            legacy_freeze=legacy,
             cases={case["id"]: case for case in data["cases"]},
             routing=data.get("routing", []),
             contract=data["contract"],

@@ -11,17 +11,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import interaction
+import stats
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_KINDS = ("target", "adjacent", "ordinary", "critical", "control", "stop", "proceed")
+_KINDS = (*stats.SAMPLES, "critical", "control", "stop", "proceed")
 _SOURCES = ("local", "external")
 _PROBE_FIELDS = {"id", "query", "should_load", "fixture", "source", "origin", "author"}
 
 
 def _text(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def valid_skill_name(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", value))
 
 
 def _path(value):
@@ -177,25 +182,6 @@ def _failures(errors, artifact, label, key, criteria):
     return names
 
 
-def _legacy_proofs(errors, case, prefix, _rules):
-    # Existing freezes used a single positive and unlabeled wrong answers.
-    answers = isinstance(case.get("expectations"), list) and bool(case["expectations"])
-    required = answers or (
-        isinstance(case.get("checks"), list) and bool(case["checks"])
-    )
-    if required or "reference" in case:
-        _artifact(errors, case.get("reference"), f"{prefix}reference", answers)
-    if required or "wrong" in case:
-        wrong = case.get("wrong")
-        if required and wrong == []:
-            errors.append(
-                f"{prefix}wrong must include at least one plausible wrong result"
-            )
-        for label, artifact in _objects(errors, wrong, f"{prefix}wrong"):
-            _artifact(errors, artifact, label, answers)
-            _Fields(errors, artifact, f"{label}.").texts("fails", optional=True)
-
-
 def _proof_branch(errors, artifact, label, rules):
     if not isinstance(artifact, dict) or "delivered" not in artifact:
         return ()
@@ -205,7 +191,7 @@ def _proof_branch(errors, artifact, label, rules):
         return ()
     script = interaction.Script(rules)
     for index in indices:
-        if type(index) is not int or index not in script.remaining:
+        if not script.can_reply(index):
             errors.append(f"{label}.delivered: unavailable rule {index!r}")
             return ()
         script.reply(index)
@@ -298,7 +284,7 @@ def _duration(value):
     return _text(value) and re.fullmatch(r"[1-9][0-9]*(?:s|m|h)", value) is not None
 
 
-def _case(errors, case, label, ids, validate_proofs):
+def _case(errors, case, label, ids):
     prefix = f"{label}."
     fields = _Fields(errors, case, prefix)
     _identity(fields, ids)
@@ -354,7 +340,7 @@ def _case(errors, case, label, ids, validate_proofs):
         )
     if not case.get("checks") and not case.get("expectations"):
         errors.append(f"{label} needs at least one check or expectation")
-    validate_proofs(errors, case, prefix, rules)
+    _proofs(errors, case, prefix, rules)
 
 
 def _probes(skill, queries, errors):
@@ -449,7 +435,7 @@ def _inference(fields, kinds, *, confirm):
         if contract.get("calibration") and contract.get("diagnostic"):
             errors.append("choose calibration or diagnostic, not both")
     if "usage_weights" in contract:
-        samples = kinds & {"target", "adjacent", "ordinary"}
+        samples = kinds.intersection(stats.SAMPLES)
         weights = contract["usage_weights"]
         if not (
             isinstance(weights, dict)
@@ -509,17 +495,10 @@ def contract_problems(contract, kinds, *, confirm):
     return errors
 
 
-def _schema(data, validate_proofs):
-    if not isinstance(data, dict):
-        return ["suite must be an object"]
+def _schema(data):
     errors = []
     fields = _Fields(errors, data)
-    fields.check(
-        "skill",
-        lambda s: _text(s) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", s),
-        "a skill name",
-        optional=True,
-    )
+    fields.check("skill", valid_skill_name, "a skill name", optional=True)
     if extra := data.keys() - {
         "skill",
         "contract",
@@ -547,7 +526,7 @@ def _schema(data, validate_proofs):
     calibration = isinstance(contract, dict) and contract.get("calibration")
     ids = set()
     for label, case in _objects(errors, data.get("cases"), "cases"):
-        _case(errors, case, label, ids, validate_proofs)
+        _case(errors, case, label, ids)
         workers = case.get("required_workers")
         if (
             calibration
@@ -589,10 +568,10 @@ def _families(data, errors):
             )
 
 
-def problems(data: dict, *, legacy: bool = False) -> list[str]:
-    errors = _schema(data, _legacy_proofs if legacy else _proofs)
+def problems(data: dict) -> list[str]:
     if not isinstance(data, dict):
-        return errors
+        return ["suite must be an object"]
+    errors = _schema(data)
     _families(data, errors)
     if data.get("confirm"):
         for item in (*_dicts(data.get("cases")), *_dicts(data.get("routing"))):
@@ -613,9 +592,9 @@ def _read(path):
         raise SystemExit(msg) from exc
 
 
-def load(path: Path, *, legacy: bool = False) -> dict:
+def load(path: Path) -> dict:
     data = _read(path)
-    if errors := problems(data, legacy=legacy):
+    if errors := problems(data):
         raise SystemExit("\n".join(f"{path}: {error}" for error in errors))
     return data
 

@@ -143,6 +143,13 @@ class CouncilTests(unittest.TestCase):
     def options(self):
         return {k: v["recommendation"] for k, v in self.panel.options().items()}
 
+    def test_full_panel_preserves_every_valid_recommendation(self):
+        for member in MEMBERS:
+            self.add(member, member)
+        _, missing = self.full()
+        self.assertFalse(missing)
+        self.assertCountEqual(self.options().values(), MEMBERS)
+
     def test_exposed_and_malformed_replies_do_not_count(self):
         self.add("council-sol", proposal("prior") | {"exposed": True})
         self.add("council-astra", {"recommendation": "missing evidence"})

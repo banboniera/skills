@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Barrier
 
 from ledger import Ledger
+from profiles import fingerprint
 
 
 class LedgerTests(unittest.TestCase):
@@ -97,31 +98,21 @@ class LedgerTests(unittest.TestCase):
             self.ledger.reserve_sessions(self.plan_id, ["attempt"], Decimal("0.85"))
         )
 
-    def legacy_freeze(self, candidate="candidate"):
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                "INSERT INTO freezes (id, target, digest) VALUES (?, ?, ?)",
-                (candidate, "skills/widget", candidate),
-            )
-            db.commit()
-        return candidate
+    def register_batch(self):
+        design = {"families": {"target": 10}}
+        experiment = {"design": design}
+        freeze_id = self.ledger.freeze("skills/widget", experiment)
+        self.ledger.register("batch", freeze_id, design, "panel")
+        return fingerprint(experiment)
 
-    def test_legacy_freeze_still_accepts_independent_batches(self):
-        freeze_id = self.legacy_freeze()
-        for digest in ("first", "second"):
-            self.ledger.register(digest, freeze_id, None, digest)
-            self.assertIsNone(self.ledger.claim(digest, self.plan_id, "candidate"))
-
-    def test_legacy_inspection_allows_multiple_independent_panels_only(self):
-        old = self.legacy_freeze()
-        other = self.legacy_freeze("other")
-        for digest in ("first", "second"):
-            self.ledger.inspect(digest, old, digest)
-        for digest in ("second", "first"):
-            with self.assertRaisesRegex(ValueError, "already"):
-                self.ledger.register(digest, other, None, digest)
-            self.ledger.register(digest, old, None, digest)
-            self.assertIsNone(self.ledger.claim(digest, self.plan_id, "candidate"))
+    def test_candidate_only_freeze_cannot_inspect_or_register(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO freezes VALUES ('old', 'widget', 'candidate')")
+        with self.assertRaisesRegex(ValueError, "unknown freeze"):
+            self.ledger.inspect("batch", "old", "panel")
+        with self.assertRaisesRegex(ValueError, "unknown freeze"):
+            self.ledger.register("batch", "old", {}, "panel")
+        self.register_batch()
 
     def test_inspection_and_registration_cannot_race_for_the_same_panel(self):
         design = {"families": {"target": 10}}
@@ -149,9 +140,14 @@ class LedgerTests(unittest.TestCase):
         else:
             self.assertEqual(self.ledger.registration("b", inspect=False).id, second)
 
-    def test_legacy_registration_burns_the_same_panel_for_new_freezes(self):
-        self.ledger.register("old-tree", self.legacy_freeze(), None, "panel")
-        self.assertIsNone(self.ledger.claim("old-tree", self.plan_id, "candidate"))
+    def test_previous_registrations_still_prevent_reusing_the_same_panel(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO freezes VALUES ('old', 'widget', 'candidate')")
+            db.execute("INSERT INTO batches VALUES ('old-tree', 'old', NULL)")
+            db.execute("INSERT INTO panels VALUES ('old-tree', 'panel')")
+        with self.assertRaisesRegex(ValueError, "experiment"):
+            self.ledger.registration("old-tree", inspect=True)
+        self.assertIsNotNone(self.ledger.claim("old-tree", self.plan_id, "candidate"))
         design = {"families": {"target": 10}}
         fresh = self.ledger.freeze("skills/widget", {"design": design})
         with self.assertRaisesRegex(ValueError, "already"):
@@ -186,30 +182,24 @@ class LedgerTests(unittest.TestCase):
             self.ledger.register("reformatted", second, design, "a")
 
     def test_batch_claimed_once(self):
-        freeze_id = self.legacy_freeze()
-        self.ledger.register("batch", freeze_id, None, "panel")
-        self.assertIsNone(self.ledger.claim("batch", self.plan_id, "candidate"))
-        self.assertRegex(
-            self.ledger.claim("batch", self.plan_id, "candidate"), r"already"
-        )
+        digest = self.register_batch()
+        self.assertIsNone(self.ledger.claim("batch", self.plan_id, digest))
+        self.assertRegex(self.ledger.claim("batch", self.plan_id, digest), r"already")
         plan_id = self.ledger.record_plan({}, "yes", Decimal(1))
-        self.assertRegex(self.ledger.claim("batch", plan_id, "candidate"), r"already")
+        self.assertRegex(self.ledger.claim("batch", plan_id, digest), r"already")
 
-    def test_batch_refuses_other_candidate(self):
-        freeze_id = self.legacy_freeze()
-        self.ledger.register("batch", freeze_id, None, "panel")
-        self.assertRegex(
-            self.ledger.claim("batch", self.plan_id, "other"), r"candidate"
-        )
-        self.assertIsNone(self.ledger.claim("batch", self.plan_id, "candidate"))
+    def test_batch_refuses_other_experiment(self):
+        digest = self.register_batch()
+        self.assertRegex(self.ledger.claim("batch", self.plan_id, "other"), r"freeze")
+        self.assertIsNone(self.ledger.claim("batch", self.plan_id, digest))
 
     def test_batch_registration_cannot_be_rebound(self):
-        freeze_id = self.legacy_freeze()
-        other_freeze_id = self.legacy_freeze("other")
-        self.ledger.register("batch", freeze_id, None, "panel")
-        with self.assertRaises(ValueError):
-            self.ledger.register("batch", other_freeze_id, None, "other")
-        self.assertIsNone(self.ledger.claim("batch", self.plan_id, "candidate"))
+        digest = self.register_batch()
+        design = {"families": {"target": 10}}
+        other = self.ledger.freeze("other", {"design": design})
+        with self.assertRaisesRegex(ValueError, "already"):
+            self.ledger.register("batch", other, design, "other")
+        self.assertIsNone(self.ledger.claim("batch", self.plan_id, digest))
 
     def test_approval_is_persisted_with_the_plan(self):
         with closing(sqlite3.connect(self.path)) as db:

@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from itertools import islice
@@ -133,14 +133,22 @@ def session_groups(args, coverage):
         return
     live = os.environ.get("PI_SESSION_FILE")
     running = Path(live).expanduser().resolve() if live else None
+    # Plain and archived journals share one worker tree. Resolve exclusions
+    # for both names before allowing either to claim it.
+    reserved = set()
+    selected = []
     for path in main_files(args):
         children = Path(str(path).removesuffix(".gz").removesuffix(".jsonl"))
         if running and (path == running or running.is_relative_to(children)):
             coverage["live_skipped"] += 1
-            continue
-        if excluded(path, root, args.exclude):
+            reserved.add(children)
+        elif excluded(path, root, args.exclude):
             coverage["excluded"] += 1
-            continue
+            reserved.add(children)
+        else:
+            selected.append((path, children))
+
+    for path, children in selected:
         try:
             head = header(path)
         except OSError, EOFError:
@@ -155,44 +163,86 @@ def session_groups(args, coverage):
         ):
             continue
         group = [path]
-        if path != root and not children.is_symlink():
+        if path != root and children not in reserved and not children.is_symlink():
+            reserved.add(children)
             group.extend(worker_files(children, args, coverage))
         yield head, group
 
 
-def sources(args, coverage):
-    """Resolve fork labels before reading entries; a path in a header is never opened."""
-    groups = []
+def _parent_links(groups, issues):
+    """Resolve only scanned names. Never open a path taken from a header."""
     labels = {}
-    parents = {}
-    for head, group in session_groups(args, coverage):
-        groups.append(group)
-        main = str(group[0])
+    for main, (head, _) in groups.items():
         name = head.get("id")
-        if isinstance(name, str):
-            # Only unique IDs alias a file. Ambiguous IDs stay literal labels.
-            labels[name] = name if name in labels else main
+        if isinstance(name, str) and name:
+            labels[name] = None if name in labels else main
+
+    parents = {}
+    for main, (head, _) in groups.items():
         parent = head.get("continuationOf") or head.get("parentSession")
-        if isinstance(parent, str) and head.get("forkTrigger") not in (
-            "task",
-            "linked",
-        ):
+        if not isinstance(parent, str) or head.get("forkTrigger") in ("task", "linked"):
+            continue
+        if parent in groups:
             parents[main] = parent
+        elif parent in labels:
+            if labels[parent] is None:
+                issues["ambiguous_parent"] += 1
+            else:
+                parents[main] = labels[parent]
+        elif parent.endswith(".jsonl") and parent + ".gz" in groups:
+            parents[main] = parent + ".gz"
+        else:
+            issues["unresolved_parent"] += 1
+    return parents
 
-    # A parent can appear later in the scan, or be outside the selected scope.
-    for group in groups:
-        family = str(group[0])
-        seen = set()
-        while family in parents and family not in seen:
-            seen.add(family)
-            parent = parents[family]
-            family = labels.get(parent, parent)
-        for path in group:
-            yield path, family, path != group[0]
+
+def _families(groups, coverage):
+    issues = Counter()
+    parents = _parent_links(groups, issues)
+    # Invalid links cannot establish a shared history. Keep each cycle member
+    # separate, but still link its unambiguous descendants.
+    roots = {}
+    for main in groups:
+        chain = {}
+        node = main
+        while node in parents and node not in roots:
+            if node in chain:
+                cycle = list(chain)[chain[node] :]
+                issues["parent_cycle"] += len(cycle)
+                roots.update({member: member for member in cycle})
+                break
+            chain[node] = len(chain)
+            node = parents[node]
+        root = roots.get(node, node)
+        for member in chain:
+            roots.setdefault(member, root)
+        roots.setdefault(main, root)
+    if issues:
+        coverage["lineage"] = issues
+    return roots
 
 
-def index_entries(path, gaps, since, until):
+def sources(args, coverage):
+    groups = {
+        str(group[0]): (head, group) for head, group in session_groups(args, coverage)
+    }
+    roots = _families(groups, coverage)
+    sizes = Counter(roots.values())
+    for main, (_, group) in groups.items():
+        family = roots[main]
+        yield group[0], family, False, None
+        for path in group[1:]:
+            # Only forks can share a worker artifact. Keep nested paths distinct.
+            slot = None
+            if sizes[family] > 1:
+                directory = main.removesuffix(".gz").removesuffix(".jsonl")
+                slot = str(path.relative_to(directory)).removesuffix(".gz")
+            yield path, family, True, slot
+
+
+def index_entries(path, gaps, since, until, worker_slot):
     before = path.stat()
+    worker_id = None
     entries = []
     ids = set()
     previous = None
@@ -204,6 +254,8 @@ def index_entries(path, gaps, since, until):
                 gaps["malformed"] += 1
                 continue
             if row["type"] in {"session", "title"}:
+                if worker_slot and row["type"] == "session":
+                    worker_id = row.get("id")
                 continue
             try:
                 stamp = timestamp(row.get("timestamp"))
@@ -222,19 +274,29 @@ def index_entries(path, gaps, since, until):
                 linear = False
             previous = entry
             ids.add(entry)
-            entries.append((line, stamp if since <= stamp < until else None, row))
+            in_window = since <= stamp < until
+            identity = entry
+            if worker_slot and in_window:
+                # The same worker name can be reused after a fork. Only merge
+                # identical records of the same worker, never anonymous logs.
+                identity = (
+                    (worker_slot, worker_id, hashlib.sha256(raw).digest())
+                    if isinstance(worker_id, str) and worker_id.strip()
+                    else (path, entry)
+                )
+            entries.append((line, stamp if in_window else None, row, identity))
     after = path.stat()
     if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
         gaps["changed_during_scan"] += 1
     return entries, ids, linear
 
 
-def records(path, gaps, since, until):
+def records(path, gaps, since, until, worker_slot=None):
     """Keep ancestors for state, but only give in-window entries a report stamp."""
-    entries, ids, linear = index_entries(path, gaps, since, until)
+    entries, ids, linear = index_entries(path, gaps, since, until, worker_slot)
     if linear:
         # File order is already ancestry order, with no gaps or cycles.
-        if any(stamp is not None for _, stamp, _ in entries):
+        if any(stamp is not None for _, stamp, _, _ in entries):
             yield from entries
             for _ in entries:
                 yield None

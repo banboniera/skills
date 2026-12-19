@@ -9,9 +9,10 @@
 - Trace callers, tests, configuration and wrappers to the actual effect.
   Check version-specific facts in official docs. For unfamiliar work,
   compare implementations, prerequisites and failure paths. Cite decisive
-  sources. Label examples and redact secrets and identifying details.
-- If sources disagree, say what would settle it. Ask only for decisions
-  the user must make.
+  sources.
+- If sources conflict, say what would resolve the conflict. Ask only for
+  decisions the user must make.
+- Label examples and redact secrets and identifying details.
 
 ## Extract a decision
 
@@ -19,32 +20,39 @@ What signal might an agent miss? Show how it changes the action.
 
 Example: “Test that viewers can't export orders.”
 
-1. A missing button could mean login failed or the page is still loading.
-2. Verify that a viewer can see orders but can't export them, and an
-   authorized user can export.
-3. Run the test where viewers **can** export. It must fail.
-4. Try another action or dataset. A formatting change in an export utility
-   shouldn't trigger browser tests.
+Verify the project's roles, routes and test utilities. Teach the following
+in existing test guidance, not a new export skill:
 
-Teach this in existing test guidance, not a new export skill. Verify the
-project's roles, routes and test utilities.
+1. A missing button doesn't prove viewers can't export. Login may have
+   failed or the page may still be loading.
+2. Verify that a viewer can see orders but can't export them and that
+   an authorized user can export them.
+3. Run the same test where viewers **can** export orders. The test must
+   fail because the viewer can export.
+4. Try the same checks with another action or dataset.
+
+Near miss: a formatting change in an export utility shouldn't trigger
+browser tests.
 
 ## Edit without changing the contract
 
 Record the starting size. Walk through a task and its exception: who acts,
 when, why, with what inputs and under whose authority? Distinguish the
-requested improvement from accidental differences. Preserve commands,
-flags, paths, limits, exceptions and entry points unless the change is
-authorized. Get required approvals before acting.
+requested improvement from accidental differences.
 
+Get required approvals before acting. Preserve commands, flags, paths,
+limits, exceptions and entry points unless the change is authorized.
+
+Before moving or removing guidance, [check callers](#move-or-retire).
 Clarify ownership and order. Merge matching triggers and procedures;
-split conflicting audiences or decisions. [Check callers](#move-or-retire)
-before moving or removing guidance.
+split conflicting audiences or decisions.
 
 Choose a regression case based on what the edit could break:
 
 - **Narrow a filter:** check both what it should drop and the most
   consequential exception it must still admit.
+- **Reword a relationship:** “related to” includes resources that don't
+  belong to the record. Should the rule apply to those too?
 - **Merge matching procedures or split audiences:** check that every
   affected role still receives shared duties before acting.
 - **Reorder instructions:** check which actions each condition governs.
@@ -80,15 +88,16 @@ and recovery steps.
 - Handle known exceptions. For unsupported cases, say what was unexpected
   and what decision or input is needed. Don't guess a default.
 - For writes, deletions or publishing, make retries safe or offer a dry run.
-  Validate targets before acting. Never expand scope on missing, empty or
-  unrecognized input. Stop before changing anything if the target is unclear.
-- Test valid, malformed and exceptional inputs, including that rejected
-  targets leave state unchanged.
+  Validate targets before acting. If the target is unclear, stop before
+  changing anything. Never expand scope on missing, empty or unrecognized
+  input.
+- Test valid, malformed and exceptional inputs. Test that rejecting a
+  target leaves state unchanged.
 
 ## Move or retire
 
-Use `/bench` for affected cases. Don't tailor acceptance checks to the
-proposed replacement or open sealed tasks.
+Don't tailor acceptance checks to the proposed replacement. Don't open
+sealed tasks. Use `/bench` for affected cases.
 
 1. Search for filenames, headings, anchors, URIs, commands and distinctive
    wording. Check imports, worker allowlists, autoloads, installation links,
@@ -96,7 +105,8 @@ proposed replacement or open sealed tasks.
 2. Verify the requirement is gone or enforced elsewhere for the same roles,
    timing and exceptions. Test a dependent task and an unrelated one. Low
    use or one successful omission doesn't justify removing a safeguard.
-3. Migrate callers together. Verify the replacement resolves and no old
-   route or installed copy remains. Report coverage gaps.
+3. Migrate callers together. If there's a replacement, verify it resolves.
+   In all cases, verify no old route or installed copy remains. Report
+   coverage gaps.
 4. In the report, not the procedure, name the interface, policy, model or
    runtime change that would invalidate the advice.

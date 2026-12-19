@@ -792,7 +792,12 @@ def main():
     if selected:
         missing = selected.difference(entry["path"] for entry in files)
         if missing:
-            parser.error("not scanned: " + ", ".join(sorted(missing)))
+            parser.error(
+                f"not scanned: {', '.join(sorted(missing))}\n"
+                f"Audit root: {audit.root}\n"
+                "Check --root and pass guidance paths relative to the audit root. "
+                "Use format-specific checks for files outside the audit scope."
+            )
     if args.json:
         print(json.dumps({"root": str(audit.root), "files": files}, indent=2))
         return

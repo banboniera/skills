@@ -306,6 +306,213 @@ class SessionsTest(unittest.TestCase):
         self.assertNotIn("totalTokens", judge)
         self.assertEqual(report["leads"][0]["signal"], "model-error")
 
+    def test_copied_worker_prefix_preserves_new_results_and_repeats(self):
+        fork = Log(
+            self.log.path.with_name("z.jsonl"),
+            self.project,
+            "fork",
+            parentSession="root",
+        )
+        slot = "Team/Worker.jsonl"
+        original = Log(self.log.path.with_suffix("") / slot, self.project, "worker")
+        original.say(
+            "assistant",
+            call("read", path="skill://check"),
+            model="fast",
+            usage={"totalTokens": 12},
+        )
+        copy = Log(fork.path.with_suffix("") / slot, self.project, "worker")
+        copy.rows.extend(original.rows[1:])
+        copy.result("read")
+        copy.say("assistant", call("read", path="skill://check"), model="fast")
+        independent = Log(
+            fork.path.with_suffix("") / "Other.jsonl", self.project, "worker"
+        )
+        independent.rows.extend(original.rows[1:])
+
+        report = self.scan(fork, original, copy, independent, args=("--full",))
+        self.assertEqual(report["coverage"]["workers"], 3)
+        self.assertEqual(report["coverage"]["copies_skipped"], 1)
+        self.assertEqual(report["coverage"]["gaps"], {})
+        self.assertEqual(report["tools"]["read"]["calls"], 3)
+        self.assertEqual(report["usage"]["fast"]["assistant"]["totalTokens"]["sum"], 24)
+        self.assertEqual(report["loads"]["skill:check"]["read"], 1)
+        self.assertEqual(
+            [(r["signal"], r["count"]) for r in report["leads"]], [("repeat-call", 1)]
+        )
+
+    def test_matching_worker_names_do_not_hide_independent_activity(self):
+        fork = Log(
+            self.log.path.with_name("z.jsonl"),
+            self.project,
+            "fork",
+            parentSession="root",
+        )
+        workers = []
+        for owner in (self.log, fork):
+            for name, identity in (
+                ("distinct", owner.rows[0]["id"]),
+                ("missing", None),
+                ("diverged", "same"),
+            ):
+                worker = Log(
+                    owner.path.with_suffix("") / f"{name}.jsonl", self.project, identity
+                )
+                tokens = 2 if name == "diverged" and owner is fork else 1
+                worker.say("assistant", model="fast", usage={"totalTokens": tokens})
+                workers.append(worker)
+        report = self.scan(fork, *workers, args=("--full",))
+        self.assertEqual(report["coverage"]["copies_skipped"], 0)
+        self.assertEqual(report["usage"]["fast"]["assistant"]["totalTokens"]["sum"], 7)
+
+    def test_archived_parent_path_links_through_forward_reference(self):
+        original = self.log.path
+        self.log.path = original.with_suffix(".jsonl.gz")
+        self.log.say("assistant", call("read", path="same"))
+        fork = Log(
+            self.log.path.with_name("a.jsonl"),
+            self.project,
+            "fork",
+            parentSession=str(original),
+        )
+        fork.rows.extend(self.log.rows[1:])
+        child = Log(
+            self.log.path.with_name("z.jsonl"),
+            self.project,
+            "child",
+            continuationOf="fork",
+        )
+        child.rows.extend(fork.rows[1:])
+        child.say("assistant", call("read", path="same"))
+        report = self.scan(fork, child, args=("--full",))
+        self.assertEqual(report["coverage"]["families"], 1)
+        self.assertEqual(report["coverage"]["copies_skipped"], 2)
+        self.assertEqual(report["tools"]["read"]["calls"], 2)
+        self.assertEqual(report["leads"][0]["signal"], "repeat-call")
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_shared_workers_stay_private_when_either_main_is_skipped(self):
+        archive = Log(self.log.path.with_suffix(".jsonl.gz"), self.project, "archived")
+        worker = Log(
+            self.log.path.with_suffix("") / "Worker.jsonl", self.project, "worker"
+        )
+        self.log.add("compaction")
+        archive.add("compaction")
+        worker.add("reset_boundary")
+        for log in (self.log, archive, worker):
+            log.save()
+        for main in (self.log.path, archive.path):
+            for live in (True, False):
+                with self.subTest(main=main.name, live=live):
+                    self.env["PI_SESSION_FILE"] = str(main) if live else ""
+                    args = () if live else ("--exclude", main.name)
+                    report = self.cli(*args)
+                    self.assertEqual(report["coverage"]["workers"], 0)
+                    self.assertEqual(report["coverage"]["transcripts"], 1)
+                    self.assertEqual(
+                        [r["signal"] for r in report["leads"]], ["compaction"]
+                    )
+
+    def test_exact_parent_wins_over_archive_and_worker_tree_is_scanned_once(self):
+        archive = Log(self.log.path.with_suffix(".jsonl.gz"), self.project, "archived")
+        self.log.add("compaction")
+        archive.add("reset_boundary")
+        fork = Log(
+            self.log.path.with_name("z.jsonl"),
+            self.project,
+            "fork",
+            parentSession=str(self.log.path),
+        )
+        fork.rows.extend(self.log.rows[1:])
+        worker = Log(
+            self.log.path.with_suffix("") / "Worker.jsonl", self.project, "worker"
+        )
+        worker.add("compaction")
+        report = self.scan(archive, fork, worker)
+        self.assertEqual(report["coverage"]["families"], 2)
+        self.assertEqual(report["coverage"]["workers"], 1)
+        self.assertEqual(report["coverage"]["copies_skipped"], 1)
+        self.assertEqual(report["leads"][0]["families"], 1)
+
+    def test_uncertain_lineage_does_not_merge_independent_journals(self):
+        def journal(name, **meta):
+            return Log(
+                self.log.path.with_name(name + ".jsonl"), self.project, name, **meta
+            )
+
+        duplicate = journal("duplicate")
+        duplicate.rows[0]["id"] = "root"
+        others = [
+            duplicate,
+            journal("a", parentSession="root"),
+            journal("b", parentSession="root"),
+            journal("c", parentSession="private-missing"),
+            journal("d", parentSession="private-missing"),
+            journal("e", parentSession="f"),
+            journal("f", parentSession="e"),
+            journal("g", parentSession="external", forkTrigger="task"),
+        ]
+        for log in (self.log, *others):
+            log.add("compaction")
+        report = self.scan(*others)
+        self.assertEqual(
+            report["coverage"]["lineage"],
+            {"ambiguous_parent": 2, "unresolved_parent": 2, "parent_cycle": 2},
+        )
+        self.assertEqual(report["coverage"]["families"], 9)
+        self.assertEqual(report["leads"][0]["count"], 9)
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_range_aliases_are_excerpts_not_skill_loads(self):
+        for base in ("skill://check", "private/check/SKILL.md"):
+            for selector in (
+                "L10-L40",
+                "1..4",
+                "1..",
+                "L2+L3",
+                "raw:L5",
+                "1-30,:-3:raw",
+            ):
+                self.log.say("assistant", call("read", path=f"{base}:{selector}"))
+                self.log.result("read")
+        report = self.scan(args=("--full",))
+        self.assertEqual(report["loads"], {})
+        self.assertEqual(
+            report["skill_reads"], {"skill:check": {"uri_range": 6, "path_range": 6}}
+        )
+
+    def test_full_report_breaks_down_requested_skill_targets_without_changing_loads(
+        self,
+    ):
+        for target in (
+            "skill://check",
+            "private/check/SKILL.md",
+            "skill://check:1-4",
+            "private/check/SKILL.md:3-8",
+            "skill://check:raw:1-2",
+            "private/check/SKILL.md:raw",
+        ):
+            self.log.say("assistant", call("read", path=target))
+            self.log.result("read")
+        self.log.say("assistant", call("read", path="skill://check:1"))
+        self.log.result("read", isError=True)
+        self.log.say("assistant", call("read", path="skill://check;skill://check:2"))
+        self.log.result(
+            "read",
+            details={
+                "notes": ["Could not read skill://check:2: private"],
+                "displayReadTargets": ["skill://check", "skill://check:2"],
+            },
+        )
+        report = self.scan(args=("--full",))
+        self.assertEqual(report["loads"]["skill:check"]["read"], 3)
+        self.assertEqual(
+            report["skill_reads"],
+            {"skill:check": {"uri": 2, "path": 2, "uri_range": 2, "path_range": 1}},
+        )
+        self.assertNotIn("private", json.dumps(report))
+        self.assertNotIn("skill_reads", self.cli())
+
     def test_forks_resolve_forward_references_but_not_ambiguous_ids(self):
         def journal(name, session_id, **header):
             path = self.log.path.with_name(name + ".jsonl")

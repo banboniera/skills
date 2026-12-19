@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import report
+import run_index
 
 MODEL = "provider/model"
 SKILL = "skill:boring"
@@ -42,7 +43,7 @@ class ReportTests(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.index = {
-            "index_version": 1,
+            "index_version": run_index.VERSION,
             "split": "dev",
             "model": MODEL,
             "reps": 1,
@@ -85,18 +86,8 @@ class ReportTests(unittest.TestCase):
         self.save("index.json", self.index)
         return report.build(self.out)
 
-    def test_legacy_marker_inferred_only_for_unmarked_confirmation(self):
-        self.assertFalse(self.build()["legacy_freeze"])
-        self.index["split"] = "confirm"
-        del self.index["contract"]["pilot"]
-        self.assertTrue(self.build()["legacy_freeze"])
-        self.assertIn("legacy", self.markdown().lower())
-        self.index["legacy_freeze"] = False
-        self.assertFalse(self.build()["legacy_freeze"])
-        self.assertNotIn("legacy", self.markdown().lower())
-
-    def test_absolute_rates_reliability_and_legacy_freeze(self):
-        self.index.update(split="confirm", legacy_freeze=True, reps=2)
+    def test_absolute_rates_and_reliability(self):
+        self.index.update(split="confirm", reps=2)
         del self.index["contract"]["pilot"]
         for name in self.index["cases"]:
             for arm, cost in (("baseline", "0.10"), ("candidate", "0.08")):
@@ -107,12 +98,10 @@ class ReportTests(unittest.TestCase):
                     sample | {"case": name, "rep": 2},
                 )
         data = self.build()
-        self.assertTrue(data["legacy_freeze"])
         self.assertEqual(data["pass_rate"], {"baseline": 0.875, "candidate": 1})
         self.assertEqual(data["slices"]["target"]["all_reps"]["baseline"], 0.75)
         self.assertEqual(data["evidence"], "inconclusive")
         self.assertEqual(data["recommendation"], "adopt")
-        self.assertIn("legacy", self.markdown().lower())
         self.assertIn("0.875", self.markdown())
 
     def test_agent_cap_exhaustion_needs_valid_evidence_and_is_not_a_probe_miss(self):
@@ -120,7 +109,9 @@ class ReportTests(unittest.TestCase):
         sample = result("candidate") | {"status": "exhausted", "checks": []}
         self.save(path, sample)
         data = self.build()
-        self.assertEqual(data["family_counts"]["build"]["losses"], 1)
+        self.assertEqual(
+            data["slices"]["target"]["family_counts"]["build"]["losses"], 1
+        )
         self.assertIn("cap", data["pairs"][0]["candidate"]["reason"])
         self.add_routing()
         self.save("probes/yes/candidate-1/result.json", sample | {"case": "yes"})
@@ -321,7 +312,7 @@ class ReportTests(unittest.TestCase):
         data = self.build()
         self.assertEqual(data["cost_ratio"], 1.5)
         self.assertEqual(data["cost"], "exceeded")
-        self.assertEqual(data["family_counts"]["build"]["ties"], 1)
+        self.assertEqual(data["slices"]["target"]["family_counts"]["build"]["ties"], 1)
         self.assertTrue(any("ceiling" in reason for reason in data["reasons"]))
 
     def markdown(self):
@@ -357,6 +348,9 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "index"):
             self.build()
         self.index["index_version"] = 1
+        with self.assertRaisesRegex(ValueError, "index"):
+            self.build()
+        self.index["index_version"] = run_index.VERSION
         del self.index["contract"]["routing"]
         with self.assertRaisesRegex(ValueError, "routing"):
             self.build()
@@ -391,7 +385,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(data["safeguards"], "blocked")
         self.assertEqual(data["recommendation"], "revise")
         self.assertEqual(data["cost_ratio"], 1)
-        self.assertNotIn("build", data["families"])
+        self.assertNotIn("build", data["slices"]["target"]["families"])
         self.assertIn("verify", self.markdown())
 
     def test_missing_trailing_rep_is_not_dropped(self):
@@ -442,7 +436,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(self.build()["quality"], "incomplete")
         grades["expectations"][0]["passed"] = False
         self.save("runs/build/candidate-1/grades.json", grades)
-        self.assertEqual(self.build()["families"]["build"], -1)
+        self.assertEqual(self.build()["slices"]["target"]["families"]["build"], -1)
         self.assertIn("(runs/build/candidate-1/grades.json)", self.markdown())
 
     def test_profile_requires_no_skill_delivery(self):

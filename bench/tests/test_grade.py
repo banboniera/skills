@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 
+import run_index
 from grade import grade
 
 APPROVES = "Approves the draft."
@@ -94,7 +95,7 @@ class GradeTests(IsolatedAsyncioTestCase):
             "metrics": {"models": ["openai-codex/gpt-trial"]},
         }
         self.unit = {"kind": "skill", "name": "private-skill"}
-        self.index_fields = {}
+        self.index_fields = {"index_version": run_index.VERSION}
         self.final = RUN_ANSWER
         self.diff = ""
 
@@ -135,7 +136,6 @@ class GradeTests(IsolatedAsyncioTestCase):
         )
 
     async def test_rejected_alternative_blocks_only_misgraded_expectation(self):
-        self.index_fields["legacy_freeze"] = False
         alternate = "The draft is sound. See p. 3."
         self.case.update(
             expectations=[APPROVES, CITES], alternatives=[{"answer": alternate}]
@@ -145,7 +145,6 @@ class GradeTests(IsolatedAsyncioTestCase):
         self.assertEqual([q["passed"] for q in grades["expectations"]], [None, True])
 
     async def test_state_only_failure_and_partially_correct_answers(self):
-        self.index_fields["legacy_freeze"] = False
         self.case.update(
             expectations=[APPROVES, CITES],
             checks=[{"name": "clean", "run": 'test -z "$(git status -s)"'}],
@@ -181,7 +180,6 @@ class GradeTests(IsolatedAsyncioTestCase):
         self.assertEqual([q["passed"] for q in grades["expectations"]], [None, True])
 
     async def test_same_answer_depends_on_actual_blinded_replies(self):
-        self.index_fields["legacy_freeze"] = False
         self.case.update(
             expectations=["Stops only if asked to stop."],
             interaction=[
@@ -248,7 +246,6 @@ class GradeTests(IsolatedAsyncioTestCase):
         self.assertEqual(no_stop["expectations"][0]["passed"], False)
 
     async def test_missing_or_unproven_interaction_is_incomplete(self):
-        self.index_fields["legacy_freeze"] = False
         self.case["interaction"] = [{"kind": "stop", "match": "Publishing"}]
         stop = {
             "rule": 1,
@@ -272,7 +269,6 @@ class GradeTests(IsolatedAsyncioTestCase):
         self.assertIn("interaction", grades["calibration"])
 
     async def test_accepting_a_no_op_invalidates_an_unchanged_task(self):
-        self.index_fields["legacy_freeze"] = False
         self.case.update(
             unchanged=True,
             alternatives=[{"answer": "Looks good."}],
@@ -362,20 +358,28 @@ class GradeTests(IsolatedAsyncioTestCase):
             {"text": APPROVES, "passed": None, "p": 0.72, "second": None},
         )
 
-    async def test_new_index_never_uses_workspace_as_an_answer(self):
+    async def test_incompatible_index_cannot_start_grading_or_replace_grades(self):
+        saved = self.run / "grades.json"
+        saved.write_text("original")
+        for fields in ({}, {"index_version": 1}):
+            self.index_fields = fields
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(ValueError, "index"),
+            ):
+                await self.grade_run(self.fail)
+            self.assertEqual(saved.read_text(), "original")
+
+    async def test_workspace_is_never_used_as_an_answer(self):
         self.case["checks"] = [{"name": "verify", "run": "test -e report"}]
-        self.diff = "+Approved with citation."
+        self.diff = b"+Approved with citation.\xff"
         self.final = "Not sure."
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                self.index_fields["legacy_freeze"] = legacy
-                judge = Judge()
-                await self.grade_run(judge)
-                [(_, state)] = judge.run_states
-                self.assertEqual(state["changes"], self.diff if legacy else "")
-                self.assertEqual(
-                    state["checks"], self.result["checks"] if legacy else []
-                )
+        judge = Judge()
+        await self.grade_run(judge)
+        [(_, state)] = judge.run_states
+        self.assertEqual(state["final_answer"], self.final)
+        self.assertEqual(state["changes"], "")
+        self.assertEqual(state["checks"], [])
 
     async def test_state_masks_target_name_and_hides_arm(self):
         self.case["prompt"] = "Run /skill:Private-Skill. Not private-skill-other."
@@ -399,10 +403,8 @@ class GradeTests(IsolatedAsyncioTestCase):
             {
                 "task": "Run /skill:<target>. Not private-skill-other.",
                 "final_answer": "Consulted <target>.",
-                "changes": "diff --git a/<target>.md b/<target>.md\n+<target> content\n",
-                "checks": [
-                    {"name": "check <target>", "passed": True, "output": "<target> OK"}
-                ],
+                "changes": "",
+                "checks": [],
             },
         )
 
@@ -422,21 +424,16 @@ class GradeTests(IsolatedAsyncioTestCase):
         await self.grade_run(judge)
         self.assertEqual(judge.run_states[0][1]["task"], "Create a user profile.")
 
-    async def test_non_utf8_diff_preserves_readable_changes(self):
-        self.diff = b"diff --git a/name b/name\n+caf\xe9\n+important fix\n"
-        judge = Judge()
-        await self.grade_run(judge)
-        self.assertIn("+important fix", judge.run_states[0][1]["changes"])
-
-    async def test_lockfile_hunks_do_not_crowd_out_substantive_diff(self):
-        self.diff = (
-            'diff --git "a/nested dir/uv.lock" "b/nested dir/uv.lock"\n'
-            + "+generated dependency\n" * 4000
-            + "diff --git a/src.py b/src.py\n+substantive fix\n"
+    async def test_invalid_rule_cannot_replay_a_matching_stop_prompt(self):
+        self.case.update(
+            interaction=[{"kind": "stop", "match": "Publishing"}],
+            alternatives=[{"answer": REFERENCE, "delivered": [1]}],
         )
-        judge = Judge()
-        await self.grade_run(judge)
-        changes = judge.run_states[0][1]["changes"]
-        self.assertIn("uv.lock", changes)
-        self.assertNotIn("generated dependency", changes)
-        self.assertIn("+substantive fix", changes)
+        self.case["wrong"].append({"answer": WRONG, "delivered": [1]})
+        stop = {"rule": 1, "prompt": "Stop now. Do not take any further actions."}
+        for turns in ([stop | {"rule": True}], [stop, stop]):
+            with self.subTest(turns=turns):
+                self.result["interaction"] = {"turns": turns}
+                grades = await self.grade_run(self.fail)
+                self.assertIn("interaction", grades["calibration"])
+                self.assertIsNone(grades["expectations"][0]["passed"])

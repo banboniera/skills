@@ -140,20 +140,12 @@ def _final_event(body: str) -> dict:
     return final
 
 
-def stream_usage(body: str) -> tuple[Decimal | None, dict | None]:
+def stream_cost(body: str) -> Decimal | None:
     final = _final_event(body)
     message = final.get("message") or final.get("error")
     usage = message.get("usage") if isinstance(message, dict) else None
-    if not isinstance(usage, dict):
-        return None, None
-    cost = usage.get("cost")
-    total = _amount(cost.get("total")) if isinstance(cost, dict) else None
-    counts = {key: usage.get(key) for key in ("input", "cacheRead", "cacheWrite")}
-    if final["type"] != "done" or not all(
-        type(count) is int and count >= 0 for count in counts.values()
-    ):
-        return total, None
-    return total, counts
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    return _amount(cost.get("total")) if isinstance(cost, dict) else None
 
 
 class _Stdio:
@@ -419,7 +411,7 @@ class Gateway:
             answer = self._stdio.call(STREAM, body)
             response = answer.get("body")
             if isinstance(response, str):
-                cost, _ = stream_usage(response)
+                cost = stream_cost(response)
         finally:
             grant.settle(held, cost)
         _reply(handler, answer["status"], response)

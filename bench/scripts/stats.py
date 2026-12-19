@@ -120,9 +120,8 @@ def _unknown():
     }
 
 
-def _rates(pairs, arm):
+def _rates(pairs, arm, counts):
     passes = defaultdict(int)
-    totals = defaultdict(int)
     cases = {}
     for pair in pairs:
         outcome = pair[arm]["outcome"]
@@ -130,9 +129,9 @@ def _rates(pairs, arm):
             return None, None
         family, case = pair["family"], pair["case"]
         passes[family] += outcome == "pass"
-        totals[family] += 1
         cases[case] = cases.get(case, True) and outcome == "pass"
-    return fmean(passes[k] / n for k, n in totals.items()), fmean(cases.values())
+    rates = (passes[k] / sum(outcomes.values()) for k, outcomes in counts.items())
+    return fmean(rates), fmean(cases.values())
 
 
 def _slice(pairs, contract, parts):
@@ -149,7 +148,7 @@ def _slice(pairs, contract, parts):
         "all_reps": {},
     }
     for arm in _ARMS:
-        result["pass_rate"][arm], result["all_reps"][arm] = _rates(pairs, arm)
+        result["pass_rate"][arm], result["all_reps"][arm] = _rates(pairs, arm, counts)
     if None not in families.values():
         n = len(families)
         mean = fmean(families.values())
@@ -211,8 +210,9 @@ def evaluate(pairs: list[dict], contract: dict) -> dict:
     weights = contract.get("usage_weights")
     parts = len(weights) if weights else 1
     slices = {k: _slice(v, contract, parts) for k, v in groups.items()}
-    target = slices.get("target", {})
-    primary = _workload(slices, weights) if weights else target or _unknown()
+    primary = (
+        _workload(slices, weights) if weights else slices.get("target") or _unknown()
+    )
     lower, upper = primary["lower"], primary["upper"]
     evidence = _evidence(contract, lower, upper)
     if any(s["mean"] is None for s in slices.values()):
@@ -231,8 +231,6 @@ def evaluate(pairs: list[dict], contract: dict) -> dict:
         reasons.append(f"Lower quality bound must exceed {threshold:g}.")
     return {
         **{key: primary[key] for key in ("mean", "lower", "upper", "pass_rate")},
-        "family_counts": target.get("family_counts", {}),
-        "families": target.get("families", {}),
         "slices": slices,
         "evidence": evidence,
         "quality": quality,

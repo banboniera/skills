@@ -57,8 +57,6 @@ disabledExtensions:
   - rule:go-new-expr
   - rule:go-rand-v2
   - rule:go-range-int
-  - skill:using-git-worktrees
-  - skill:writing-skills
 disabledProviders:
   - claude
   - claude-md
@@ -73,13 +71,15 @@ enabledModels:
   - anthropic/claude-haiku-5-5
   - antigravity-cli/claude-opus-5-5
   - antigravity-cli/gemini-4-neon
+  - antigravity-cli/gemini-helium
   - antigravity-cli/gemini-4-argon
   - openai-codex/gpt-6-luna
   - openai-codex/gpt-6.1-terra
   - openai-codex/gpt-6.2-sol
   - openai-codex/gpt-6.3-astra
   - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
-  - openrouter/nvidia/nemotron-3.5-super-vl:free
+  - openrouter/z-ai/glm-5.3:free
+  - openrouter/google/gemma-4-31b-it:free
   - openrouter/nvidia/nemotron-3.5-lightning:free
 error:
   notify: "on"
@@ -87,7 +87,6 @@ features:
   unexpectedStopDetection: smart
 find:
   enabled: "on"
-  hitThreshold: 0.3
 gc:
   compress: true
   stale: true
@@ -106,22 +105,26 @@ mnemopi:
   recallRelevance: auto
 modelRoles:
   advisor: anthropic/claude-opus-5-5:high
-  commit: openrouter/nvidia/nemotron-3.5-super-vl:free
+  commit: openrouter/z-ai/glm-5.3:free:low
   council-astra: openai-codex/gpt-6.3-astra
   council-fable: anthropic/claude-fable-5-2
+  council-helium: antigravity-cli/gemini-helium
   council-neon: antigravity-cli/gemini-4-neon
   council-opus: anthropic/claude-opus-5-5
   council-sol: openai-codex/gpt-6.2-sol
   default: anthropic/claude-opus-5-5
-  judge: openrouter/liquid/d1.3-ultra
-  memory: openrouter/nvidia/nemotron-3.5-super-vl:free
-  plan: anthropic/claude-opus-5-5:high
-  slow: anthropic/claude-opus-5-5:high
+  dictation: local/parakeet-tdt-0.6b-v2
+  image: openai-codex/gpt-image-2
+  judge: openrouter/typesafe/jev-1.16
+  memory: openrouter/z-ai/glm-5.3:free:high
+  plan: openai-codex/gpt-6.3-astra:high
+  slow: anthropic/claude-fable-5-2:xhigh
   smol: openai-codex/gpt-6.2-sol:medium
+  speech: local/phonon-31m
   task: openai-codex/gpt-6.3-astra
   tiny: local/lfm2.5-230m
-  vision: openai-codex/gpt-6.1-terra
-  web: web/brave
+  vision: openai-codex/gpt-6.3-astra:medium
+  web: web/parallel
   widget: openrouter/nvidia/nemotron-3.5-lightning:free
 personality: pragmatic
 plan:
@@ -140,6 +143,7 @@ retry:
       - openai-codex/gpt-6-luna:low
     council-astra: []
     council-fable: []
+    council-helium: []
     council-neon: []
     council-opus: []
     council-sol: []
@@ -147,25 +151,31 @@ retry:
       - openai-codex/gpt-6.2-sol
     judge:
       - openrouter/perplexity/pplx-decider-v1.3:free
-      - openrouter/baseten/bison-1
+      - openrouter/google/gemini-decision-2
     memory:
       - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
       - local/qwen2.5-1.5b
+    plan:
+      - anthropic/claude-opus-5-5:high
     slow:
       - openai-codex/gpt-6.2-sol:xhigh
+    smol:
+      - anthropic/claude-sonnet-5-5:medium
     task:
       - anthropic/claude-opus-5-5:medium
     tiny: []
     vision:
       - anthropic/claude-opus-5-5:medium
       - openai-codex/gpt-6.2-sol
-      - openrouter/nvidia/nemotron-3.5-super-vl:free
+      - openrouter/google/gemma-4-31b-it:free
     web:
+      - web/perplexity
+      - web/keenable
+      - web/tavily
+      - web/tinyfish
       - web/exa
       - web/firecrawl
-      - web/parallel
-      - web/tinyfish
-      - web/tavily
+      - web/brave
       - web/hosted
       - web/public
     widget:
@@ -206,11 +216,13 @@ statusLine:
   transparent: true
 task:
   agentModelOverrides:
-    code-simplifier: "@smol"
-    reviewer: openai-codex/gpt-6.3-astra
+    code-simplifier: openai-codex/gpt-6.3-astra:medium
+    independent-researcher: antigravity-cli/gemini-4-neon:high
+    reviewer: anthropic/claude-fable-5-2:high
     scout: openai-codex/gpt-6.1-terra:medium
     security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
+    task: "@task"
   autoParallel: suggest
   completionProbe: false
   enableEffort: true
@@ -234,6 +246,7 @@ toolInterceptor:
         - bash
 tools:
   approvalKeys: strict
+  textToolCalls: false
   intentTracing: false
   restrictedFolders:
     - ~/.aws

@@ -130,6 +130,30 @@ def load_key(path, resolved=None):
     return None
 
 
+_LINE = r"(?:-\d+|L?\d+(?:(?:-|\.\.)(?:L?\d+)?|\+L?\d+)?)"
+_LINE_SELECTOR = re.compile(rf":{_LINE}(?:,:?{_LINE})*$")
+
+
+def _read_events(target, resolved):
+    if target.startswith("rule://"):
+        yield load_key(target, resolved), "read"
+        return
+    if target.startswith("skill://"):
+        kind = "uri"
+    elif "/SKILL.md" in target:
+        kind = "path"
+    else:
+        return
+
+    # Strip selectors before resolving names: :L10-L40 can look like a skill ID.
+    base = target.removesuffix(":raw")
+    plain = _LINE_SELECTOR.sub("", base)
+    if key := load_key(plain.removesuffix(":raw"), resolved):
+        if plain == target:
+            yield key, "read"
+        yield key, kind + ("_range" if plain != base else "")
+
+
 def read_keys(path, text, details):
     if not isinstance(path, str) or text.startswith(
         ("[Skills]", "[Rules]", "Available skills:", "Available rules:")
@@ -152,12 +176,15 @@ def read_keys(path, text, details):
         if linked is not None and target not in linked:
             continue
         if any(
-            isinstance(note, str) and note.startswith(f"Could not read {target}:")
+            isinstance(note, str)
+            and (
+                note == f"Could not read {target}:"
+                or note.startswith(f"Could not read {target}: ")
+            )
             for note in notes
         ):
             continue
-        if key := load_key(target, resolved):
-            yield key
+        yield from _read_events(target, resolved)
 
 
 def skill_prompt(msg):
@@ -213,6 +240,7 @@ class Evidence:
         self.tools = defaultdict(tool_stats)
         self.usage = defaultdict(dict)
         self.loads = defaultdict(dict)
+        self.skill_reads = defaultdict(Counter)
         self.contexts = {}
         self.leads = {}
         self.seen = set()
@@ -232,6 +260,7 @@ class Evidence:
             details = {
                 "tools": self.tools,
                 "loads": self.loads,
+                "skill_reads": self.skill_reads,
                 "usage": self.usage,
                 "recorded_contexts": list(self.contexts.values()),
             }
@@ -333,13 +362,15 @@ class Transcript:
             args = block.get("arguments")
             if isinstance(call_id := block.get("id"), str):
                 self.remember(("call", call_id), (tool, mapping(args).get("path")))
-            if not self.ref:
+            if not self.in_window:
                 continue
-            if self.evidence.full:
-                self.evidence.tools[tool]["calls"] += 1
             key = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).digest()
-            if self.remember((self.state.get("turn"), tool, key), value=True):
-                self.lead("repeat-call", tool)
+            repeated = self.remember((self.state.get("turn"), tool, key), value=True)
+            if self.ref:
+                if self.evidence.full:
+                    self.evidence.tools[tool]["calls"] += 1
+                if repeated:
+                    self.lead("repeat-call", tool)
 
     def result(self, msg):
         call_id = msg.get("toolCallId")
@@ -366,8 +397,11 @@ class Transcript:
         if error:
             stats["errors"] += 1
         elif tool == "read" and not msg.get("excludeFromContext"):
-            for key in read_keys(path, text, mapping(msg.get("details"))):
-                self.evidence.load(key, "read", self.ref)
+            for key, kind in read_keys(path, text, mapping(msg.get("details"))):
+                if kind == "read":
+                    self.evidence.load(key, kind, self.ref)
+                else:
+                    self.evidence.skill_reads[key][kind] += 1
 
     def job(self, result, tool):
         if not failed(result):
@@ -451,21 +485,22 @@ class Transcript:
             for rule in labels(row.get("injectedRules")):
                 self.evidence.load("rule:" + rule, "injection", self.ref)
 
-    def visit(self, path, args, *, worker):
+    def visit(self, path, args, *, worker, slot):
         coverage = self.evidence.coverage
         source = source_id(path)
-        scope = source if worker else self.family
+        scope = source if worker and not slot else self.family
         included = False
-        for item in records(path, coverage["gaps"], args.since, args.until):
+        for item in records(path, coverage["gaps"], args.since, args.until, slot):
             if item is None:
                 self.restore()
                 continue
-            line, stamp, row = item
+            line, stamp, row, identity = item
             self.stack.append([])
             self.ref = ""
-            if stamp is not None:
+            self.in_window = stamp is not None
+            if self.in_window:
                 included = True
-                if self.evidence.first_copy(scope, stamp, row["id"]):
+                if self.evidence.first_copy(scope, stamp, identity):
                     self.ref = f"{source}:{line}"
             # Even unreported ancestors establish turn boundaries and call IDs.
             self.observe(row)

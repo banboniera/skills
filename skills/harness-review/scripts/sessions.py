@@ -102,7 +102,7 @@ def current_context():
 def audit(args):
     evidence = Evidence(full=args.full)
     if args.locate:
-        for path, _, _ in sources(args, evidence.coverage):
+        for path, *_ in sources(args, evidence.coverage):
             if source_id(path) == args.locate:
                 return str(path)
         msg = "reference not found in scope"
@@ -112,9 +112,9 @@ def audit(args):
         report["current_base"] = current_context()
     if args.inventory_only:
         return report
-    for path, family, worker in sources(args, evidence.coverage):
+    for path, family, worker, slot in sources(args, evidence.coverage):
         try:
-            Transcript(evidence, family).visit(path, args, worker=worker)
+            Transcript(evidence, family).visit(path, args, worker=worker, slot=slot)
         except OSError, EOFError:
             evidence.coverage["gaps"]["unreadable"] += 1
     report["window"] = [args.since.isoformat(), args.until.isoformat()]

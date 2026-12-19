@@ -4,12 +4,15 @@ import json
 from collections import Counter
 from decimal import Decimal
 from itertools import product
-from pathlib import Path
+from typing import TYPE_CHECKING
 
+import run_index
 import stats
 import suite
 
-INDEX_VERSION = 1
+if TYPE_CHECKING:
+    from pathlib import Path
+
 ARMS = ("baseline", "candidate")
 RESOURCES = ("cost", "seconds", "tokens", "tool_calls", "tool_errors", "asks")
 
@@ -76,6 +79,19 @@ def _workload_cost(pairs, arm, key, weights):
     return cost
 
 
+def _cost_ratio(pairs, resources, contract):
+    metric = contract.get("cost_metric", "usd")
+    key = "cost" if metric == "usd" else metric
+    if weights := contract.get("usage_weights"):
+        base, candidate = (_workload_cost(pairs, arm, key, weights) for arm in ARMS)
+    else:
+        base, candidate = (resources[arm][key] for arm in ARMS)
+    if base is None or candidate is None:
+        return None
+    denominator = Decimal(str(base))
+    return float(Decimal(str(candidate)) / denominator) if denominator else None
+
+
 def _score(case, checks, grades):
     planned = Counter(item["name"] for item in case.get("checks", ()))
     if Counter(item["name"] for item in checks) != planned:
@@ -98,8 +114,6 @@ def _score(case, checks, grades):
 def _valid_models(index, arm, metrics):
     model = index["model"]
     observed = set(metrics.get("models") or ())
-    if "roles" not in index:
-        return observed == {model}
     roles = index["roles"][arm]
     workers = metrics.get("worker_models")
     evidence = metrics.get("workers") or {}
@@ -177,8 +191,8 @@ def _probe_record(record, metrics):
 
 def _record(out, index, key, *, probe=False):
     name, arm, rep = key
-    folder = "probes" if probe else "runs"
-    path = Path(folder) / name / f"{arm}-{rep}"
+    group = run_index.PROBES if probe else run_index.RUNS
+    path = run_index.trial_dir(group, name, arm, rep)
     evidence = path / "result.json"
     result = _read(out / evidence)
     metrics = result.get("metrics") or {}
@@ -474,8 +488,6 @@ def _markdown(data):
     contract = data["contract"]
     goal = contract.get("goal", "quality")
     scope = "confirmation" if data["split"] == "confirm" else "exploratory"
-    if data["legacy_freeze"]:
-        scope += ", legacy freeze"
     threshold = (
         f"maximum quality loss {contract['max_quality_loss']}"
         if goal == "efficiency"
@@ -578,10 +590,7 @@ def _markdown(data):
 
 def build(out: Path) -> dict:
     """Score only planned pairs in this run and link every observation to its source."""
-    index = json.loads((out / "index.json").read_text(encoding="utf-8"))
-    if index.get("index_version") != INDEX_VERSION:
-        msg = "Incompatible batch index; keep the original report."
-        raise ValueError(msg)
+    index = run_index.load(out)
     unit = index["unit"]
     errors = suite.routing_problems(
         unit["name"] if unit["kind"] == "skill" else None,
@@ -610,17 +619,7 @@ def build(out: Path) -> dict:
     )
     resources = {arm: _totals(pairs, arm) for arm in ARMS}
     contract = index["contract"]
-    metric = contract.get("cost_metric", "usd")
-    key = "cost" if metric == "usd" else metric
-    if weights := contract.get("usage_weights"):
-        base, candidate = (_workload_cost(pairs, arm, key, weights) for arm in ARMS)
-    else:
-        base, candidate = (resources[arm][key] for arm in ARMS)
-    ratio = (
-        float(Decimal(str(candidate)) / Decimal(str(base)))
-        if candidate is not None and base is not None and Decimal(str(base))
-        else None
-    )
+    ratio = _cost_ratio(pairs, resources, contract)
     summary = stats.evaluate(pairs, contract)
     reasons = summary["reasons"]
     if all(p["baseline"]["outcome"] == "pass" for p in pairs if p["kind"] == "target"):
@@ -640,7 +639,6 @@ def build(out: Path) -> dict:
             for key in ("model", "split", "reps", "contract", "unit", "installed")
         },
         **summary,
-        "legacy_freeze": index.get("legacy_freeze", index["split"] == "confirm"),
         "sizing": _sizing(index, summary),
         "selection": selection,
         "cost": cost,
