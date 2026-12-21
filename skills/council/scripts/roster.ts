@@ -2,7 +2,7 @@ import type { Check } from "./schema.ts"
 
 // Per-call selectors must be exact; modelRoles grants access, not alias expansion.
 export const MODELS: Readonly<Record<string, string>> = Object.freeze({
-	"council-opus": "anthropic/claude-opus-5-5:medium",
+	"council-opus": "anthropic/claude-opus-5-6:medium",
 	"council-sol": "openai-codex/gpt-6.2-sol:high",
 	"council-fable": "anthropic/claude-fable-5-2:medium",
 	"council-astra": "openai-codex/gpt-6.3-astra:high",

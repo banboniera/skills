@@ -72,8 +72,8 @@ display:
 emojiAutocomplete: false
 enabledModels:
   - anthropic/claude-fable-5-2
-  - anthropic/claude-opus-5-5
-  - anthropic/claude-sonnet-5-5
+  - anthropic/claude-opus-5-6
+  - anthropic/claude-sonnet-5-6
   - anthropic/claude-haiku-5-5
   - antigravity-cli/claude-opus-5-5
   - antigravity-cli/gemini-4-neon
@@ -110,13 +110,13 @@ mnemopi:
   polyphonicRecall: true
   recallRelevance: auto
 modelRoles:
-  advisor: anthropic/claude-opus-5-5:high
+  advisor: anthropic/claude-opus-5-6:high
   commit: openrouter/z-ai/glm-5.3:free:low
   council-astra: openai-codex/gpt-6.3-astra
   council-fable: anthropic/claude-fable-5-2
   council-helium: antigravity-cli/gemini-helium
   council-neon: antigravity-cli/gemini-4-neon
-  council-opus: anthropic/claude-opus-5-5
+  council-opus: anthropic/claude-opus-5-6
   council-sol: openai-codex/gpt-6.2-sol
   default: openai-codex/gpt-6.3-astra
   dictation: local/parakeet-tdt-0.6b-v2
@@ -127,7 +127,7 @@ modelRoles:
   slow: anthropic/claude-fable-5-2:xhigh
   smol: openai-codex/gpt-6.2-sol:medium
   speech: local/phonon-31m
-  task: anthropic/claude-opus-5-5
+  task: anthropic/claude-opus-5-6
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.3-astra:medium
   web: web/parallel
@@ -156,16 +156,16 @@ retry:
       - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
       - local/qwen2.5-1.5b
     plan:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-opus-5-6:high
     slow:
       - openai-codex/gpt-6.2-sol:xhigh
     smol:
-      - anthropic/claude-sonnet-5-5:medium
+      - anthropic/claude-sonnet-5-6:medium
     task:
-      - anthropic/claude-opus-5-5:medium
+      - anthropic/claude-opus-5-6:medium
     tiny: []
     vision:
-      - anthropic/claude-opus-5-5:medium
+      - anthropic/claude-opus-5-6:medium
       - openai-codex/gpt-6.2-sol
       - openrouter/google/gemma-4-31b-it:free
     web:
@@ -219,7 +219,7 @@ task:
     code-simplifier: openai-codex/gpt-6.3-astra:medium
     independent-researcher: antigravity-cli/gemini-4-neon:high
     reviewer: anthropic/claude-fable-5-2:high
-    scout: openai-codex/gpt-6.1-terra:medium
+    scout: anthropic/claude-sonnet-5-6:medium
     security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
     task: "@task"

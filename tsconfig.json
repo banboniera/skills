@@ -5,7 +5,6 @@
 		"module": "Preserve",
 		"moduleDetection": "force",
 		"types": ["bun"],
-		"checkJs": true,
 		"allowImportingTsExtensions": true,
 		"verbatimModuleSyntax": true,
 		"erasableSyntaxOnly": true,
@@ -21,6 +20,6 @@
 		"noUnusedLocals": true,
 		"noUnusedParameters": true
 	},
-	"include": ["**/*.ts", "**/*.js"],
+	"include": ["**/*.ts"],
 	"exclude": ["omp/extensions/dcg-guard.ts"]
 }
