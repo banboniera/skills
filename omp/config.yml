@@ -118,7 +118,7 @@ modelRoles:
   council-neon: antigravity-cli/gemini-4-neon
   council-opus: anthropic/claude-opus-5-5
   council-sol: openai-codex/gpt-6.2-sol
-  default: anthropic/claude-opus-5-5
+  default: openai-codex/gpt-6.3-astra
   dictation: local/parakeet-tdt-0.6b-v2
   image: openai-codex/gpt-image-2
   judge: openrouter/typesafe/jev-1.16
@@ -127,7 +127,7 @@ modelRoles:
   slow: anthropic/claude-fable-5-2:xhigh
   smol: openai-codex/gpt-6.2-sol:medium
   speech: local/phonon-31m
-  task: openai-codex/gpt-6.3-astra
+  task: anthropic/claude-opus-5-5
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.3-astra:medium
   web: web/parallel
