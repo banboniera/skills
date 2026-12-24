@@ -116,6 +116,18 @@ export const objects = function* (
 	}
 }
 
+export const rejectUnknown = (
+	errors: string[],
+	values: Iterable<string>,
+	known: ReadonlySet<string>,
+	message: string,
+): void => {
+	const extra = [...values].filter((value) => !known.has(value))
+	if (extra.length === 0) return
+	extra.sort()
+	errors.push(`${message} ${JSON.stringify(extra)}`)
+}
+
 export const names = (
 	errors: string[],
 	values: Iterable<unknown>,

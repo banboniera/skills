@@ -6,14 +6,10 @@ export type GhCheck = {
 	link?: string | null
 	description?: string | null
 }
-export type GhAuthor = {
-	login?: string
-	is_bot?: boolean
-	__typename?: string
-} | null
-export type GhComment = Record<string, unknown> & {
-	author?: GhAuthor
-	body?: string | null
+export type GhComment = {
+	// Null for deleted accounts.
+	author: { login: string; __typename: string } | null
+	body: string
 }
 export type GhThread = {
 	id: string
@@ -23,28 +19,22 @@ export type GhThread = {
 	line: number | null
 	comments: { nodes: (GhComment & { databaseId: number })[] }
 }
-export type GhView = {
-	title?: string
-	baseRefName?: string
-	comments?: GhComment[]
-	reviews?: GhComment[]
-} & GhComment
+export type PullRequest = GhComment & {
+	title: string
+	base: string
+	viewer: string
+	threads: GhThread[]
+	threadsTruncated: boolean
+}
 
-const isAuthor = (author: unknown): author is GhAuthor | undefined =>
+const isAuthor = (author: unknown): author is GhComment["author"] =>
 	author === null ||
-	author === undefined ||
 	(isRecord(author) &&
-		(author.login === undefined || typeof author.login === "string") &&
-		(author.__typename === undefined ||
-			typeof author.__typename === "string") &&
-		(author.is_bot === undefined || typeof author.is_bot === "boolean"))
+		typeof author.login === "string" &&
+		typeof author.__typename === "string")
 
 const isComment = (value: unknown): value is GhComment =>
-	isRecord(value) &&
-	isAuthor(value.author) &&
-	(value.body === undefined ||
-		value.body === null ||
-		typeof value.body === "string")
+	isRecord(value) && isAuthor(value.author) && typeof value.body === "string"
 
 const isThread = (value: unknown): value is GhThread => {
 	if (!isRecord(value) || !isRecord(value.comments)) return false
@@ -87,68 +77,59 @@ export const parseChecks = (json: string): GhCheck[] => {
 	return checks
 }
 
-const optionalComments = (value: unknown): value is GhComment[] | undefined =>
-	value === undefined ||
-	(Array.isArray(value) && value.every((item: unknown) => isComment(item)))
-
-export const parseView = (json: string): GhView => {
-	const view: unknown = JSON.parse(json)
-	if (
-		!isComment(view) ||
-		(view.title !== undefined && typeof view.title !== "string") ||
-		(view.baseRefName !== undefined && typeof view.baseRefName !== "string") ||
-		!optionalComments(view.comments) ||
-		!optionalComments(view.reviews)
-	) {
-		throw new TypeError("Invalid GitHub pull request")
-	}
-	return view
-}
-
 const pullRequest = (data: unknown): Record<string, unknown> | null => {
 	const repository = asRecord(asRecord(data)?.repository)
 	return asRecord(repository?.pullRequest)
 }
 
-export const parseAuthors = (json: string, connection: string): GhAuthor[] => {
+export const parseComments = (
+	json: string,
+	connection: "comments" | "reviews",
+): GhComment[] => {
 	const pages: unknown = JSON.parse(json)
-	if (!Array.isArray(pages)) throw new TypeError("Invalid GitHub author pages")
+	if (!Array.isArray(pages)) throw new TypeError(`Invalid GitHub ${connection}`)
 	return pages.flatMap((page: unknown) => {
 		const pr = pullRequest(asRecord(page)?.data)
-		const nodes = asRecord(pr?.[connection])?.nodes ?? []
-		if (!Array.isArray(nodes)) throw new TypeError("Invalid GitHub authors")
-		return nodes.map((node: unknown) => {
-			if (!isRecord(node) || !isAuthor(node.author)) {
-				throw new TypeError("Invalid GitHub author")
-			}
-			return node.author ?? null
-		})
+		const nodes = asRecord(pr?.[connection])?.nodes
+		if (
+			!Array.isArray(nodes) ||
+			!nodes.every((value: unknown) => isComment(value))
+		) {
+			throw new TypeError(`Invalid GitHub ${connection}`)
+		}
+		return nodes
 	})
 }
 
-export type ReviewData = {
-	viewer: string
-	threads: GhThread[]
-	threadsTruncated: boolean
-}
-
-export const parseThreads = (json: string): ReviewData => {
+export const parsePullRequest = (json: string): PullRequest => {
 	const data = asRecord(asRecord(JSON.parse(json))?.data)
-	const reviews = asRecord(pullRequest(data)?.reviewThreads)
-	if (!reviews) throw new Error("The pull request review data is unavailable.")
-	const nodes = reviews.nodes ?? []
+	const viewer = asRecord(data?.viewer)?.login
+	const pr = pullRequest(data)
+	if (!pr) throw new Error("The pull request review data is unavailable.")
+	const { title, baseRefName: base } = pr
+	const reviews = asRecord(pr.reviewThreads)
+	const nodes = reviews?.nodes
+	if (
+		!isComment(pr) ||
+		typeof title !== "string" ||
+		typeof base !== "string" ||
+		typeof viewer !== "string"
+	) {
+		throw new TypeError("Invalid GitHub pull request")
+	}
 	if (
 		!Array.isArray(nodes) ||
 		!nodes.every((value: unknown) => isThread(value))
 	) {
 		throw new TypeError("Invalid GitHub review threads")
 	}
-	const login = asRecord(data?.viewer)?.login
 	return {
-		viewer: typeof login === "string" ? login : "",
-		threads: nodes.filter(
-			(thread) => !thread.isResolved && thread.comments.nodes.length > 0,
-		),
-		threadsTruncated: Boolean(asRecord(reviews.pageInfo)?.hasNextPage),
+		author: pr.author,
+		base,
+		body: pr.body,
+		threads: nodes.filter((thread) => !thread.isResolved),
+		threadsTruncated: Boolean(asRecord(reviews?.pageInfo)?.hasNextPage),
+		title,
+		viewer,
 	}
 }

@@ -9,7 +9,6 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 import { saveJson } from "../scripts/core.ts"
 import { validateUsage } from "../scripts/results/usage.ts"
@@ -83,7 +82,7 @@ test("usage CLI keeps the report immutable and omits identifiers, with per-field
 	const run = (): { exitCode: number | null; stderr: Buffer; stdout: Buffer } =>
 		Bun.spawnSync([
 			process.execPath,
-			fileURLToPath(new URL("../scripts/bench.ts", import.meta.url)),
+			Bun.fileURLToPath(new URL("../scripts/bench.ts", import.meta.url)),
 			"usage",
 			"--report",
 			report,

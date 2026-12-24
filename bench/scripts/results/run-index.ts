@@ -7,10 +7,14 @@ import { fingerprint, isCaseId, readJson } from "../core.ts"
 
 import type { Arm, Contract, JsonObject } from "../core.ts"
 
-export { ARMS } from "../core.ts"
 export const VERSION = 3
 export const RUNS = "runs"
 export const PROBES = "probes"
+
+/** What a comparison tests: one skill or the whole profile. */
+export type Unit = { name: string; kind: "skill" | "profile" }
+export const unitFor = (skill: string | undefined): Unit =>
+	skill ? { name: skill, kind: "skill" } : { name: "profile", kind: "profile" }
 
 export type RunIndex = {
 	cases: Record<string, JsonObject>
@@ -21,8 +25,8 @@ export type RunIndex = {
 	model: string
 	roles: Record<Arm, Record<string, string>>
 	installed: Record<Arm, boolean>
-	unit: { name: string; kind: string }
-	split: string
+	unit: Unit
+	split: "dev" | "confirm"
 } & JsonObject
 
 export const pairs = function* (

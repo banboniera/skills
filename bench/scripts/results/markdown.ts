@@ -1,13 +1,16 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
-
+import { boundMethod, formatNumber } from "../bounds.ts"
 import { ARMS, saveJson } from "../core.ts"
-import { formatNumber } from "../stats.ts"
-import { COUNTERS, limitsFor, show, text as display } from "./report-data.ts"
+import {
+	costMetric,
+	COUNTERS,
+	limitsFor,
+	show,
+	text as display,
+} from "./report-data.ts"
 
-import type { JsonObject } from "../core.ts"
 import type { Measurements, Probe, Report, Task } from "./report-data.ts"
 
 const row = (...values: unknown[]): string =>
@@ -81,18 +84,16 @@ const panel = (data: Measurements): string[] => {
 	return lines
 }
 
-export const headline = (data: JsonObject): string[] => {
+export const headline = (data: Report): string[] => {
 	const scope = data.split === "confirm" ? "confirmation" : "exploratory"
-	const goal = isRecord(data.contract)
-		? (data.contract.goal ?? "quality")
-		: "quality"
-	let verdict = data.recommendation
+	const { goal = "quality" } = data.contract
+	let verdict: string = data.recommendation
 	if (verdict === "adopt") verdict = "confirmation criteria met"
 	else if (verdict === "provisional") verdict = "eligible for an opt-in pilot"
 	return [
-		`Recommendation: ${display(verdict)} (${scope}, ${display(goal)})`,
-		`Why: ${display(data.decision_reason)}`,
-		`Next: ${display(data.next_action)}`,
+		`Recommendation: ${verdict} (${scope}, ${goal})`,
+		`Why: ${data.decision_reason}`,
+		`Next: ${data.next_action}`,
 	]
 }
 
@@ -107,7 +108,7 @@ const overview = (data: Report): string[] => {
 		"",
 		`Quality evidence: ${data.evidence} · Quality criterion: ${data.quality} · Safeguards: ${data.safeguards} · Selection: ${data.selection} · Cost limit: ${data.cost}`,
 		"",
-		`${display(contract.behavior)} — ${data.model}, ${data.reps} reps.`,
+		`${contract.behavior} — ${data.model}, ${data.reps} reps.`,
 		...data.reasons
 			.filter(
 				(reason) =>
@@ -115,7 +116,7 @@ const overview = (data: Report): string[] => {
 			)
 			.map((reason) => `- ${reason}`),
 		"",
-		`Mean pass-rate delta: ${show(data.mean)}. One-sided 95% lower and upper bounds (${display(contract.bound ?? "chernoff")}): ${show(data.lower)}, ${show(data.upper)} (${threshold}).`,
+		`Mean pass-rate delta: ${show(data.mean)}. One-sided 95% lower and upper bounds (${boundMethod(contract)}): ${show(data.lower)}, ${show(data.upper)} (${threshold}).`,
 		...panel(data),
 		"",
 	]
@@ -143,7 +144,7 @@ const totals = (data: Report): string[] => {
 			),
 		),
 		"",
-		`Candidate / baseline (${contract.cost_metric ?? "usd"}, ${contract.usage_weights ? "weighted workload" : "task totals"}): ${show(data.cost_ratio)}; limit ${contract.max_cost_ratio}.`,
+		`Candidate / baseline (${costMetric(contract)}, ${contract.usage_weights ? "weighted workload" : "task totals"}): ${show(data.cost_ratio)}; limit ${contract.max_cost_ratio}.`,
 		"",
 		`Group cost ratios (raw task totals, excluding gates): ${ratios.join(", ")}`,
 		"",

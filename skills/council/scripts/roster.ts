@@ -6,8 +6,6 @@ export const MODELS: Readonly<Record<string, string>> = Object.freeze({
 	"council-sol": "openai-codex/gpt-6.2-sol:high",
 	"council-fable": "anthropic/claude-fable-5-2:medium",
 	"council-astra": "openai-codex/gpt-6.3-astra:high",
-	"council-neon": "antigravity-cli/gemini-4-neon:high",
-	"council-helium": "antigravity-cli/gemini-helium:high",
 })
 export const MEMBERS = Object.keys(MODELS)
 const PROVIDERS = new Map(

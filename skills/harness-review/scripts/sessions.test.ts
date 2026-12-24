@@ -12,14 +12,13 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import { isObject } from "./session-journal.ts"
 
 import type { ScanReport } from "./session-facts.ts"
 import type { Fields } from "./session-journal.ts"
 
-const script = fileURLToPath(new URL("sessions.ts", import.meta.url))
+const script = Bun.fileURLToPath(new URL("sessions.ts", import.meta.url))
 const start = Date.UTC(2026, 0, 24)
 const text = (value: string): Fields => ({ type: "text", text: value })
 const call = (

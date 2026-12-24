@@ -51,7 +51,7 @@ const parseRequest = (arg: string | undefined): Request => {
 	}
 	return { model: value.model, skill: value.skill, tools: value.tools }
 }
-const { model, skill, tools } = parseRequest(process.argv[2])
+const { model, skill, tools } = parseRequest(Bun.argv[2])
 const cwd = process.cwd()
 const settings = await Settings.init({ cwd })
 initializeWithSettings(settings)

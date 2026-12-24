@@ -23,8 +23,6 @@ const OPUS = present(MEMBERS[0])
 const SOL = present(MEMBERS[1])
 const FABLE = present(MEMBERS[2])
 const ASTRA = present(MEMBERS[3])
-const NEON = present(MEMBERS[4])
-const HELIUM = present(MEMBERS[5])
 const BY_MODEL = Object.fromEntries(
 	Object.entries(MODELS).map(([member, model]) => [model, member]),
 )
@@ -160,6 +158,11 @@ class Panel {
 	public verifierReply(result: unknown): void {
 		for (const member of this.members.keys()) this.add(member, result)
 	}
+	public claimIds(text: string): string[] {
+		return this.panel
+			.unresolved()
+			.filter((cid) => this.panel.claim(cid).claim === text)
+	}
 	public choices(): Record<string, string> {
 		return Object.fromEntries(
 			Object.entries(this.panel.options()).map(([label, option]) => [
@@ -201,7 +204,7 @@ test("full panel preserves every valid recommendation", async () => {
 
 test("malformed briefs, invalid sizes and repeated starts cannot dispatch", async () => {
 	const h = new Panel()
-	for (const size of [1, 2.5, 7]) {
+	for (const size of [1, 2.5, MEMBERS.length + 1]) {
 		await expect(h.discover(size)).rejects.toThrow(/at least two/u)
 	}
 	await expect(
@@ -216,17 +219,24 @@ test("malformed briefs, invalid sizes and repeated starts cannot dispatch", asyn
 test("exposed and malformed replies do not count or leak private fields", async () => {
 	const h = new Panel()
 	h.add(SOL, { ...proposal("prior"), exposed: true })
-	h.add(ASTRA, { recommendation: "missing evidence" })
-	h.add(NEON, { ...proposal("idea"), tool_log: "private trace" })
+	h.add(OPUS, { recommendation: "missing evidence" })
+	h.add(ASTRA, { ...proposal("idea"), tool_log: "private trace" })
 	h.add(FABLE, { ...proposal("empty"), claims: [] })
-	h.add(HELIUM, { ...proposal("non-boolean"), exposed: 0 })
 	const [answers, missing] = await h.discover()
 	expect(answers).toStrictEqual({})
 	expect(missing[SOL]).toContain("exposed")
-	for (const member of [ASTRA, NEON, FABLE, HELIUM]) {
+	for (const member of [OPUS, ASTRA, FABLE]) {
 		expect(missing[member]).toContain("invalid reply")
 	}
 	expect(JSON.stringify(missing)).not.toContain("private trace")
+})
+
+test("non-boolean exposure does not count as unexposed", async () => {
+	const h = new Panel()
+	h.add(OPUS, { ...proposal("non-boolean"), exposed: 0 })
+	const [answers, missing] = await h.discover()
+	expect(answers).toStrictEqual({})
+	expect(missing[OPUS]).toContain("invalid reply")
 })
 
 test("evidence stays available without flooding the index or revealing recommendations", async () => {
@@ -284,13 +294,13 @@ test("timeout preserves later answers and reports each failure", async () => {
 	const h = new Panel()
 	const slow = h.add(OPUS, null)
 	h.add(ASTRA, "first")
-	h.add(NEON, new Error("quota"))
+	h.add(FABLE, new Error("quota"))
 	h.add(SOL, "second")
 	const [, missing] = await h.discover()
 	expect(h.sortedChoices()).toStrictEqual(["first", "second"])
 	expect(slow.cancelled).toBe(true)
 	expect(slow.waits).toStrictEqual([480, 1])
-	expect(missing[NEON]).toContain("council-neon-job")
+	expect(missing[FABLE]).toContain("council-fable-job")
 	expect(JSON.stringify(missing)).not.toContain("quota")
 	expect(missing[OPUS]).toContain("deadline")
 })
@@ -318,8 +328,8 @@ test("quota replacement starts before healthy sibling finishes", async () => {
 	const started = Promise.withResolvers<undefined>()
 	const healthy = h.add(OPUS, null)
 	const failed = h.add(SOL, new Error("RESOURCE_EXHAUSTED: private"))
-	h.add(FABLE, "same provider as healthy")
-	h.add(NEON, "replacement")
+	h.add(FABLE, "replacement")
+	h.add(ASTRA, "unused")
 	healthy.wait = async (): Promise<unknown> => {
 		await started.promise
 		return proposal("healthy")
@@ -327,16 +337,16 @@ test("quota replacement starts before healthy sibling finishes", async () => {
 	const { spawn } = h
 	h.spawn = async (prompt, options): Promise<BridgeHandle> => {
 		const handle = await spawn(prompt, options)
-		if (present(BY_MODEL[options.model]) === NEON) started.resolve()
+		if (present(BY_MODEL[options.model]) === FABLE) started.resolve()
 		return handle
 	}
 	const [index, missing] = await h.discover(2, true)
 	expect(Object.keys(index)).toStrictEqual(["A", "B"])
 	expect(healthy.cancelled).toBe(false)
-	expect(h.dispatched.at(-1)).toBe(NEON)
+	expect(h.dispatched.at(-1)).toBe(FABLE)
 	expect([...h.profiles]).toStrictEqual(["council-member-fresh"])
-	expect(h.prompts.get(SOL)).toBe(h.prompts.get(NEON))
-	expect(h.prompts.has(FABLE)).toBe(false)
+	expect(h.prompts.get(SOL)).toBe(h.prompts.get(FABLE))
+	expect(h.prompts.has(ASTRA)).toBe(false)
 	expect(missing[SOL]).toContain(failed.id)
 	expect(JSON.stringify(missing)).not.toContain("private")
 })
@@ -351,12 +361,12 @@ test("automatic replacement continues across dispatch and job failures", async (
 		return spawn(prompt, options)
 	}
 	h.add(SOL, "healthy")
-	h.add(NEON, new Error("quota exceeded"))
-	h.add(FABLE, "reserve")
+	h.add(FABLE, new Error("quota exceeded"))
+	h.add(ASTRA, "reserve")
 	const [index, missing] = await h.discover(2)
-	expect(h.dispatched).toStrictEqual([SOL, NEON, FABLE])
+	expect(h.dispatched).toStrictEqual([SOL, FABLE, ASTRA])
 	expect(Object.keys(index)).toStrictEqual(["A", "B"])
-	expect(Object.keys(missing)).toStrictEqual([OPUS, NEON])
+	expect(Object.keys(missing)).toStrictEqual([OPUS, FABLE])
 	expect(JSON.stringify(missing)).not.toContain("private")
 })
 
@@ -372,18 +382,18 @@ test("simultaneous outages do not concentrate both replacements", async () => {
 	for (const member of MEMBERS.slice(2)) h.add(member, member)
 	const [index] = await h.discover(2)
 	expect(Object.keys(index)).toStrictEqual(["A", "B"])
-	expect(h.dispatched).toStrictEqual([NEON, FABLE])
+	expect(h.dispatched).toStrictEqual([FABLE, ASTRA])
 })
 
 test("one spare does not interrupt two quota retries", async () => {
 	const h = new Panel()
 	for (const member of MEMBERS) h.add(member, member)
 	failLabeledSpawns(h, [OPUS, SOL])
-	const [index, missing] = await h.discover(5)
-	expect(Object.keys(index)).toHaveLength(5)
+	const [index, missing] = await h.discover(3)
+	expect(Object.keys(index)).toHaveLength(3)
 	expect(Object.keys(missing)).toStrictEqual([OPUS])
-	expect(h.dispatched).toContain(HELIUM)
-	expect(h.labels[HELIUM]).toBeUndefined()
+	expect(h.dispatched).toContain(ASTRA)
+	expect(h.labels[ASTRA]).toBeUndefined()
 })
 
 test("unprotected failure can use a released spare", async () => {
@@ -396,25 +406,25 @@ test("unprotected failure can use a released spare", async () => {
 		}
 		return spawn(prompt, options)
 	}
-	const [index, missing] = await h.discover(5)
-	expect(Object.keys(index)).toHaveLength(5)
+	const [index, missing] = await h.discover(3)
+	expect(Object.keys(index)).toHaveLength(3)
 	expect(Object.keys(missing)).toStrictEqual([SOL])
-	expect(h.dispatched.filter((member) => member === HELIUM)).toHaveLength(1)
+	expect(h.dispatched.filter((member) => member === ASTRA)).toHaveLength(1)
 })
 
 test("two checks share only one eligible backup", async () => {
 	const h = new Panel()
-	failLabeledSpawns(h, MEMBERS.slice(3))
-	for (const member of MEMBERS.slice(0, 3)) {
-		h.add(member, proposal("same claim"))
-	}
-	const [index] = await h.discover(3)
-	for (const member of MEMBERS.slice(3)) {
+	failLabeledSpawns(h, [FABLE, ASTRA])
+	h.add(OPUS, proposal("author", "Disputed"))
+	h.add(SOL, proposal("eligible backup"))
+	await h.discover(2)
+	for (const member of [SOL, FABLE, ASTRA]) {
 		h.add(member, finding("independent evidence"))
 	}
+	const disputed = h.claimIds("Disputed")
 	const checks: Questions = {
-		state: [present(index.A), check("state")],
-		lease: [present(index.A), check("lease")],
+		state: [disputed, check("state")],
+		lease: [disputed, check("lease")],
 	}
 	const [results, gaps] = await h.panel.verify(checks)
 	expect(gaps).toStrictEqual({})
@@ -422,7 +432,7 @@ test("two checks share only one eligible backup", async () => {
 	expect(
 		Object.values(results).filter((result) => result.replaced),
 	).toHaveLength(1)
-	expect(h.dispatched.at(-1)).toBe(HELIUM)
+	expect(h.dispatched.at(-1)).toBe(SOL)
 })
 
 test("exhausted roster never reuses members or weakens quorum", async () => {
@@ -461,9 +471,9 @@ test("expansion spends only remaining time on replacements", async () => {
 	// Idle time between batches is not part of discovery.
 	h.now += 900
 	const [index, missing] = await h.panel.expand()
-	expect(waits[`${NEON}-job`]).toBe(100)
+	expect(waits[`${ASTRA}-job`]).toBe(100)
 	expect(index.A).toStrictEqual(initial.A)
-	expect(h.choices().C).toBe(NEON)
+	expect(h.choices().C).toBe(ASTRA)
 	expect(missing[FABLE]).toContain("Provider unavailable")
 })
 
@@ -584,10 +594,10 @@ test.each(providerErrors)(
 		const h = new Panel()
 		h.add(OPUS, "healthy")
 		const failed = h.add(SOL, new Error(message))
-		h.add(NEON, "substitute")
+		h.add(FABLE, "substitute")
 		const [index, missing] = await h.discover(2)
 		expect(Object.keys(index)).toHaveLength(1 + Number(recover))
-		expect(h.dispatched.includes(NEON)).toBe(recover)
+		expect(h.dispatched.includes(FABLE)).toBe(recover)
 		expect(missing[SOL]).toContain(failed.id)
 		expect(recover || !present(missing[SOL]).includes(message)).toBe(true)
 		expect(JSON.stringify(missing)).not.toContain("permissions")
@@ -780,7 +790,7 @@ test("empty and failed answers do not form a panel", async () => {
 	const h = new Panel()
 	h.add(OPUS, "one")
 	h.add(SOL, "  ")
-	h.add(NEON, new Error("quota"))
+	h.add(ASTRA, new Error("quota"))
 	const [index, missing] = await h.discover()
 	expect(Object.values(h.choices())).toStrictEqual(["one"])
 	expect(missing[SOL]).toContain("invalid reply")
@@ -817,31 +827,33 @@ test("verdict instead of observation cannot resolve a claim", async () => {
 
 test("verifier replacement is blind, unique and within deadline", async () => {
 	const h = new Panel()
-	for (const member of [OPUS, SOL]) h.add(member, proposal("secret proposal"))
-	const [index] = await h.discover(2, true)
+	h.add(OPUS, proposal("secret proposal", "Disputed"))
+	h.add(SOL, proposal("secret proposal"))
+	await h.discover(2, true)
+	const disputed = h.claimIds("Disputed")
 	const failed = h.add(FABLE, new Error("rate limited: private"))
 	h.add(ASTRA, finding("first"))
-	const replacement = h.add(NEON, finding("independent"))
+	const replacement = h.add(SOL, finding("independent"))
 	const wait = failed.wait.bind(failed)
 	failed.wait = async (options): Promise<unknown> => {
 		h.now += 200
 		return wait(options)
 	}
 	const checks: Questions = {
-		state: [present(index.A), check("state")],
-		lease: [present(index.A), check("lease")],
+		state: [disputed, check("state")],
+		lease: [disputed, check("lease")],
 	}
 	const [results, gaps] = await h.panel.verify(checks)
 	expect(failed.waits).toStrictEqual([240])
 	expect(replacement.waits).toStrictEqual([40])
-	const expected = MEMBERS.slice(0, 5)
+	const expected = [...MEMBERS, SOL]
 	expected.sort()
 	expect(gaps).toStrictEqual({})
 	expect(Object.keys(results)).toStrictEqual(Object.keys(checks))
 	expect(h.dispatched.toSorted()).toStrictEqual(expected)
 	expect([...h.profiles]).toStrictEqual(["council-member-fresh"])
-	expect(h.prompts.get(FABLE)).toStrictEqual(h.prompts.get(NEON))
-	expect(h.prompts.get(NEON)).not.toContain("secret proposal")
+	expect(h.prompts.get(FABLE)).toStrictEqual(h.prompts.get(SOL))
+	expect(h.prompts.get(SOL)).not.toContain("secret proposal")
 	const recovered = Object.values(results).filter((result) => result.replaced)
 	expect(recovered).toHaveLength(1)
 	expect(recovered[0]?.replaced).toContain(failed.id)
@@ -856,7 +868,7 @@ test("inconclusive replacement keeps failed attempt in gap", async () => {
 	for (const member of [OPUS, SOL]) h.add(member, proposal("same claim"))
 	const [index] = await h.discover(2)
 	const failed = h.add(FABLE, new Error("HTTP 429: private diagnostic"))
-	h.add(NEON, { observations: [], limitations: ["offline"] })
+	h.add(ASTRA, { observations: [], limitations: ["offline"] })
 	const [results, gaps] = await h.panel.verify({
 		risk: [present(index.A), check()],
 	})
@@ -925,7 +937,7 @@ test("malformed reply does not cancel pending siblings early", async () => {
 	const h = new Panel()
 	h.add(OPUS, new SyntaxError("invalid"))
 	const pending = h.add(SOL, null)
-	h.add(NEON, "ready")
+	h.add(ASTRA, "ready")
 	pending.wait = async (options): Promise<unknown> => {
 		if (options.timeout <= 0 || pending.cancelled) throw timeout()
 		return proposal("eventual")
@@ -1029,16 +1041,16 @@ test("reserved verifier can disprove a shared premise", async () => {
 test("expansion preserves IDs and never retries unavailable members", async () => {
 	const h = new Panel()
 	h.add(OPUS, "one")
-	h.add(NEON, "two")
-	h.add(FABLE, "three")
+	h.add(FABLE, "two")
+	h.add(ASTRA, "three")
 	const [index, missing] = await h.discover(2)
-	expect(h.dispatched).toStrictEqual([OPUS, SOL, NEON])
+	expect(h.dispatched).toStrictEqual([OPUS, SOL, FABLE])
 	expect(missing[SOL]).toContain("Provider unavailable")
 	expect(Object.keys(index)).toStrictEqual(["A", "B"])
 	h.prompts.clear()
 	h.add(SOL, "retry")
 	const [expanded] = await h.panel.expand()
-	expect([...h.prompts.keys()]).toStrictEqual([FABLE])
+	expect([...h.prompts.keys()]).toStrictEqual([ASTRA])
 	for (const [label, claims] of Object.entries(index)) {
 		expect(expanded[label]).toStrictEqual(claims)
 	}
@@ -1365,7 +1377,7 @@ test("opposing claims share one blind check excluding both authors", async () =>
 
 test("one primary record can resolve repeated retellings", async () => {
 	const h = new Panel()
-	for (const member of [OPUS, SOL, NEON]) {
+	for (const member of [OPUS, SOL, FABLE]) {
 		const report = proposal("release", "Worker done")
 		report.claims[0].evidence = {
 			...record("Empty", member),

@@ -1,7 +1,7 @@
 // Pair planned runs even when evidence is missing.
 import { ARMS } from "../core.ts"
 import { evaluate } from "../stats.ts"
-import { routingProblems } from "../suite/suite.ts"
+import { routingProblems } from "../suite/routing.ts"
 import { costs } from "./costs.ts"
 import { saveReport } from "./markdown.ts"
 import { recommend } from "./recommend.ts"
@@ -18,9 +18,6 @@ import type {
 	TaskPair,
 } from "./report-data.ts"
 import type { RunIndex } from "./run-index.ts"
-
-export { headline } from "./markdown.ts"
-export type { Report } from "./report-data.ts"
 
 const plannedCase = (item: JsonObject): item is PlannedCase =>
 	typeof item.kind === "string" && typeof item.family === "string"
@@ -39,9 +36,8 @@ const measure = (
 	const pairs: TaskPair[] = []
 	const interventions: Record<string, string> = {}
 	Object.setPrototypeOf(interventions, null)
-	for (const [[name, planned], rep] of plannedPairs(index)) {
-		if (!plannedCase(planned)) throw new Error("Invalid planned case")
-		const item = planned
+	for (const [[name, item], rep] of plannedPairs(index)) {
+		if (!plannedCase(item)) throw new Error("Invalid planned case")
 		pairs.push({
 			case: name,
 			kind: item.kind,

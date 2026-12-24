@@ -1,27 +1,17 @@
+// Score a trial's checks and graded answers.
 import { lstatSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
-import { resources } from "./costs.ts"
 import { MISSING_GRADES, show, text } from "./report-data.ts"
-import {
-	answerDigest,
-	evidence as readEvidence,
-	matches,
-	RUNS,
-	trialDir,
-} from "./run-index.ts"
+import { answerDigest, evidence as readEvidence, RUNS } from "./run-index.ts"
+import { readTrial } from "./validity.ts"
 
-import type { Arm, JsonObject } from "../core.ts"
-import type {
-	Metrics,
-	PlannedCase,
-	Result,
-	Task,
-	Trial,
-} from "./report-data.ts"
+import type { JsonObject } from "../core.ts"
+import type { Grades, PlannedCase, Result, Task } from "./report-data.ts"
 import type { RunIndex } from "./run-index.ts"
+import type { Key } from "./validity.ts"
 
 type Score = { failures: string[]; gaps: string[] }
 type Criterion = {
@@ -59,7 +49,7 @@ const indexResults = (
 }
 const assess = (
 	criterion: Criterion,
-	grades: JsonObject,
+	grades: Grades,
 	{ gaps, failures }: Score,
 ): void => {
 	const { kind, labels } = criterion
@@ -93,7 +83,7 @@ const assess = (
 const score = (
 	item: PlannedCase,
 	checks: JsonObject[],
-	grades: JsonObject,
+	grades: Grades,
 ): Score => {
 	const gaps: string[] = []
 	const outcome: Score = { failures: [], gaps }
@@ -118,130 +108,12 @@ const score = (
 	return outcome
 }
 
-const validWorker = (
-	worker: unknown,
-): worker is { role: string; models: unknown } =>
-	isRecord(worker) && typeof worker.role === "string" && worker.role.length > 0
-const validModels = (index: RunIndex, arm: Arm, metrics: Metrics): boolean => {
-	const { model } = index
-	const roles = index.roles[arm]
-	const workers = metrics.worker_models
-	if (
-		!Array.isArray(metrics.main_models) ||
-		metrics.main_models.length !== 1 ||
-		metrics.main_models[0] !== model ||
-		!Array.isArray(workers) ||
-		(metrics.workers?.unobserved ?? true) ||
-		workers.length !== metrics.workers?.observed ||
-		!Array.isArray(metrics.models)
-	) {
-		return false
-	}
-	const expected = new Set([model])
-	for (const worker of workers) {
-		if (!validWorker(worker)) return false
-		const { role } = worker
-		const approved = Object.hasOwn(roles, role) ? roles[role] : model
-		if (
-			approved === undefined ||
-			!Array.isArray(worker.models) ||
-			worker.models.length !== 1 ||
-			worker.models[0] !== approved
-		) {
-			return false
-		}
-		expected.add(approved)
-	}
-	const observed = new Set(metrics.models)
-	return (
-		expected.size === observed.size &&
-		[...expected].every((value) => observed.has(value))
-	)
-}
-const deliveryIssue = (
-	index: RunIndex,
-	arm: Arm,
-	metrics: Metrics,
-): string | null => {
-	const skill = index.unit.kind === "skill"
-	const installed = index.installed[arm]
-	const { loads, workers } = metrics
-	const timing = metrics.delivery?.timing
-	if (
-		metrics.target_touched ||
-		(skill &&
-			!installed &&
-			(Object.keys(workers?.deliveries ?? {}).length > 0 ||
-				(Array.isArray(loads) && loads.includes(`skill:${index.unit.name}`))))
-	) {
-		return "exposure to absent target"
-	}
-	if (
-		skill &&
-		(!Array.isArray(loads) ||
-			(metrics.target_touched ?? true) ||
-			(installed
-				? !timing || !["timely", "late", "never", "partial"].includes(timing)
-				: timing !== "n/a"))
-	) {
-		return "incomplete delivery evidence"
-	}
-	return null
-}
-
-const invalid = (
-	index: RunIndex,
-	key: readonly [string, Arm, number],
-	result: JsonObject,
-	metrics: Metrics,
-): string | null => {
-	const [, arm] = key
-	if (Object.keys(result).length === 0) return "missing or unreadable result"
-	if (!matches(result, key)) return "wrong case, arm or repetition"
-	if (result.status !== "done" && result.status !== "exhausted") {
-		return (
-			(typeof result.status === "string" && result.status) || "status missing"
-		)
-	}
-	if (!validModels(index, arm, metrics)) {
-		return "missing or mixed model evidence"
-	}
-	return deliveryIssue(index, arm, metrics)
-}
-type Key = [string, Arm, number]
-type Evidence = {
-	dir: string
-	result: Result
-	metrics: Metrics
-	trial: Trial
-	error: string | null
-}
-export const readTrial = (
-	out: string,
-	index: RunIndex,
-	group: string,
-	[name, arm, rep]: Key,
-): Evidence => {
-	const dir = trialDir(group, name, arm, rep)
-	const evidence = join(dir, "result.json")
-	const result: Result = readEvidence(join(out, evidence))
-	const metrics = result.metrics ?? {}
-	const trial: Trial = { evidence, ...resources(result, metrics) }
-	if (index.unit.kind === "skill") {
-		trial.timing = metrics.delivery?.timing ?? null
-		trial.workers = metrics.workers?.deliveries ?? null
-	}
-	const error = invalid(index, [name, arm, rep], result, metrics)
-	if (!error && "interaction" in result) trial.interaction = result.interaction
-	return { dir, result, metrics, trial, error }
-}
-
 const readGrades = (
 	out: string,
 	dir: string,
 	item: PlannedCase,
 	result: Result,
-): JsonObject => {
+): Grades => {
 	const grades = readEvidence(join(out, dir, "grades.json"))
 	if (!("answer_digest" in grades)) return grades
 	const path = join(out, dir, "final.md")
@@ -269,7 +141,7 @@ export const task = (
 	}
 	const record: Task = { ...trial, outcome: "pass", reason: "" }
 	if (item.capability) record.tools = metrics.tool_calls ?? null
-	let grades: JsonObject = {}
+	let grades: Grades = {}
 	if ((item.expectations?.length ?? 0) > 0) {
 		record.answer = join(dir, "final.md")
 		record.grades = join(dir, "grades.json")
@@ -279,10 +151,8 @@ export const task = (
 	const minimum = item.required_workers?.[arm] ?? 0
 	if (minimum > 0) {
 		const seen = new Set<string>()
-		for (const worker of metrics.worker_models ?? []) {
-			if (validWorker(worker) && Object.hasOwn(index.roles[arm], worker.role)) {
-				seen.add(worker.role)
-			}
+		for (const { role } of metrics.worker_models ?? []) {
+			if (Object.hasOwn(index.roles[arm], role)) seen.add(role)
 		}
 		if (seen.size < minimum) {
 			failures.push(`needed ${minimum} distinct approved worker roles`)

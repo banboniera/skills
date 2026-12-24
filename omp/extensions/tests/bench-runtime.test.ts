@@ -19,7 +19,7 @@ import { readJson, saveJson } from "../../../bench/scripts/core.ts"
 import { VERSION } from "../../../bench/scripts/results/run-index.ts"
 import { argv } from "../../../bench/scripts/runner/sandbox.ts"
 import { approvedIndex } from "../../../bench/tests/fixture.ts"
-import { outputLines } from "../bench.ts"
+import { outputLines } from "../bench/job.ts"
 
 import type { JsonObject } from "../../../bench/scripts/core.ts"
 

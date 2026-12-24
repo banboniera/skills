@@ -4,7 +4,6 @@ import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 import { fingerprint } from "../scripts/core.ts"
 import { Ledger } from "../scripts/spend/ledger.ts"
@@ -57,7 +56,7 @@ const compete = async (operations: unknown[][]): Promise<unknown[]> => {
 		Bun.spawn(
 			[process.execPath, "--no-install", "--no-env-file", "-e", contender],
 			{
-				cwd: fileURLToPath(new URL("../scripts", import.meta.url)),
+				cwd: Bun.fileURLToPath(new URL("../scripts", import.meta.url)),
 				env: { HOME: root, XDG_STATE_HOME: root },
 				stderr: "pipe",
 				timeout: 4000,

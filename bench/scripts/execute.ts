@@ -7,22 +7,24 @@ import { ARMS, fingerprint, saveJson } from "./core.ts"
 import { PROBES, RUNS, trialDir } from "./results/run-index.ts"
 import { runTrial } from "./runner/session.ts"
 
-import type { Controls } from "./options.ts"
-import type { Job } from "./runner/session.ts"
-import type { Models, Profiles } from "./settings.ts"
+import type { RunIndex } from "./results/run-index.ts"
+import type { AgentCase, Job } from "./runner/trial.ts"
+import type { Profiles, Settings } from "./settings.ts"
 import type { Ledger } from "./spend/ledger.ts"
 import type { Gateway } from "./spend/meter.ts"
-import type { SuiteItem } from "./suite/suite.ts"
+import type { SuiteProbe } from "./suite/cases.ts"
 
 const mode = 0o700
-type Batch = Controls & {
-	cases: Record<string, SuiteItem>
-	routing: SuiteItem[]
-	models: Models
-	out: string
-	suite_digest: string
-	freeze_digest?: string
-}
+/** The approved `index.json`, before execution adds the plan and receipt. */
+type Batch = Settings &
+	Pick<RunIndex, "contract" | "split"> & {
+		cases: Record<string, AgentCase>
+		routing: SuiteProbe[]
+		out: string
+		suite_digest: string
+		freeze_id?: string
+		freeze_digest?: string
+	}
 
 // Draw independent bits for pair position and first arm from one stable digest.
 export const schedule = (
@@ -33,12 +35,16 @@ export const schedule = (
 		key: string
 		baselineFirst: boolean
 		group: string
-		item: SuiteItem
+		item: AgentCase
 		rep: number
 	}[] = []
+	const probes: AgentCase[] = []
+	for (const probe of index.routing) {
+		probes.push({ ...probe, prompt: probe.query })
+	}
 	for (const [group, items] of [
 		[RUNS, Object.values(index.cases)],
-		[PROBES, index.routing],
+		[PROBES, probes],
 	] as const) {
 		for (const item of items) {
 			for (let rep = 1; rep <= index.reps; rep++) {
@@ -57,14 +63,12 @@ export const schedule = (
 	const jobs: Job[] = []
 	const reversed = ARMS.toReversed()
 	for (const { baselineFirst, group, item, rep } of pairs) {
-		const readOnly = group === PROBES
-		const task = readOnly ? { ...item, prompt: item.query } : item
 		for (const arm of baselineFirst ? ARMS : reversed) {
 			jobs.push({
-				case: task,
+				case: item,
 				arm,
 				rep,
-				readOnly,
+				readOnly: group === PROBES,
 				path: join(out, trialDir(group, item.id, arm, rep)),
 			})
 		}
@@ -72,7 +76,7 @@ export const schedule = (
 	return jobs
 }
 
-type Execution = {
+export type Execution = {
 	index: Batch
 	receipt: string
 	db: Ledger
@@ -94,7 +98,7 @@ const dispatch = async (
 			success = false
 			return
 		}
-		const result = await runTrial(
+		const { status, cost } = await runTrial(
 			{
 				job,
 				suiteDir,
@@ -108,15 +112,10 @@ const dispatch = async (
 				db.settle(ticket, amount)
 			},
 		)
-		if (typeof result.status !== "string") {
-			throw new TypeError("Invalid trial status")
-		}
-		const cost =
-			typeof result.cost === "string" || typeof result.cost === "number"
-				? result.cost
-				: "unknown"
-		console.log(`${relative(out, job.path)}: ${result.status}; USD ${cost}`)
-		if (result.status !== "done") success = false
+		console.log(
+			`${relative(out, job.path)}: ${status}; USD ${cost ?? "unknown"}`,
+		)
+		if (status !== "done") success = false
 	})
 	if (broker.overrun) {
 		console.error("Provider charge exceeded its hold; queued sessions stopped.")

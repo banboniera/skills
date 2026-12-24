@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from "node:fs"
+import { appendFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { errorMessage } from "@oh-my-pi/pi-utils/type-guards"
@@ -9,24 +9,31 @@ import { Profile } from "./profile.ts"
 import { launch } from "./trial.ts"
 import { plainTree, prepareCopy, runChecks, saveDiff } from "./workspace.ts"
 
-import type { JsonObject } from "../core.ts"
+import type { Arm } from "../core.ts"
 import type { Broker } from "./profile.ts"
-import type { AgentCase, Job, State, Trial } from "./trial.ts"
+import type { Job, State, Trial } from "./trial.ts"
 import type { Copy } from "./workspace.ts"
 
-export { preflight } from "./preflight.ts"
-export { prove } from "./proofs.ts"
-export type { Job, Trial } from "./trial.ts"
+/** The contents of `result.json`. */
+export type TrialResult = {
+	case: string
+	arm: Arm
+	rep: number
+	status: State["status"]
+	exit: number | null
+	cost: string | null
+	seconds: number
+} & State["evidence"]
 
 const MS = 1000
 
-const trialMetrics = ({ built }: Trial, item: AgentCase, current: Profile) => {
+const trialMetrics = ({ built, job }: Trial, current: Profile) => {
 	plainTree(current.sessions)
 	try {
 		return observe(
 			current.sessions,
 			built.skillFile(current.agent),
-			item.decision ?? {},
+			job.case.decision ?? {},
 			built.installed,
 		)
 	} catch (error) {
@@ -40,23 +47,18 @@ const trialMetrics = ({ built }: Trial, item: AgentCase, current: Profile) => {
 	}
 }
 
-const evidenceFor = async (
-	trial: Trial,
-	item: AgentCase,
-	current: Profile,
-	copy: Copy,
-) => {
+const evidenceFor = async (trial: Trial, current: Profile, copy: Copy) => {
 	const { job, suiteDir } = trial
-	const metrics = trialMetrics(trial, item, current)
-	writeFileSync(join(job.path, "final.md"), metrics.final)
+	const metrics = trialMetrics(trial, current)
+	await Bun.write(join(job.path, "final.md"), metrics.final)
 	await saveDiff(copy, join(job.path, "diff.patch"))
 	return {
 		metrics,
-		checks: await runChecks(item, copy, suiteDir, current.sessions),
+		checks: await runChecks(job.case, copy, suiteDir, current.sessions),
 	}
 }
 
-const saveResult = (job: Job, state: State, started: number): JsonObject => {
+const saveResult = (job: Job, state: State, started: number): TrialResult => {
 	const { status, cost, code, evidence } = state
 	const result = {
 		case: job.case.id,
@@ -76,10 +78,9 @@ export const runTrial = async (
 	trial: Trial,
 	gateway: Broker,
 	settle: (amount: string) => void,
-): Promise<JsonObject> => {
+): Promise<TrialResult> => {
 	const started = performance.now()
 	const { job, built, suiteDir } = trial
-	const item: AgentCase = job.case
 	const state: State = {
 		cost: "0",
 		status: "setup-failed",
@@ -88,10 +89,10 @@ export const runTrial = async (
 	}
 	const stderr = join(job.path, "stderr.txt")
 	try {
-		const copy = await prepareCopy(item, suiteDir, built, job.path)
+		const copy = await prepareCopy(job.case, suiteDir, built, job.path)
 		const current = new Profile(job.path, built, job.readOnly)
 		await launch(trial, current, state, { gateway, settle })
-		const { metrics, checks } = await evidenceFor(trial, item, current, copy)
+		const { metrics, checks } = await evidenceFor(trial, current, copy)
 		// Journal gaps invalidate the trial, not the observations we did collect.
 		const { mainIncomplete, ...observed } = metrics
 		state.evidence.metrics = observed

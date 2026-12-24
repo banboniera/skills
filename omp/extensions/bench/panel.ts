@@ -10,8 +10,8 @@ import type {
 	Questions,
 } from "@oh-my-pi/pi-ai"
 import type { ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent"
-import type { findScopedSettings as findSettings } from "@oh-my-pi/pi-coding-agent/config/settings"
-import type { ChainJudge, JudgeKind } from "@oh-my-pi/pi-coding-agent/judgment"
+import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings"
+import type { ChainJudge } from "@oh-my-pi/pi-coding-agent/judgment"
 
 export type Panel = {
 	label: string
@@ -22,8 +22,6 @@ export type Panel = {
 		signal: AbortSignal,
 	) => Promise<JsonObject | null>
 }
-
-// OMP supplies these host modules in its compiled binary, not standalone Bun.
 
 const opinion = async (
 	{ ctx, model }: { ctx: ExtensionCommandContext; model: Model },
@@ -71,23 +69,21 @@ const opinion = async (
 	return { ...call.arguments, model: `${result.provider}/${result.model}` }
 }
 
-type Active = {
-	open: (signal: AbortSignal) => Promise<Judge>
-	primary: string
-	reviewer: Model | undefined
-	secondary: string | undefined
-}
-type Primary = {
-	primary: Model
+type Approved = {
 	chain: ChainJudge
-	kind: JudgeKind
-	registry: ExtensionCommandContext["modelRegistry"]
+	primary: Model
+	reviewer: Model | undefined
 	sessionId: string
 }
 const openJudge = async (
-	{ primary, chain, kind, registry, sessionId }: Primary,
+	{ modelRegistry: registry }: ExtensionCommandContext,
+	{ chain, primary, sessionId }: Approved,
 	signal: AbortSignal,
 ): Promise<Judge> => {
+	const { kindOf } = await import("@oh-my-pi/pi-coding-agent/judgment")
+	const kind = kindOf(primary)
+	// A chain can retry the same label on a different upstream.
+	// Only on-device inference needs the host chain.
 	if (kind === "local") {
 		const label = `local/${primary.id}`
 		return {
@@ -119,7 +115,8 @@ const openJudge = async (
 }
 const sessionSettings = async (
 	ctx: ExtensionCommandContext,
-): Promise<NonNullable<ReturnType<typeof findSettings>>> => {
+): Promise<Settings> => {
+	// OMP supplies these host modules in its compiled binary, not standalone Bun.
 	const [{ findScopedSettings }, { cfgSessionMaxCost }] = await Promise.all([
 		import("@oh-my-pi/pi-coding-agent/config/settings"),
 		import("@oh-my-pi/pi-coding-agent/session/settings"),
@@ -137,24 +134,18 @@ const sessionSettings = async (
 const sessionJudges = async (
 	ctx: ExtensionCommandContext,
 	second?: string,
-): Promise<Active> => {
+): Promise<Approved> => {
 	// Resolve against the active host session only; no independent provider setup.
-	const [
-		settings,
-		{ cfgOffline, cfgNoJudge },
-		{ resolveJudge, kindOf },
-		{ formatModelStringWithRouting },
-	] = await Promise.all([
-		sessionSettings(ctx),
-		import("@oh-my-pi/pi-coding-agent/config/auxiliary-model-policy"),
-		import("@oh-my-pi/pi-coding-agent/judgment"),
-		import("@oh-my-pi/pi-coding-agent/config/model-resolver"),
-	])
-	const registry = ctx.modelRegistry
+	const [settings, { cfgOffline, cfgNoJudge }, { resolveJudge }] =
+		await Promise.all([
+			sessionSettings(ctx),
+			import("@oh-my-pi/pi-coding-agent/config/auxiliary-model-policy"),
+			import("@oh-my-pi/pi-coding-agent/judgment"),
+		])
 	const sessionId = ctx.sessionManager.getSessionId()
 	const chain = resolveJudge({
 		purpose: "bench",
-		registry,
+		registry: ctx.modelRegistry,
 		sessionId,
 		...(ctx.model && { sessionModel: ctx.model }),
 		settings,
@@ -170,28 +161,20 @@ const sessionJudges = async (
 	) {
 		throw new Error(`Unavailable second judge: ${second}`)
 	}
-	// A chain can retry the same label on a different upstream.
-	// Only on-device inference needs the host chain.
-	const kind = kindOf(primary)
-	return {
-		open: async (signal) =>
-			openJudge({ primary, chain, kind, registry, sessionId }, signal),
-		primary: formatModelStringWithRouting(primary),
-		reviewer,
-		secondary: reviewer && formatModelStringWithRouting(reviewer),
-	}
+	return { chain, primary, reviewer, sessionId }
 }
 
 export const judges = async (
 	ctx: ExtensionCommandContext,
 	second?: string,
 ): Promise<Panel> => {
-	const { open, primary, reviewer, secondary } = await sessionJudges(
-		ctx,
-		second,
-	)
+	const approved = await sessionJudges(ctx, second)
+	const { primary, reviewer } = approved
+	const { formatModelStringWithRouting } =
+		await import("@oh-my-pi/pi-coding-agent/config/model-resolver")
+	const secondary = reviewer && formatModelStringWithRouting(reviewer)
 	let pending: Promise<Judge> | undefined
-	const label = `OMP judge: ${primary} (no model fallback)${
+	const label = `OMP judge: ${formatModelStringWithRouting(primary)} (no model fallback)${
 		secondary && second
 			? `; uncertain scores: ${second} (${secondary})`
 			: "; no second judge"
@@ -202,7 +185,7 @@ export const judges = async (
 				if (!reviewer) throw new Error("No second judge approved.")
 				return opinion({ ctx, model: reviewer }, batch, state, signal)
 			}
-			pending ??= open(signal)
+			pending ??= openJudge(ctx, approved, signal)
 			const judge = await pending
 			const result = await judge.judge(
 				{ questions: batch.questions, state },

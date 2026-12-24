@@ -2,33 +2,31 @@ import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 import { readJson } from "../core.ts"
 import { Script } from "../suite/interaction.ts"
-import { positiveProofs, problems } from "../suite/suite.ts"
+import { positiveProofs } from "../suite/proofs.ts"
+import { assertSuite } from "../suite/suite.ts"
 import { grader, vendor } from "./judges.ts"
+import { unitFor } from "./run-index.ts"
 
 import type { JsonObject } from "../core.ts"
+import type { Proof, SuiteCase } from "../suite/cases.ts"
+import type { Suite } from "../suite/suite.ts"
 import type { AnswerState, Ask, Grader } from "./judges.ts"
 
 const FINAL_LIMIT = 20_000
-type Proof = {
-	answer: string
-	delivered?: number[]
-	fails_expectations?: string[]
-} & JsonObject
+type AnswerProof = Proof & { answer: string }
 
 export type AnswerCase = {
-	prompt: string
-	prior_prompts?: string[]
-	interaction?: JsonObject[]
 	expectations: string[]
-	reference: Proof
-	alternatives?: Proof[]
-	wrong: Proof[]
-} & JsonObject
+	reference: AnswerProof
+	alternatives?: AnswerProof[]
+	wrong: AnswerProof[]
+} & Pick<SuiteCase, "prompt" | "prior_prompts" | "interaction"> &
+	JsonObject
 
 export const strings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((text) => typeof text === "string")
 
-const answerProof = (proof: unknown): proof is Proof =>
+const answerProof = (proof: unknown): proof is AnswerProof =>
 	isRecord(proof) &&
 	typeof proof.answer === "string" &&
 	(proof.delivered === undefined ||
@@ -95,16 +93,10 @@ export const conversation = (
 
 type Sample = { label: string; answer: string; rejects: string[] }
 const samples = (item: AnswerCase, delivered: number[]): Sample[] => {
-	const matchesPath = (proof: Proof): boolean => {
-		const ids = proof.delivered ?? []
-		return (
-			ids.length === delivered.length &&
-			delivered.every((id, i) => ids[i] === id)
-		)
-	}
+	const matchesPath = ({ delivered: ids = [] }: Proof): boolean =>
+		ids.length === delivered.length && delivered.every((id, i) => ids[i] === id)
 	const proofs: Sample[] = []
 	for (const [label, proof] of positiveProofs(item)) {
-		if (!answerProof(proof)) throw new Error("Invalid positive proof")
 		if (matchesPath(proof)) {
 			proofs.push({ label, answer: proof.answer, rejects: [] })
 		}
@@ -171,46 +163,35 @@ export const calibrate = async (
 	return { failures, prompts }
 }
 
-const validate = (
-	data: JsonObject,
-	second: string | undefined,
-	models: unknown,
-): void => {
+const developmentSuite = (path: string): Suite => {
+	const data = readJson(path)
 	const confirmation = Boolean(data.confirm)
 	if (confirmation) {
 		throw new Error("Answer proof calibration is for development suites only")
 	}
-	const errors = problems(data)
-	if (errors.length > 0) throw new Error(errors.join("\n"))
+	assertSuite(data)
+	return data
+}
+const developmentPanel = (
+	{ skill }: Suite,
+	ask: Ask,
+	second: string | undefined,
+	models: string[],
+): Grader => {
 	if (
 		second &&
-		(!Array.isArray(models) ||
-			models.length === 0 ||
-			!models.every(
-				(model) => typeof model === "string" && /^[^/\s]+\/\S+$/u.test(model),
-			))
+		(models.length === 0 ||
+			!models.every((model) => /^[^/\s]+\/\S+$/u.test(model)))
 	) {
 		throw new Error(
 			"Provide the planned main and worker models as provider/model IDs",
 		)
 	}
-}
-const developmentPanel = (
-	data: JsonObject,
-	ask: Ask,
-	second: string | undefined,
-	models: string[],
-): Grader => {
-	validate(data, second, models)
-	const unit =
-		typeof data.skill === "string"
-			? { kind: "skill", name: data.skill }
-			: { kind: "profile", name: "profile" }
 	return grader(
 		ask,
 		second,
 		new Set(models.map((model) => vendor(model))),
-		unit,
+		unitFor(skill),
 	)
 }
 type Development = { checked: number; issues: Issue[] }
@@ -221,24 +202,16 @@ export const calibrateDevelopment = async (
 	second?: string,
 	models: string[] = [],
 ): Promise<Development> => {
-	const data = readJson(path)
-	const panel = developmentPanel(data, ask, second, models)
+	const suite = developmentSuite(path)
+	const panel = developmentPanel(suite, ask, second, models)
 	let checked = 0
 	const issues: Issue[] = []
-	// Suite validation above covers every declared case, proof and reply path.
-	if (!Array.isArray(data.cases)) throw new Error("Invalid suite cases")
-	for (const entry of data.cases) {
-		if (!isRecord(entry) || typeof entry.id !== "string") {
-			throw new Error("Invalid case")
-		}
-		if (!Array.isArray(entry.expectations) || entry.expectations.length === 0) {
-			continue
-		}
+	for (const entry of suite.cases) {
+		const { expectations = [] } = entry
+		if (expectations.length === 0) continue
 		const item = answerCase(entry)
 		const seen = new Set<string>()
-		for (const [, proof] of positiveProofs(item)) {
-			if (!answerProof(proof)) throw new Error("Invalid positive proof")
-			const delivered: number[] = proof.delivered ?? []
+		for (const [, { delivered = [] }] of positiveProofs(item)) {
 			const key = delivered.join(",")
 			if (seen.has(key)) continue
 			seen.add(key)

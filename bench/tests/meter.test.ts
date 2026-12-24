@@ -6,7 +6,8 @@ import { join } from "node:path"
 
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
-import { Gateway, Grant, priceOf, streamCost } from "../scripts/spend/meter.ts"
+import { Grant, priceOf, streamCost } from "../scripts/spend/grant.ts"
+import { Gateway } from "../scripts/spend/meter.ts"
 import { Money } from "../scripts/spend/money.ts"
 import { present } from "./fixture.ts"
 

@@ -2,7 +2,7 @@
 import process from "node:process"
 
 const [portFlag, port, socketFlag, path, separator, ...command] =
-	process.argv.slice(2)
+	Bun.argv.slice(2)
 if (
 	portFlag !== "--port" ||
 	socketFlag !== "--socket" ||

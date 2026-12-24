@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { trimLog } from "../pr-resolve.ts"
+import { trimLog } from "../pr/logs.ts"
 
 test("overlapping errors share context without pulling in neighboring steps", () => {
 	const failure = [

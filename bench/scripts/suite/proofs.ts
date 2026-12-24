@@ -1,6 +1,13 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
-import { Fields, names, objects, suitePath, text } from "./fields.ts"
+import {
+	Fields,
+	names,
+	objects,
+	rejectUnknown,
+	suitePath,
+	text,
+} from "./fields.ts"
 import { Script } from "./interaction.ts"
 
 import type { JsonObject } from "../core.ts"
@@ -24,11 +31,12 @@ const requestEvidence = (
 			errors.push(`${label}: missing justification for ${JSON.stringify(name)}`)
 		}
 	}
-	const extra = Object.keys(reasons).filter((key) => !criteria.has(key))
-	if (extra.length > 0) {
-		extra.sort()
-		errors.push(`${label}: unknown criteria ${JSON.stringify(extra)}`)
-	}
+	rejectUnknown(
+		errors,
+		Object.keys(reasons),
+		criteria,
+		`${label}: unknown criteria`,
+	)
 }
 
 const failures = (
@@ -39,11 +47,7 @@ const failures = (
 	if (!(key in fields.data)) return criteria
 	const label = fields.prefix + key
 	const rejected = names(fields.errors, fields.texts(key), label)
-	const extra = [...rejected].filter((name) => !criteria.has(name))
-	if (extra.length > 0) {
-		extra.sort()
-		fields.errors.push(`${label}: unknown criteria ${JSON.stringify(extra)}`)
-	}
+	rejectUnknown(fields.errors, rejected, criteria, `${label}: unknown criteria`)
 	return rejected
 }
 
@@ -68,17 +72,16 @@ const proofBranch = (fields: Fields, rules: JsonObject[]): string => {
 }
 
 /** Reference and valid alternatives in a validated case, in author order. */
-export const positiveProofs = function* (
-	item: JsonObject,
-): Generator<[string, JsonObject]> {
-	const { reference, alternatives } = item
-	if (!isRecord(reference)) throw new TypeError("expected a reference proof")
+export const positiveProofs = function* <Proof>({
+	reference,
+	alternatives = [],
+}: {
+	reference: Proof
+	alternatives?: Proof[]
+}): Generator<[string, Proof]> {
 	yield ["reference", reference]
-	if (Array.isArray(alternatives)) {
-		for (const [i, proof] of alternatives.entries()) {
-			if (!isRecord(proof)) throw new TypeError("expected an alternative proof")
-			yield [`alternative ${i + 1}`, proof]
-		}
+	for (const [i, proof] of alternatives.entries()) {
+		yield [`alternative ${i + 1}`, proof]
 	}
 }
 

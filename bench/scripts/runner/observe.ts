@@ -139,16 +139,11 @@ export const calls = function* (message: JsonObject): Generator<ToolCall> {
 	}
 }
 
-// Measurement already visited every call; the standalone checker only needs the first.
-export const answer = (
-	message: JsonObject,
-	previous: string,
-	hadCalls?: boolean,
-): string => {
+export const answer = (message: JsonObject, previous: string): string => {
 	if (message.role === "user") return ""
 	if (
 		message.role !== "assistant" ||
-		(hadCalls ?? !calls(message).next().done) ||
+		!calls(message).next().done ||
 		message.stopReason === "aborted" ||
 		message.stopReason === "error"
 	) {

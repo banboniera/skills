@@ -98,5 +98,5 @@ const keptLines = (body: string[]): string[] => {
 
 export const trimLog = (log: string): string => {
 	const text = keptLines(logBody(logLines(log))).join("\n")
-	return text.length > LOG_CHARS ? text.slice(-LOG_CHARS) : text
+	return text.slice(-LOG_CHARS)
 }

@@ -1,15 +1,12 @@
 import { parseArgs } from "node:util"
 
-import { validateUsage } from "./results/usage.ts"
-import { modelId } from "./snapshot.ts"
+import { modelId } from "./models.ts"
 import { Money } from "./spend/money.ts"
 
-export type Args = Record<string, string | undefined>
-export const required = (args: Args, name: string): string => {
-	const value = args[name]
-	if (!value?.trim()) throw new Error(`Missing --${name}`)
-	return value
-}
+type Values = Record<string, string | undefined>
+// Named flags are present and nonblank. Any other flag may be missing.
+export type Args<Name extends string> = Values & Record<Name, string>
+
 const defaultReps = 3
 export type Controls = {
 	model: string
@@ -20,11 +17,20 @@ export type Controls = {
 	budget: string
 }
 
-export const flags = (
+const assertRequired: <Name extends string>(
+	values: Values,
+	names: readonly Name[],
+) => asserts values is Args<Name> = (values, names) => {
+	for (const name of names) {
+		if (!values[name]?.trim()) throw new Error(`Missing --${name}`)
+	}
+}
+
+export const flags = <Name extends string>(
 	argv: string[],
-	names: string[],
-	optional: string[] = [],
-): Args => {
+	names: readonly Name[],
+	optional: readonly string[] = [],
+): Args<Name> => {
 	const options = Object.fromEntries(
 		[...names, ...optional].map((name) => [name, { type: "string" as const }]),
 	)
@@ -38,12 +44,16 @@ export const flags = (
 	if (tokens.length !== Object.keys(values).length) {
 		throw new Error("Specify each option only once")
 	}
-	for (const name of names) required(values, name)
-	return values
+	const args: Values = values
+	assertRequired(args, names)
+	return args
 }
 export type Request = { plan: Controls; count: number; total: Money }
-export const controls = (args: Args, items: number): Request => {
-	const model = required(args, "model")
+export const controls = (
+	args: Args<"model" | "cap" | "budget">,
+	items: number,
+): Request => {
+	const { model } = args
 	if (!/^[^/\s,]+\/[^\s,]+$/u.test(model) || model !== modelId(model)) {
 		throw new Error("specify an exact provider/model")
 	}
@@ -84,27 +94,4 @@ export const controls = (args: Args, items: number): Request => {
 		count,
 		total,
 	}
-}
-
-export const printUsage = (argv: string[]): void => {
-	const paths = flags(argv, ["report", "usage"])
-	const usage = validateUsage(
-		required(paths, "report"),
-		required(paths, "usage"),
-	)
-	console.log(JSON.stringify(usage, null, 2))
-}
-export const comparisonFlags = (command: string, argv: string[]): Args => {
-	const inputs = ["baseline", "candidate"]
-	const paid = ["model", "cap", "budget"]
-	const options = ["jobs", "reps", "seed"]
-	if (command === "inspect") return flags(argv, [...inputs, "suite"])
-	if (command === "freeze") {
-		return flags(argv, [...inputs, "design", ...paid], options)
-	}
-	return flags(
-		argv,
-		[...inputs, "suite", ...paid, "out"],
-		[...options, "approve"],
-	)
 }

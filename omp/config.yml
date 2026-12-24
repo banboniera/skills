@@ -19,16 +19,10 @@ bash:
 bashInterceptor:
   enabled: true
   patterns:
-    - message:
-        "Use the `edit` tool for repository files (`ast_edit` for the same
-        structural change across many files), not `sed -i`. An in-place edit
-        passes only when every file it names is under /tmp."
+    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `sed -i`. An in-place edit passes only when every file it names is under /tmp."
       pattern: "^\\s*(?:(?:do|then|else)\\s+)?(?:xargs\\s+(?:-\\S+\\s+)*)?sed\\s+(?:(?!-[a-zA-Z]*i|--in-place)(?:'[^']*'|\"[^\"]*\"|[^\\s'\"]\\S*)\\s+)*?(?:-[a-zA-Z]*i\\S*|--in-place\\S*)(?=\\s|$)(?!(?:\\s+-[a-zA-Z]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/(?:tmp/|dev/null)[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
-    - message:
-        "Use the `edit` tool for repository files (`ast_edit` for the same
-        structural change across many files), not `perl -i`. An in-place edit
-        passes only when every file it names is under /tmp."
+    - message: "Use the `edit` tool for repository files (`ast_edit` for the same structural change across many files), not `perl -i`. An in-place edit passes only when every file it names is under /tmp."
       pattern: "^\\s*(?:(?:do|then|else)\\s+)?perl\\s+(?:-\\S+\\s+)*?-[a-zA-Z0-9]*i(?:\\.\\S*)?(?=\\s|$)(?!(?:\\s+-[a-zA-Z0-9]+)*\\s+(?:'[^']*'|\"[^\"]*\")(?:\\s+[\"']?/tmp/[^\\s;&|]*)+\\s*(?:$|[;&|\\n]))"
       tool: edit
 browser:
@@ -75,10 +69,6 @@ enabledModels:
   - anthropic/claude-opus-5-6
   - anthropic/claude-sonnet-5-6
   - anthropic/claude-haiku-5-5
-  - antigravity-cli/claude-opus-5-5
-  - antigravity-cli/gemini-4-neon
-  - antigravity-cli/gemini-helium
-  - antigravity-cli/gemini-4-argon
   - openai-codex/gpt-6-luna
   - openai-codex/gpt-6.1-terra
   - openai-codex/gpt-6.2-sol
@@ -114,8 +104,6 @@ modelRoles:
   commit: openrouter/z-ai/glm-5.3:free:low
   council-astra: openai-codex/gpt-6.3-astra
   council-fable: anthropic/claude-fable-5-2
-  council-helium: antigravity-cli/gemini-helium
-  council-neon: antigravity-cli/gemini-4-neon
   council-opus: anthropic/claude-opus-5-6
   council-sol: openai-codex/gpt-6.2-sol
   default: openai-codex/gpt-6.3-astra
@@ -217,8 +205,7 @@ statusLine:
 task:
   agentModelOverrides:
     code-simplifier: openai-codex/gpt-6.3-astra:medium
-    independent-researcher: antigravity-cli/gemini-4-neon:high
-    reviewer: anthropic/claude-fable-5-2:high
+    reviewer: anthropic/claude-opus-5-6:high
     scout: anthropic/claude-sonnet-5-6:medium
     security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
@@ -239,14 +226,9 @@ title:
 toolInterceptor:
   enabled: true
   rules:
-    - message:
-        Edit repository files with the `edit` tool (`ast_edit` for the same
-        structural change across many files), not `sd` or Python through bash.
-        Scratch files under /tmp are fine.
+    - message: Edit repository files with the `edit` tool (`ast_edit` for the same structural change across many files), not `sd` or Python through bash. Scratch files under /tmp are fine.
       pattern: (?:^|[;&|("\s])sd\s+\S|\bpython3?\b[\s\S]*?(?:\.write_text\(|\.write_bytes\(|open\([^)]*,\s*\\?["'][wa])
-      question:
-        Does this command create or modify a file inside a source repository
-        (not a scratch file under /tmp or another temporary or report location)?
+      question: Does this command create or modify a file inside a source repository (not a scratch file under /tmp or another temporary or report location)?
       suggestedTool: edit
       tools:
         - bash
@@ -285,3 +267,5 @@ tui:
   textSizing: true
 update:
   auto: true
+isolation:
+  backend: rcopy

@@ -1,5 +1,4 @@
 // Isolate each command behind a read-only host root, private HOME and network.
-import { Buffer } from "node:buffer"
 import {
 	existsSync,
 	mkdtempSync,
@@ -11,7 +10,6 @@ import {
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 export type View = {
 	cwd: string
@@ -47,7 +45,7 @@ const toolchains = [".rustup", ".nvm/versions", ".omp/plugins", ".omp/natives"]
 const DEFAULT_TIMEOUT = 30
 const MS = 1000
 const PROBE_SECONDS = 5
-const PROBE = fileURLToPath(new URL("probe.ts", import.meta.url))
+const PROBE = Bun.fileURLToPath(new URL("probe.ts", import.meta.url))
 
 const environment = (
 	uid: string,
@@ -133,7 +131,7 @@ const relayCommand = (
 	readable: Set<string>,
 ): string[] => {
 	if (!relay) return command
-	const forward = fileURLToPath(new URL("forward.ts", import.meta.url))
+	const forward = Bun.fileURLToPath(new URL("forward.ts", import.meta.url))
 	const endpoint = realpathSync(relay.socket)
 	readable.add(forward)
 	readable.add(endpoint)

@@ -3,7 +3,8 @@ import { mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 
-import bench, { outputLines } from "../bench.ts"
+import bench from "../bench.ts"
+import { outputLines } from "../bench/job.ts"
 
 import type {
 	ExtensionAsyncJobRunContext,

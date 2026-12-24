@@ -15,11 +15,12 @@ const MS = 1000
 const STATE_SECONDS = 30
 const DIAGNOSTIC_BYTES = 4096
 
-export type Outcome = [string, number | null]
+export type Status = "done" | "exhausted" | "failed" | "timeout"
+export type Outcome = [Status, number | null]
 type Dialogue = (
 	client: { prompt: (message: string) => Promise<void> },
 	deadline: number,
-) => Promise<string>
+) => Promise<Status>
 type Run = { dialogue: Dialogue; exhausted: () => boolean }
 
 class Client {

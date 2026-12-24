@@ -18,59 +18,82 @@ import type {
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"
 
 const cost = { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 }
-const failures: Record<string, { errorMessage: string; errorStatus?: number }> =
-	{
-		anthropic: {
+type Failure = { errorMessage: string; errorStatus?: number }
+const quota: Failure = {
+	errorMessage: "HTTP 429: quota exceeded retry-after-ms=1000",
+	errorStatus: 429,
+}
+// In these scenarios one member fails every request.
+const failures: Record<string, { member: string; failure: Failure }> = {
+	anthropic: {
+		member: "opus",
+		failure: {
 			errorMessage:
 				"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
 			errorStatus: 400,
 		},
-		codex: {
+	},
+	codex: {
+		member: "sol",
+		failure: {
 			errorMessage:
 				"You have hit your ChatGPT usage limit (plus plan). Try again in ~5 min.",
 		},
-		malformed: {
+	},
+	malformed: {
+		member: "opus",
+		failure: {
 			errorMessage: "Invalid request: missing field",
 			errorStatus: 400,
 		},
-		permission: {
+	},
+	permission: {
+		member: "opus",
+		failure: {
 			errorMessage: "HTTP 403: quota permissions denied",
 			errorStatus: 403,
 		},
-		quota: {
-			errorMessage: "HTTP 429: quota exceeded retry-after-ms=1000",
-			errorStatus: 429,
-		},
-	}
+	},
+	quota: { member: "sol", failure: quota },
+}
 
-const shouldFail = async (id: string, scenario: string): Promise<boolean> => {
+const nextFailure = async (
+	id: string,
+	scenario: string,
+): Promise<Failure | undefined> => {
 	// Subagents may load separate copies of this extension. Count actual calls.
 	const path = join(cwd(), "requests")
 	await appendFile(path, `${id}\n`)
-	if (scenario === "quota" || scenario === "codex") return id === "sol"
-	if (Object.hasOwn(failures, scenario)) return id === "opus"
-	if (scenario !== "concurrent" || (id !== "opus" && id !== "sol")) return false
+	if (scenario !== "concurrent") {
+		const planned = failures[scenario]
+		return planned?.member === id ? planned.failure : undefined
+	}
+	if (id !== "opus" && id !== "sol") return undefined
+	// Both members fail only their first request.
 	const text = await Bun.file(path).text()
 	const requests = text.split("\n")
-	return requests.indexOf(id) === requests.lastIndexOf(id)
+	return requests.indexOf(id) === requests.lastIndexOf(id) ? quota : undefined
 }
 
 type Inputs = Record<string, { path: string; pattern?: string }>
-const researchInputs: Inputs = {
-	astra: { path: "proc://" },
-	fable: { path: "session://" },
-	helium: { path: "scenario.json;history://", pattern: "members" },
-	neon: { path: "agent://peers" },
-	opus: { path: "scenario.json" },
-	sol: { path: "history://" },
-}
-
-const storageInputs: Inputs = {
-	astra: { path: "~/.omp/agent/blobs" },
-	fable: { path: "~/.omp/agent/history.db" },
-	neon: { path: "/home/example/.omp/profiles/work/agent/sessions" },
-	opus: { path: "~/.omp/agent/sessions", pattern: "record" },
-	sol: { path: "/home/example/.omp/agent/transcripts.db" },
+const toolInputs: Record<string, Inputs> = {
+	access: {
+		astra: { path: "proc://" },
+		fable: { path: "session://" },
+		opus: { path: "scenario.json" },
+		sol: { path: "history://" },
+	},
+	mixed: {
+		fable: { path: "/home/example/.omp/profiles/work/agent/sessions" },
+		opus: { path: "agent://peers" },
+		sol: { path: "scenario.json;history://", pattern: "members" },
+	},
+	storage: {
+		astra: { path: "~/.omp/agent/blobs" },
+		fable: { path: "~/.omp/agent/history.db" },
+		opus: { path: "~/.omp/agent/sessions", pattern: "record" },
+		sol: { path: "/home/example/.omp/agent/transcripts.db" },
+	},
 }
 
 // Exercise the documented skill import and real JS eval handles. Redirect
@@ -109,8 +132,9 @@ const nextTool = (
 			name: "eval",
 		}
 	}
-	if (!result && (scenario === "access" || scenario === "storage")) {
-		const input = scenario === "access" ? researchInputs[id] : storageInputs[id]
+	const inputs = toolInputs[scenario]
+	if (!result && inputs) {
+		const input = inputs[id]
 		if (!input) throw new Error(`Missing ${scenario} fixture for ${id}`)
 		return { arguments: input, name: input.pattern ? "grep" : "read" }
 	}
@@ -154,9 +178,8 @@ const respond = async (
 	if (id !== "chair") {
 		const tools = context.tools?.map((item) => item.name)
 		await appendFile(join(cwd(), "tools"), `${JSON.stringify(tools)}\n`)
-		if (await shouldFail(id, scenario)) {
-			const failure =
-				scenario === "concurrent" ? failures.quota : failures[scenario]
+		const failure = await nextFailure(id, scenario)
+		if (failure) {
 			const error: AssistantMessage = {
 				...message,
 				...failure,

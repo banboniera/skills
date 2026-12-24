@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { Buffer } from "node:buffer"
 import {
 	existsSync,
 	mkdirSync,
@@ -12,7 +11,6 @@ import {
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 import { saveJson } from "../scripts/core.ts"
 import { argv, BUN, invoke, selftest } from "../scripts/runner/sandbox.ts"
@@ -150,7 +148,7 @@ test("relay preserves binary payload, TCP half-close, response and exit status",
 				},
 			})
 		`
-		const forward = fileURLToPath(
+		const forward = Bun.fileURLToPath(
 			new URL("../scripts/runner/forward.ts", import.meta.url),
 		)
 		const child = Bun.spawn(

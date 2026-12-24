@@ -1,6 +1,5 @@
 // Run inside the sandbox with only the relay and probe script exposed.
 import { statSync } from "node:fs"
-import process from "node:process"
 
 const HOST_TIMEOUT = 1000
 const RELAY_TIMEOUT = 2000
@@ -45,7 +44,7 @@ const probePort = async (
 	}
 }
 
-const [host, relay, ...paths] = process.argv.slice(2)
+const [host, relay, ...paths] = Bun.argv.slice(2)
 if (!host || !relay || paths.length === 0) {
 	throw new Error("missing sandbox probe arguments")
 }

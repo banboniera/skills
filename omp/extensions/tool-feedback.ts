@@ -1,7 +1,7 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
-import process from "node:process"
+
+import { getAgentDir } from "@oh-my-pi/pi-utils/dirs"
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"
 
@@ -81,17 +81,6 @@ export const install = (
 					"Respect the denial. For permitted reads use read, grep or find; for authorized changes use edit. If the operation itself is forbidden, stop.",
 			}
 		}
-		if (
-			event.toolName === "bash" &&
-			text.includes("command not found") &&
-			text.includes("codegraph_explore:")
-		) {
-			return {
-				additionalContext:
-					"Check the mounted tool list for mcp__codegraph_explore. If unavailable, use find or grep.",
-			}
-		}
-
 		if (!(lookup && text.startsWith("Error: Monthly quota reached."))) {
 			return undefined
 		}
@@ -101,10 +90,5 @@ export const install = (
 }
 
 export default function feedback(pi: ExtensionAPI): void {
-	const { env } = process
-	const profile = env.OMP_PROFILE || env.PI_PROFILE
-	const root = profile
-		? join(homedir(), ".omp", "profiles", profile, "agent")
-		: env.PI_CODING_AGENT_DIR || join(homedir(), ".omp", "agent")
-	install(pi, join(root, "cache", "tool-feedback"))
+	install(pi, join(getAgentDir(), "cache", "tool-feedback"))
 }

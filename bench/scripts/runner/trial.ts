@@ -2,23 +2,21 @@ import { readdirSync } from "node:fs"
 
 import { Script } from "../suite/interaction.ts"
 import { capture } from "./rpc.ts"
-import { durationSeconds, plainTree } from "./workspace.ts"
+import { durationSeconds, plainTree, timeLimit } from "./workspace.ts"
 
-import type { Arm, JsonObject } from "../core.ts"
+import type { Arm } from "../core.ts"
+import type { SuiteCase } from "../suite/cases.ts"
 import type { Snapshot } from "../suite/profiles.ts"
+import type { TrialMetrics } from "./observation.ts"
 import type { Broker, Profile } from "./profile.ts"
-import type { Outcome } from "./rpc.ts"
-import type { Workspace } from "./workspace.ts"
+import type { Outcome, Status } from "./rpc.ts"
+import type { Check } from "./workspace.ts"
 
-export type AgentCase = {
-	prior_prompts?: string[]
-	interaction?: JsonObject[]
-	decision?: JsonObject
-} & Workspace &
-	JsonObject
+// A task case, or a routing probe with its query as the prompt.
+export type AgentCase = Partial<SuiteCase> & Pick<SuiteCase, "id" | "prompt">
 
 export type Job = {
-	case: JsonObject
+	case: AgentCase
 	arm: Arm
 	rep: number
 	path: string
@@ -34,7 +32,7 @@ export type Trial = {
 }
 
 type DialogueContext = {
-	item: AgentCase
+	item: Pick<AgentCase, "prompt" | "prior_prompts">
 	sessions: string
 	script: Script | null
 }
@@ -42,14 +40,13 @@ export const dialogue = async (
 	client: { prompt: (message: string) => Promise<void> },
 	deadline: number,
 	{ item, sessions, script }: DialogueContext,
-): Promise<string> => {
+): Promise<Status> => {
 	if (item.prior_prompts && item.prior_prompts.length > 0) {
 		for (const prior of item.prior_prompts) {
 			await client.prompt(prior)
 		}
 		script?.match(sessions, false)
 	}
-	if (typeof item.prompt !== "string") throw new TypeError("invalid prompt")
 	await client.prompt(item.prompt)
 	if (script) {
 		for (;;) {
@@ -69,8 +66,8 @@ const runAgent = async (
 	context: DialogueContext,
 ): Promise<Outcome> => {
 	const { job, model, cap } = trial
-	const { item, script } = context
-	const maxTime = job.readOnly ? "3m" : (item.max_time ?? "20m")
+	const { script } = context
+	const maxTime = job.readOnly ? "3m" : timeLimit(job.case)
 	const cmd = current.command(
 		model,
 		gateway.socket,
@@ -99,10 +96,14 @@ const runAgent = async (
 }
 
 export type State = {
-	status: string
+	status: Status | "setup-failed"
 	cost: string | null
 	code: number | null
-	evidence: JsonObject
+	evidence: {
+		checks: Check[]
+		metrics: Partial<TrialMetrics>
+		interaction?: Script["evidence"]
+	}
 }
 export const launch = async (
 	trial: Trial,
@@ -111,7 +112,7 @@ export const launch = async (
 	{ gateway, settle }: { gateway: Broker; settle: (amount: string) => void },
 ): Promise<void> => {
 	const { models } = trial
-	const item: AgentCase = trial.job.case
+	const item = trial.job.case
 	const token = gateway.issue(trial.cap, models)
 	state.cost = null
 	state.status = "failed"

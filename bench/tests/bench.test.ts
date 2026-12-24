@@ -9,8 +9,8 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 
-import { schedule } from "../scripts/bench.ts"
 import { readJson, saveJson } from "../scripts/core.ts"
+import { schedule } from "../scripts/execute.ts"
 import { load, VERSION } from "../scripts/results/run-index.ts"
 import { Money } from "../scripts/spend/money.ts"
 import {
@@ -225,11 +225,19 @@ test("tool order is immaterial and both arms must opt into restrictions", () => 
 
 test("schedule is seeded, adjacent, balanced and separates read-only probes", () => {
 	const cases = Object.fromEntries(
-		Array.from({ length: 10 }, (_item, i) => [String(i), { id: String(i) }]),
+		Array.from({ length: 10 }, (_item, i) => [
+			String(i),
+			{ id: String(i), prompt: "task" },
+		]),
 	)
 	const jobs = (seed: number): ReturnType<typeof schedule> =>
 		schedule(
-			{ cases, routing: [{ id: "probe", query: "query" }], reps: 2, seed },
+			{
+				cases,
+				routing: [{ id: "probe", query: "query", should_load: true }],
+				reps: 2,
+				seed,
+			},
 			root,
 		)
 	const run = jobs(41)
@@ -252,6 +260,7 @@ test("schedule is seeded, adjacent, balanced and separates read-only probes", ()
 		expect(first.rep).toBe(second.rep)
 		expect(first.arm).not.toBe(second.arm)
 		expect(first.readOnly).toBe(first.case.id === "probe")
+		expect(first.case.prompt).toBe(first.readOnly ? "query" : "task")
 	}
 })
 

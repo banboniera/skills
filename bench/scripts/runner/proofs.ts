@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { errorMessage, isRecord } from "@oh-my-pi/pi-utils/type-guards"
+import { errorMessage } from "@oh-my-pi/pi-utils/type-guards"
 
 import { SAMPLES } from "../stats.ts"
-import { positiveProofs } from "../suite/suite.ts"
+import { positiveProofs } from "../suite/proofs.ts"
 import {
 	copyTree,
 	plainTree,
@@ -14,23 +14,13 @@ import {
 	suitePath,
 } from "./workspace.ts"
 
-import type { JsonObject } from "../core.ts"
+import type { Proof, SuiteCase, Workspace } from "../suite/cases.ts"
 import type { Snapshot } from "../suite/profiles.ts"
-import type { Check, Workspace } from "./workspace.ts"
+import type { Check } from "./workspace.ts"
 
-type Proof = {
-	overlay?: string
-	session?: string
-	fails?: string[]
-}
-type ProofCase = {
-	id: string
-	kind: string
-	unchanged?: boolean
-	expectations?: string[]
-	wrong: Proof[]
-} & Workspace &
-	JsonObject
+// Routing probes have neither proofs nor a sampled case kind.
+type Item = Partial<SuiteCase> & Pick<SuiteCase, "id">
+type ProofCase = Item & { reference: Proof; wrong: Proof[] }
 
 const proveState = async (
 	item: Workspace,
@@ -60,7 +50,7 @@ const proveState = async (
 const proofStates = function* (
 	item: ProofCase,
 ): Generator<[string, Proof, "accept" | "reject start" | "reject proof"]> {
-	if (item.unchanged === true || SAMPLES.includes(item.kind)) {
+	if (item.unchanged || SAMPLES.includes(item.kind ?? "")) {
 		yield ["start state", {}, item.unchanged ? "accept" : "reject start"]
 	}
 	for (const [label, proof] of positiveProofs(item)) {
@@ -73,11 +63,8 @@ const proofStates = function* (
 	}
 }
 
-const isProofCase = (item: Workspace & JsonObject): item is ProofCase =>
-	typeof item.id === "string" &&
-	typeof item.kind === "string" &&
-	Array.isArray(item.wrong) &&
-	item.wrong.every((entry) => isRecord(entry))
+const isProofCase = (item: Item): item is ProofCase =>
+	item.reference !== undefined && item.wrong !== undefined
 
 const checkAccepted = (
 	checks: Check[],
@@ -121,22 +108,20 @@ const proofChecks = async (
 }
 
 const prepareOnly = async (
-	item: Workspace & JsonObject,
+	item: Item,
 	suiteDir: string,
 	built: Snapshot,
 ): Promise<string[]> => {
 	if (!item.fixture && !item.setup) return []
-	if (typeof item.id !== "string") throw new TypeError("invalid trial id")
 	const result = await proofChecks(item, suiteDir, built, {})
 	return typeof result === "string" ? [`${item.id} preparation: ${result}`] : []
 }
 
 export const prove = async (
-	input: JsonObject,
+	item: Item,
 	suiteDir: string,
 	built: Snapshot,
 ): Promise<string[]> => {
-	const item: Workspace & JsonObject = input
 	if (!item.checks || item.checks.length === 0) {
 		return prepareOnly(item, suiteDir, built)
 	}

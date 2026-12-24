@@ -6,21 +6,12 @@ import { saveJson } from "../scripts/core.ts"
 import { runTrial } from "../scripts/runner/session.ts"
 import { Snapshot } from "../scripts/suite/profiles.ts"
 
-import type { JsonObject } from "../scripts/core.ts"
-import type { Trial } from "../scripts/runner/session.ts"
+import type { Trial } from "../scripts/runner/trial.ts"
+import type { SuiteCase } from "../scripts/suite/cases.ts"
 
-type ProofInput = {
-	overlay?: string
-	session?: string
-	fails?: string[]
-}
-export type FixtureCase = {
-	id: string
-	kind: string
-	checks: { name: string; run: string }[]
-	reference: ProofInput
-	wrong: ProofInput[]
-} & JsonObject
+export type FixtureCase = Partial<SuiteCase> &
+	Pick<SuiteCase, "id" | "prompt"> &
+	Required<Pick<SuiteCase, "checks" | "reference" | "wrong">>
 
 export const fixture = (
 	root: string,
@@ -40,6 +31,7 @@ export const fixture = (
 	const item: FixtureCase = {
 		id: "example",
 		kind: "target",
+		prompt: "fix it",
 		checks: [{ name: "fixed result", run: 'test "$(cat answer.txt)" = fixed' }],
 		reference: { overlay: "good" },
 		wrong: [{ overlay: "wrong" }],

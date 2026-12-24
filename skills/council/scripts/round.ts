@@ -55,7 +55,7 @@ const settle = async (
 			) {
 				throw error
 			}
-			// Job failures come back in their slot. A raised error is the bridge.
+			// Job failures come back in their slot, so a raised error means the bridge failed.
 			barrierFailed = true
 			const result = await handle.wait({ timeout: remaining() })
 			return { key, member, result, jobId: handle.id, barrierFailed }

@@ -6,6 +6,12 @@ export type JsonObject = Record<string, unknown>
 export const ARMS = ["baseline", "candidate"] as const
 export type Arm = (typeof ARMS)[number]
 
+// Trials save when the main agent received the skill; reports accept only
+// measured values for an installed skill.
+export const MEASURED_TIMINGS = ["timely", "late", "never", "partial"] as const
+export type Timing = (typeof MEASURED_TIMINGS)[number] | "unobserved" | "n/a"
+export type Via = "read" | "partial" | "invoked" | "autoload"
+
 // Both suite inputs and saved run indexes supply path components.
 export const isCaseId = (id: unknown): id is string =>
 	typeof id === "string" &&
@@ -14,15 +20,25 @@ export const isCaseId = (id: unknown): id is string =>
 	id !== ".." &&
 	!/[/\\\0\r\n]/u.test(id)
 
+export type RoutingLimits = {
+	max_miss_rate: number
+	max_false_load_rate: number
+}
+
 export type Contract = {
+	behavior: string
+	goal?: "quality" | "efficiency"
 	min_effect: number
 	max_cost_ratio: number
 	max_quality_loss?: number
 	usage_weights?: Record<string, number>
 	group_cost_limits?: Record<string, number>
 	calibration?: boolean
+	diagnostic?: "forced" | "disabled"
+	pilot?: string
+	bound?: "chernoff" | "bernstein"
 	cost_metric?: "tokens" | "seconds" | "usd"
-	routing?: string | JsonObject
+	routing?: "manual" | "removal" | RoutingLimits
 } & JsonObject
 
 const parseJson = (path: string, text: string): unknown => {

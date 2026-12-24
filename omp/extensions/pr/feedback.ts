@@ -1,6 +1,24 @@
-import type { Comment, PrData, Thread } from "../pr-resolve.ts"
 import type { Remote } from "./github.ts"
-import type { GhAuthor, GhComment, GhThread } from "./responses.ts"
+import type { GhComment, GhThread } from "./responses.ts"
+
+export type Comment = {
+	author: string
+	body: string
+}
+export type Thread = {
+	id: string
+	path: string
+	line: number | null
+	outdated: boolean
+	replyTo: number
+	comments: Comment[]
+}
+// The PR description is itself a comment by the PR author.
+export type Feedback = Comment & {
+	comments: Comment[]
+	reviews: Comment[]
+	threads: Thread[]
+}
 
 const THREAD_LINK_ITEM = /^- .*\/blob\/\w+\/(?<line>[^)#\s]+#L\d+)\).*\n?/gmu
 const ALT_TEXT = /\balt="(?<alt>[^"]*)"/u
@@ -82,85 +100,62 @@ const tidy = (text: string): string =>
 		.replaceAll(/\n{3,}/gu, "\n\n")
 		.trim()
 
-export const stripBotNoise = (body: string): string => {
+const stripBotNoise = (body: string): string => {
 	if (STATUS_ONLY.test(body)) return ""
 	const text = tidy(stripNoiseDetails(stripMarkup(body)))
 	return HEADER_ONLY.test(text) ? "" : text
 }
 
-type Cleaner = (comment: GhComment) => Comment
+const toComment = ({ author, body }: GhComment): Comment => ({
+	author: author?.login ?? "ghost",
+	body: author?.__typename === "Bot" ? stripBotNoise(body) : body,
+})
 
-// Resolve bot identities across all sources before cleaning any comment.
-const commentCleaner = ({ view, threads, authors }: Remote): Cleaner => {
-	const bots = new Set<string>()
-	const register = (author: GhAuthor | undefined): void => {
-		if (author?.login && (author.__typename === "Bot" || author.is_bot)) {
-			bots.add(author.login)
-		}
-	}
-	register(view.author)
-	for (const { comments } of threads) {
-		for (const { author } of comments.nodes) register(author)
-	}
-	for (const author of authors) register(author)
-
-	return ({ author, body }) => ({
-		author: author?.login ?? "ghost",
-		body: bots.has(author?.login ?? "")
-			? stripBotNoise(body ?? "")
-			: (body ?? ""),
-	})
-}
-
-const toThread = (thread: GhThread, clean: Cleaner): Thread => {
+const toThreads = (thread: GhThread): Thread[] => {
 	const [first] = thread.comments.nodes
-	if (!first) throw new Error("Missing initial review comment")
-	return {
-		comments: thread.comments.nodes.map(clean),
-		id: thread.id,
-		line: thread.line,
-		outdated: thread.isOutdated,
-		path: thread.path,
-		replyTo: first.databaseId,
-	}
+	if (!first) return []
+	return [
+		{
+			comments: thread.comments.nodes.map(toComment),
+			id: thread.id,
+			line: thread.line,
+			outdated: thread.isOutdated,
+			path: thread.path,
+			replyTo: first.databaseId,
+		},
+	]
 }
 
-const summaryCleaner = (
-	threads: Thread[],
-	clean: Cleaner,
-): ((items: GhComment[]) => Comment[]) => {
+// Bot summaries link findings that already appear as threads.
+const dropThreadLinks = (body: string, threadLines: Set<string>): string =>
+	body
+		.replace(THREAD_LINK_ITEM, (listItem, line: string) =>
+			threadLines.has(line) ? "" : listItem,
+		)
+		// File headings left with no items.
+		.replaceAll(/^\*\*`[^`\n]+`\*\*\n+(?=\*\*`|\s*$(?![\s\S]))/gmu, "")
+		.trim()
+
+export const prepareFeedback = ({
+	pullRequest,
+	comments,
+	reviews,
+}: Remote): Feedback => {
+	const threads = pullRequest.threads.flatMap(toThreads)
 	const threadLines = new Set(
 		threads.map(({ path, line }) => `${path}#L${String(line)}`),
 	)
-	return (items: GhComment[]): Comment[] =>
+	const summaries = (items: GhComment[]): Comment[] =>
 		items
 			.map((item) => {
-				const { author, body } = clean(item)
-				return {
-					author,
-					body: body
-						.replace(THREAD_LINK_ITEM, (listItem, line: string) =>
-							threadLines.has(line) ? "" : listItem,
-						)
-						// File headings left with no items.
-						.replaceAll(/^\*\*`[^`\n]+`\*\*\n+(?=\*\*`|\s*$(?![\s\S]))/gmu, "")
-						.trim(),
-				}
+				const { author, body } = toComment(item)
+				return { author, body: dropThreadLinks(body, threadLines) }
 			})
 			.filter(({ body }) => body)
-}
-
-export const prepareFeedback = (
-	remote: Remote,
-): Pick<PrData, "comments" | "reviews" | "threads" | "body"> => {
-	const { view } = remote
-	const clean = commentCleaner(remote)
-	const threads = remote.threads.map((thread) => toThread(thread, clean))
-	const summaries = summaryCleaner(threads, clean)
 	return {
-		body: clean(view).body,
-		comments: summaries(view.comments ?? []),
-		reviews: summaries(view.reviews ?? []),
+		...toComment(pullRequest),
+		comments: summaries(comments),
+		reviews: summaries(reviews),
 		threads,
 	}
 }

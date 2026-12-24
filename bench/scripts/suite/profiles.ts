@@ -10,7 +10,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 import { readJson } from "../core.ts"
-import { treeDigest } from "./suite.ts"
+import { treeDigest } from "./tree.ts"
 
 import type { Arm, JsonObject } from "../core.ts"
 

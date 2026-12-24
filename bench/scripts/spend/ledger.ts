@@ -12,7 +12,6 @@ import { openLedger } from "./schema.ts"
 import type { JsonObject } from "../core.ts"
 import type { Database } from "bun:sqlite"
 
-export { Freeze } from "./freeze.ts"
 const idBytes = 6
 type Balance = { budget: Money; settled: Money; reserved: Money; left: Money }
 type Charge = {
@@ -35,10 +34,8 @@ const defaultPath = (): string => {
 }
 
 export class Ledger {
-	public readonly path: string
 	private readonly db: Database
 	public constructor(path = defaultPath()) {
-		this.path = path
 		this.db = openLedger(path)
 	}
 
@@ -168,7 +165,7 @@ export class Ledger {
 		if (row.registered) {
 			throw new Error(`freeze ${id} already registered; use a fresh freeze`)
 		}
-		return Freeze.fromFields(id, row.digest, row.fields)
+		return new Freeze(id, row.digest, row.fields)
 	}
 
 	public register(
@@ -223,7 +220,7 @@ export class Ledger {
 		if (row.plan_id !== null && !inspect) {
 			throw new Error("confirmation batch has already been claimed")
 		}
-		return Freeze.fromFields(row.id, row.digest, row.fields, row.holdout)
+		return new Freeze(row.id, row.digest, row.fields, row.holdout)
 	}
 
 	public claim(

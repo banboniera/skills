@@ -9,11 +9,10 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 import type { Entry } from "./audit.ts"
 
-const script = fileURLToPath(new URL("audit.ts", import.meta.url))
+const script = Bun.fileURLToPath(new URL("audit.ts", import.meta.url))
 let agent: string, home: string, project: string, root: string
 
 beforeEach(() => {

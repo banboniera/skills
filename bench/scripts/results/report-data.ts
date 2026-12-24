@@ -1,9 +1,16 @@
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
+import { formatNumber } from "../bounds.ts"
 
-import { formatNumber } from "../stats.ts"
-
-import type { Arm, Contract, JsonObject } from "../core.ts"
+import type {
+	Arm,
+	Contract,
+	JsonObject,
+	RoutingLimits,
+	Timing,
+} from "../core.ts"
+import type { TrialResult } from "../runner/session.ts"
 import type { Pair, Summary } from "../stats.ts"
+import type { SuiteCase } from "../suite/cases.ts"
+import type { GradeSheet } from "./grade.ts"
 import type { RunIndex } from "./run-index.ts"
 
 // This gap also selects the separate-approval guidance in the report.
@@ -23,45 +30,15 @@ export type Metric = "cost" | "seconds" | "tokens"
 export type Resources = {
 	cost: string | null
 } & Record<Counter, number | null>
-export type Metrics = {
-	tokens?: Record<string, number | null>
-	tool_calls?: Record<string, number> | null
-	tool_errors?: number | null
-	models?: string[]
-	main_models?: string[]
-	worker_models?: unknown[]
-	workers?: {
-		unobserved: boolean
-		observed: number
-		deliveries: Record<string, string>
-	}
-	loads?: string[]
-	delivery?: { timing: string; via: string | null }
-	target_touched?: boolean
-}
-export type Result = {
-	cost?: string | null
-	seconds?: number | null
-	metrics?: Metrics
-	checks?: JsonObject[]
-	interaction?: JsonObject
-} & JsonObject
-export type PlannedCase = {
-	kind: string
-	family: string
-	capability?: string
-	incident?: { intervention?: string }
-	expectations?: string[]
-	checks?: { name: string }[]
-	required_workers?: Partial<Record<Arm, number>>
-} & JsonObject
-type RoutingLimits = {
-	max_miss_rate: number
-	max_false_load_rate: number
-} & JsonObject
+// Saved results and grades may be missing, interrupted or incomplete.
+export type Result = Partial<TrialResult>
+export type Metrics = NonNullable<Result["metrics"]>
+export type Grades = Partial<GradeSheet>
+export type PlannedCase = Partial<SuiteCase> &
+	Pick<SuiteCase, "kind" | "family">
 export type Trial = {
 	evidence: string
-	timing?: string | null
+	timing?: Timing | null
 	workers?: Record<string, string> | null
 	interaction?: JsonObject
 } & Resources
@@ -101,14 +78,16 @@ export type CostGroup = {
 	resources: Record<Arm, Resources>
 	cost_ratio: number | null
 }
+export type Selection =
+	"passed" | "blocked" | "incomplete" | "not tested" | "manual" | "removal"
 export type Measurements = {
 	model: string
-	split: string
+	split: RunIndex["split"]
 	reps: number
 	contract: Contract
 	unit: RunIndex["unit"]
 	installed: Record<Arm, boolean>
-	selection: string
+	selection: Selection
 	cost: "met" | "unknown" | "exceeded"
 	pairs: TaskPair[]
 	interventions: Record<string, string>
@@ -135,18 +114,12 @@ export type Report = {
 } & Measurements &
 	JsonObject
 
+export const costMetric = ({
+	cost_metric: metric = "usd",
+}: Contract): NonNullable<Contract["cost_metric"]> => metric
 export const limitsFor = ({ routing }: Contract): RoutingLimits => {
-	if (
-		!isRecord(routing) ||
-		typeof routing.max_miss_rate !== "number" ||
-		typeof routing.max_false_load_rate !== "number"
-	) {
-		throw new TypeError("Invalid routing limits")
-	}
-	return {
-		max_miss_rate: routing.max_miss_rate,
-		max_false_load_rate: routing.max_false_load_rate,
-	}
+	if (typeof routing !== "object") throw new TypeError("Invalid routing limits")
+	return routing
 }
 export const text = (value: unknown): string => {
 	if (Array.isArray(value)) return value.join(",")

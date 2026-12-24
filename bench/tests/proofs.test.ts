@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { saveJson } from "../scripts/core.ts"
-import { prove } from "../scripts/runner/session.ts"
+import { prove } from "../scripts/runner/proofs.ts"
 import { Snapshot } from "../scripts/suite/profiles.ts"
 import { load } from "../scripts/suite/suite.ts"
 import { command, devSuite } from "./fixture.ts"
@@ -46,6 +46,7 @@ describe.skipIf(!Bun.which("bwrap"))("proof calibration", () => {
 		item = {
 			id: "repair",
 			kind: "target",
+			prompt: "Repair status",
 			checks: [{ name: "fixed", run: "grep -qxE 'fixed|repaired' status" }],
 			reference: { overlay: "good" },
 			alternatives: [{ overlay: "other" }],

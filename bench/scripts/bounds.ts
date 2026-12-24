@@ -27,22 +27,22 @@ const chernoff = (mean: number, n: number, parts: number): number => {
 	return 2 * low - 1
 }
 
+export const boundMethod = ({
+	bound = "chernoff",
+}: Contract): NonNullable<Contract["bound"]> => bound
+
 // One-sided 95% bound, Bonferroni across the weighted strata.
 export const lowerBound = (
 	contract: Contract,
 	mean: number,
-	sample: number | { n: number; variance: number },
+	{ n, variance = 0 }: { n: number; variance?: number },
 	parts = 1,
 ): number => {
-	const n = typeof sample === "number" ? sample : sample.n
-	if ((contract.bound ?? "chernoff") === "chernoff") {
-		return chernoff(mean, n, parts)
-	}
+	if (boundMethod(contract) === "chernoff") return chernoff(mean, n, parts)
 	if (n <= 1) return -1
 	// Maurer & Pontil (2009), theorem 11 rescaled to [-1,1]. Keep the range
 	// correction even when all observed outcomes are identical.
 	const log = Math.log(2 * inverseAlpha * parts)
-	const variance = typeof sample === "number" ? 0 : sample.variance
 	const radius =
 		Math.sqrt((2 * variance * log) / n) +
 		(rangeCorrection * log) / (correctionDivisor * (n - 1))
@@ -56,17 +56,14 @@ export const qualityThreshold = (contract: Contract): number =>
 	contract.goal === "efficiency" ? qualityFloor(contract) : contract.min_effect
 
 // Smallest possible observed mean at zero variance, not a power estimate.
-export const requiredGain = (
-	contract: Contract,
-	families: number,
-): number | null => {
+export const requiredGain = (contract: Contract, n: number): number | null => {
 	const threshold = qualityThreshold(contract)
-	if (lowerBound(contract, 1, families) <= threshold) return null
+	if (lowerBound(contract, 1, { n }) <= threshold) return null
 	let low = threshold
 	let high = 1
 	for (let i = 0; i < mantissaBits; i++) {
 		const mid = (low + high) / 2
-		if (lowerBound(contract, mid, families) > threshold) high = mid
+		if (lowerBound(contract, mid, { n }) > threshold) high = mid
 		else low = mid
 	}
 	return high
@@ -74,10 +71,10 @@ export const requiredGain = (
 
 export const clearsFloor = (
 	contract: Contract,
-	count: number,
+	n: number,
 	parts: number,
 	mean: number,
-): boolean => lowerBound(contract, mean, count, parts) > qualityFloor(contract)
+): boolean => lowerBound(contract, mean, { n }, parts) > qualityFloor(contract)
 
 export const workloadFeasible = (
 	contract: Contract,
@@ -88,9 +85,9 @@ export const workloadFeasible = (
 	const parts = Object.keys(weights).length
 	let lower = 0
 	for (const [kind, weight] of Object.entries(weights)) {
-		const count = counts[kind]
-		if (count === undefined || !count) return false
-		lower += weight * lowerBound(contract, 1, count, parts)
+		const n = counts[kind]
+		if (n === undefined || !n) return false
+		lower += weight * lowerBound(contract, 1, { n }, parts)
 	}
 	return lower > qualityThreshold(contract)
 }

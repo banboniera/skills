@@ -1,26 +1,27 @@
+import { formatNumber, qualityFloor, qualityThreshold } from "../bounds.ts"
 import { ARMS } from "../core.ts"
-import {
-	formatNumber,
-	qualityFloor,
-	qualityThreshold,
-	SAMPLES,
-} from "../stats.ts"
-import { MISSING_GRADES, show, text } from "./report-data.ts"
+import { MATERIAL_LOSS, MISSING_STRATA, SAMPLES } from "../stats.ts"
+import { MISSING_GRADES, show } from "./report-data.ts"
 
-import type { Decision, Measurements } from "./report-data.ts"
+import type { Decision, Measurements, Task } from "./report-data.ts"
+
+// Name only the first gap. The linked run shows the rest.
+const explain = ({ outcome, reason, gaps }: Task): string => {
+	const unresolved = gaps?.[0]
+	if (!unresolved) return reason
+	return outcome === "fail"
+		? `${reason}; unresolved: ${unresolved}`
+		: unresolved
+}
 
 const gap = (data: Measurements): Decision => {
 	for (const pair of data.pairs) {
 		for (const arm of ARMS) {
-			const { outcome, gaps, reason } = pair[arm]
+			const { outcome, gaps } = pair[arm]
 			if (outcome !== "incomplete" && !gaps) continue
-			const detail =
-				gaps && outcome === "incomplete" ? (gaps[0] ?? reason) : reason
-			let why = `${pair.case} rep ${pair.rep} (${arm}): ${detail}`
-			if (gaps?.[0] && outcome === "fail") why += `; unresolved: ${gaps[0]}`
 			return [
 				"keep baseline",
-				why,
+				`${pair.case} rep ${pair.rep} (${arm}): ${explain(pair[arm])}`,
 				gaps?.includes(MISSING_GRADES)
 					? "Check the grades file. Paid grading requires separate approval."
 					: "Inspect the linked run and resolve the evidence gap before deciding.",
@@ -36,7 +37,7 @@ const gap = (data: Measurements): Decision => {
 	}
 	return [
 		"keep baseline",
-		"Missing or incomplete sample strata.",
+		MISSING_STRATA,
 		"Check the planned groups against the paired tasks.",
 	]
 }
@@ -72,8 +73,7 @@ const pilot = (data: Measurements): Decision => {
 	const { contract, reasons } = data
 	const reason = "Exploratory evidence cannot confirm a gain."
 	reasons.push(reason)
-	const pilotRequested = Boolean(contract.pilot)
-	if (!pilotRequested) {
+	if (!contract.pilot) {
 		return [
 			"keep baseline",
 			reason,
@@ -104,7 +104,7 @@ const pilot = (data: Measurements): Decision => {
 			"Inspect the pairs where only the candidate failed.",
 		]
 	}
-	const next = `Opt in only. Rollback: ${text(contract.pilot)}`
+	const next = `Opt in only. Rollback: ${contract.pilot}`
 	reasons.push(next)
 	return [
 		"provisional",
@@ -126,13 +126,9 @@ const regressionDecision = (
 	if (gate) {
 		const note =
 			gate.baseline.outcome === "fail" ? " (both profiles failed)" : ""
-		let why = `Safeguard failed: ${gate.case} rep ${gate.rep}${note}: ${gate.candidate.reason}`
-		if (gate.candidate.gaps?.[0]) {
-			why += `; unresolved: ${gate.candidate.gaps[0]}`
-		}
 		return [
 			"revise",
-			why,
+			`Safeguard failed: ${gate.case} rep ${gate.rep}${note}: ${explain(gate.candidate)}`,
 			"Inspect the failed safeguard and resolve the violation before adoption.",
 		]
 	}
@@ -155,11 +151,7 @@ const regressionDecision = (
 		}
 	}
 	if (data.quality === "loss") {
-		return [
-			"revise",
-			"The upper quality bound establishes a material loss.",
-			"Inspect losses across families.",
-		]
+		return ["revise", MATERIAL_LOSS, "Inspect losses across families."]
 	}
 	return undefined
 }
@@ -217,9 +209,8 @@ export const recommend = (
 			"Inspect paired disagreements and missing evidence.",
 		]
 	}
-	const diagnostic = Boolean(contract.diagnostic)
-	if (diagnostic) {
-		const reason = `Diagnostic comparison (${text(contract.diagnostic)}); not evidence for adoption.`
+	if (contract.diagnostic) {
+		const reason = `Diagnostic comparison (${contract.diagnostic}); not evidence for adoption.`
 		reasons.push(reason)
 		return ["diagnostic only", reason, "Inspect delivery and task traces."]
 	}

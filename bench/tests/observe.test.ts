@@ -14,6 +14,7 @@ import process from "node:process"
 import { observe } from "../scripts/runner/measurement.ts"
 
 import type { JsonObject } from "../scripts/core.ts"
+import type { Decision } from "../scripts/suite/cases.ts"
 
 let root: string, session: string, skill: string
 beforeEach(() => {
@@ -92,7 +93,7 @@ const record = (name: string, ...entries: JsonObject[]): string => {
 const sample = (
 	entries: JsonObject[],
 	installed = true,
-	decision: JsonObject = {},
+	decision: Decision = {},
 ): ReturnType<typeof observe> => {
 	record("main.jsonl", ...entries)
 	return observe(session, skill, decision, installed)
@@ -373,10 +374,10 @@ test("journal decimal precision survives floating point and scientific notation"
 
 test("worker loading another copy counts only as absent target contact", () => {
 	const other = join(session, "other/alpha/SKILL.md")
-	for (const [via, entries] of Object.entries({
-		read: [read(), result("r", other)],
-		autoload: [prompt(other), answer("Done.")],
-	})) {
+	for (const [via, entries] of [
+		["read", [read(), result("r", other)]],
+		["autoload", [prompt(other), answer("Done.")]],
+	] as const) {
 		record("main/child.jsonl", ...entries)
 		const absent = sample([task], false)
 		expect(absent.target_touched).toBe(true)

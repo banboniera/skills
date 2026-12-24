@@ -42,8 +42,8 @@ If a frame's line doesn't match the current file or
 without changing the checkout. If a URI targets the wrong repository, use Git in
 the relevant one.
 
-If no frames match this repository, mark the issue **Needs the user**. Don't
-guess a match.
+If no frames match this repository and the evidence doesn't show an external
+cause, mark the issue **Needs the user**. Don't guess a match.
 
 ## Classify every issue before fixing any
 

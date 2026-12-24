@@ -1,20 +1,34 @@
 import { trimLog } from "./logs.ts"
-import {
-	parseAuthors,
-	parseChecks,
-	parseThreads,
-	parseView,
-} from "./responses.ts"
+import { parseChecks, parseComments, parsePullRequest } from "./responses.ts"
 
-import type { Exec, FailedCheck, PrData, PrTarget } from "../pr-resolve.ts"
-import type { GhAuthor, GhCheck, GhView, ReviewData } from "./responses.ts"
+import type { GhCheck, GhComment, PullRequest } from "./responses.ts"
 
-type Checks = Pick<PrData, "failedChecks" | "pendingChecks">
+export type PrTarget = {
+	owner: string
+	repo: string
+	number: string
+}
+export type Exec = (
+	command: string,
+	args: string[],
+	timeoutMs?: number,
+) => Promise<{ stdout: string; stderr: string; code: number }>
 
-const THREADS_QUERY =
+export type FailedCheck = {
+	name: string
+	description: string
+	log: string
+}
+export type Checks = {
+	failedChecks: FailedCheck[]
+	pendingChecks: string[]
+}
+
+const PULL_REQUEST_QUERY =
 	"query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){pullRequest(number:$number)" +
-	"{reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId body author{login __typename}}}}}}}}"
+	"{title body baseRefName author{login __typename} reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId body author{login __typename}}}}}}}}"
 
+const CHECKOUT_TIMEOUT_MS = 300_000
 const ERROR_COMMAND_WORDS = 3
 const ERROR_OUTPUT_CHARS = 300
 
@@ -22,16 +36,15 @@ const NO_CHECKS = /no checks reported/iu
 const RUN_ID = /\/actions\/runs\/(?<id>\d+)/u
 const JOB_ID = /\/job\/(?<id>\d+)/u
 
-export const run = async (
+const runGh = async (
 	exec: Exec,
-	command: string,
 	args: string[],
 	timeoutMs?: number,
 ): Promise<string> => {
-	const result = await exec(command, args, timeoutMs)
+	const result = await exec("gh", args, timeoutMs)
 	if (result.code !== 0) {
 		throw new Error(
-			`${command} ${args.slice(0, ERROR_COMMAND_WORDS).join(" ")} failed: ${(result.stderr || result.stdout).trim().slice(0, ERROR_OUTPUT_CHARS)}`,
+			`gh ${args.slice(0, ERROR_COMMAND_WORDS).join(" ")} failed: ${(result.stderr || result.stdout).trim().slice(0, ERROR_OUTPUT_CHARS)}`,
 		)
 	}
 	return result.stdout
@@ -55,17 +68,17 @@ const graphqlArgs = (
 	`number=${target.number}`,
 ]
 
-// `gh pr view` omits account types. Read all GraphQL pages to identify earlier bots.
-const fetchAuthors = async (
+// `gh pr view` omits the account types needed to recognize bots.
+const fetchComments = async (
 	exec: Exec,
 	target: PrTarget,
 	connection: "comments" | "reviews",
-): Promise<GhAuthor[]> => {
+): Promise<GhComment[]> => {
 	const query =
 		"query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo)" +
-		`{pullRequest(number:$number){${connection}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{author{login __typename}}}}}}`
+		`{pullRequest(number:$number){${connection}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{body author{login __typename}}}}}}`
 	const args = graphqlArgs(target, query, "--paginate", "--slurp")
-	return parseAuthors(await run(exec, "gh", args), connection)
+	return parseComments(await runGh(exec, args), connection)
 }
 
 const fetchFailedCheck = async (
@@ -137,37 +150,30 @@ export const assertCleanTree = async (exec: Exec): Promise<void> => {
 	}
 }
 
-export type Remote = ReviewData & {
-	authors: GhAuthor[]
+export const checkout = async (exec: Exec, target: PrTarget): Promise<void> => {
+	await runGh(
+		exec,
+		["pr", "checkout", target.number, "-R", `${target.owner}/${target.repo}`],
+		CHECKOUT_TIMEOUT_MS,
+	)
+}
+
+export type Remote = {
+	pullRequest: PullRequest
+	comments: GhComment[]
+	reviews: GhComment[]
 	checks: Checks
-	view: GhView
 }
 
 export const fetchRemote = async (
 	exec: Exec,
 	target: PrTarget,
 ): Promise<Remote> => {
-	const repoArg = `${target.owner}/${target.repo}`
-	const [viewJson, threadJson, checks, commentAuthors, reviewAuthors] =
-		await Promise.all([
-			run(exec, "gh", [
-				"pr",
-				"view",
-				target.number,
-				"-R",
-				repoArg,
-				"--json",
-				"title,body,author,baseRefName,comments,reviews",
-			]),
-			run(exec, "gh", graphqlArgs(target, THREADS_QUERY)),
-			fetchChecks(exec, target),
-			fetchAuthors(exec, target, "comments"),
-			fetchAuthors(exec, target, "reviews"),
-		])
-	return {
-		authors: [...commentAuthors, ...reviewAuthors],
-		checks,
-		view: parseView(viewJson),
-		...parseThreads(threadJson),
-	}
+	const [json, comments, reviews, checks] = await Promise.all([
+		runGh(exec, graphqlArgs(target, PULL_REQUEST_QUERY)),
+		fetchComments(exec, target, "comments"),
+		fetchComments(exec, target, "reviews"),
+		fetchChecks(exec, target),
+	])
+	return { pullRequest: parsePullRequest(json), comments, reviews, checks }
 }

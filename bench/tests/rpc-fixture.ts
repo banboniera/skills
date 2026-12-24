@@ -3,7 +3,7 @@ export const RPC = String.raw`#!/usr/bin/env -S bun --no-install --no-env-file
 import { expect } from "bun:test"
 import { appendFileSync, existsSync } from "node:fs"
 
-const args = process.argv.slice(2)
+const args = Bun.argv.slice(2)
 expect(args[args.indexOf("--mode") + 1]).toBe("rpc")
 expect(args).toContain("--no-ui")
 expect(args[args.indexOf("--approval-mode") + 1]).toBe("yolo")

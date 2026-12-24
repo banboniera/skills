@@ -3,13 +3,11 @@ import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
-
 import { RPC } from "./rpc-fixture.ts"
 import { fixture, simulate } from "./trial-fixture.ts"
 
 import type { JsonObject } from "../scripts/core.ts"
-import type { Trial } from "../scripts/runner/session.ts"
+import type { Trial } from "../scripts/runner/trial.ts"
 
 export const rpcRoot = (): string => mkdtempSync(join(tmpdir(), "bench-rpc-"))
 
@@ -111,7 +109,6 @@ export const run = async (
 		job: {
 			case: {
 				...item,
-				prompt: "fix it",
 				interaction: rules,
 				max_time: mode === "timeout" ? "1s" : "1m",
 				checks: [{ name: "verified follow-up", run: check }],
@@ -134,19 +131,13 @@ export const run = async (
 		},
 		cost,
 	})
-	expect(out.status, readFileSync(join(path, "stderr.txt"), "utf8")).toBe(
-		status,
-	)
+	expect<string>(
+		out.status,
+		readFileSync(join(path, "stderr.txt"), "utf8"),
+	).toBe(status)
 	expect(settled).toStrictEqual(typeof cost === "string" ? [cost] : [])
 	expect(out.cost).toBe(typeof cost === "string" ? cost : null)
 	const { interaction, metrics, checks } = out
-	if (
-		!isRecord(interaction) ||
-		!isRecord(metrics) ||
-		!Array.isArray(checks) ||
-		!checks.every((entry) => isRecord(entry))
-	) {
-		throw new Error("malformed trial evidence")
-	}
+	if (!interaction) throw new Error("missing interaction evidence")
 	return { interaction, metrics, checks, exit: out.exit }
 }

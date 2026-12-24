@@ -1,10 +1,10 @@
-import { formatNumber } from "../stats.ts"
+import { formatNumber } from "../bounds.ts"
 import { limitsFor } from "./report-data.ts"
 import { PROBES } from "./run-index.ts"
-import { readTrial } from "./trials.ts"
+import { readTrial } from "./validity.ts"
 
 import type { Arm, Contract } from "../core.ts"
-import type { Probe, Route, Routing } from "./report-data.ts"
+import type { Probe, Route, Routing, Selection } from "./report-data.ts"
 import type { RunIndex } from "./run-index.ts"
 
 type Query = { id: string; expected: boolean; arm: Arm; rep: number }
@@ -76,7 +76,7 @@ export const selection = (
 	routes: Routing,
 	contract: Contract,
 	reasons: string[],
-): [string, string] => {
+): [Selection, string] => {
 	const { baseline, candidate } = routes
 	if (!candidate || !baseline) {
 		return [

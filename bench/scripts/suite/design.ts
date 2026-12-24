@@ -1,8 +1,8 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
+import { clearsFloor, requiredGain, workloadFeasible } from "../bounds.ts"
 import { fingerprint, readJson } from "../core.ts"
-import { clearsFloor, requiredGain, workloadFeasible } from "../stats.ts"
-import { designProblems } from "./suite.ts"
+import { designProblems } from "./contracts.ts"
 
 import type { Contract, JsonObject } from "../core.ts"
 import type { Suite } from "./suite.ts"

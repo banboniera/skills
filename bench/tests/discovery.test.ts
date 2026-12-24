@@ -3,11 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
 import { parseDiscovery } from "../scripts/runner/preflight.ts"
 
-const script = fileURLToPath(
+const script = Bun.fileURLToPath(
 	new URL("../scripts/runner/discovery.ts", import.meta.url),
 )
 const model = "vendor/main"

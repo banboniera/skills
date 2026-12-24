@@ -8,6 +8,7 @@ import {
 	names,
 	objects,
 	positive,
+	rejectUnknown,
 	suitePath,
 	text,
 } from "./fields.ts"
@@ -15,30 +16,8 @@ import { problems as interactionProblems } from "./interaction.ts"
 import { proofs } from "./proofs.ts"
 import { probeProblems } from "./routing.ts"
 
-import type { Arm, Contract, JsonObject } from "../core.ts"
-
-export { designProblems } from "./contracts.ts"
-export { positiveProofs } from "./proofs.ts"
-export { routingProblems } from "./routing.ts"
-export { treeDigest, developmentDigest } from "./tree.ts"
-
-export type SuiteItem = {
-	id: string
-	author?: { agent: string; model: string }
-} & JsonObject
-
-export type SuiteCase = {
-	kind: string
-	family: string
-	prompt: string
-	checks?: JsonObject[]
-	required_workers?: Partial<Record<Arm, number>>
-} & SuiteItem
-
-export type SuiteProbe = {
-	query: string
-	should_load: boolean
-} & SuiteItem
+import type { Contract, JsonObject } from "../core.ts"
+import type { SuiteCase, SuiteProbe } from "./cases.ts"
 
 export type Suite = {
 	cases: SuiteCase[]
@@ -241,8 +220,7 @@ const provenance = (
 	}
 }
 
-export const problems: (data: JsonObject) => string[] = (data: unknown) => {
-	if (!isRecord(data)) return ["suite must be an object"]
+export const problems = (data: JsonObject): string[] => {
 	const { contract, routing = [] } = data
 	const confirm = data.confirm === true
 	const calibration = isRecord(contract) && contract.calibration === true
@@ -254,11 +232,7 @@ export const problems: (data: JsonObject) => string[] = (data: unknown) => {
 		}
 	}
 	const errors = designProblems(data, selected, confirm)
-	const extra = Object.keys(data).filter((key) => !suiteFields.has(key))
-	if (extra.length > 0) {
-		extra.sort()
-		errors.push(`unknown suite fields: ${JSON.stringify(extra)}`)
-	}
+	rejectUnknown(errors, Object.keys(data), suiteFields, "unknown suite fields:")
 	new Fields(errors, data).optional(
 		"confirm",
 		(value) => typeof value === "boolean",
@@ -272,19 +246,19 @@ export const problems: (data: JsonObject) => string[] = (data: unknown) => {
 	return errors
 }
 
-const assertSuite: (data: JsonObject, path: string) => asserts data is Suite = (
-	data,
-	path,
-) => {
+export const assertSuite: (
+	data: JsonObject,
+	prefix?: string,
+) => asserts data is Suite = (data, prefix = "") => {
 	const errors = problems(data)
 	if (errors.length > 0) {
-		throw new Error(errors.map((error) => `${path}: ${error}`).join("\n"))
+		throw new Error(errors.map((error) => prefix + error).join("\n"))
 	}
 }
 
 export const load = (path: string): Suite => {
 	const data = readJson(path)
-	assertSuite(data, path)
+	assertSuite(data, `${path}: `)
 	return data
 }
 

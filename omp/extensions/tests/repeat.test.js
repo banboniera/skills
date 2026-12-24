@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { install } from "../repeat.ts"
+import repeat from "../repeat.ts"
 
 const session = () => {
 	const events = new Map()
@@ -8,10 +8,12 @@ const session = () => {
 	const prompts = []
 	/** @type {string[]} */
 	const notices = []
+	let idle = true
 	const ctx = {
 		agent: { kind: "main" },
-		isIdle: () => true,
-		sessionManager: { getSessionId: () => "main" },
+		isIdle: () => idle,
+		// After /clear or /fresh, this ID differs from the one in stop events.
+		sessionManager: { getSessionId: () => "transcript" },
 		ui: {
 			/** @param {string} message */
 			notify(message) {
@@ -19,7 +21,7 @@ const session = () => {
 			},
 		},
 	}
-	install({
+	repeat({
 		on: (name, handler) => events.set(name, handler),
 		registerCommand: (name, command) => events.set(name, command.handler),
 		sendUserMessage: async (prompt) => {
@@ -39,6 +41,11 @@ const session = () => {
 		/** @param {string} args */
 		start: async (args) => emit("repeat", args),
 		/** @param {string} text */
+		steer(text) {
+			idle = false
+			emit("input", { text })
+		},
+		/** @param {string} text */
 		stop(text, stopReason = "stop") {
 			return emit("session_stop", {
 				last_assistant_message: {
@@ -46,7 +53,7 @@ const session = () => {
 					role: "assistant",
 					stopReason,
 				},
-				session_id: "main",
+				session_id: "provider",
 				signal: new AbortController().signal,
 			})
 		},
@@ -104,7 +111,7 @@ describe("/repeat [N] instruction", () => {
 		const run = session()
 		await run.start("3 Fix the failing tests")
 		const next = run.stop("Pass 1/3 unmet: two tests failed")
-		const summary = run.emit("session.compacting", { sessionId: "main" })
+		const summary = run.emit("session.compacting", { sessionId: "provider" })
 		expect(summary.context).toContain(next.reason)
 	})
 })
@@ -134,11 +141,11 @@ describe("/repeat convergence", () => {
 		const review = run.stop("Removed two wrappers. All checks passed.")
 		expect(review.decision).toBe("block")
 		expect(review.reason).toMatch(readOnly)
-		expect(run.emit("session.compacting", { sessionId: "main" })).toStrictEqual(
-			{
-				context: [review.reason],
-			},
-		)
+		expect(
+			run.emit("session.compacting", { sessionId: "provider" }),
+		).toStrictEqual({
+			context: [review.reason],
+		})
 		const next = run.stop("Pass 1/2 unmet: simplified two call sites")
 		expect(next.reason).toContain("Pass 2/2")
 		expect(run.stop("Pass 2/2 done: no worthwhile changes")).toBeUndefined()
@@ -171,6 +178,74 @@ describe("/repeat convergence", () => {
 		})
 		expect(run.stop("Pass 1/1 done: merged duplicate parsers")).toBeUndefined()
 		expect(run.notices).toHaveLength(1)
+	})
+})
+
+describe("/repeat steering", () => {
+	it("continues after coordination and scope updates during a pass", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.steer("Coordinate changes with the other sessions.")
+		run.steer("Include the lexer if needed.")
+		const next = run.stop("Pass 1/3 unmet: simplified parsing; review remains")
+		expect(next.decision).toBe("block")
+		expect(next.reason).toContain("simplify the parser")
+		expect(next.reason).toContain("Pass 2/3")
+		expect(run.stop("Pass 2/3 done: no worthwhile changes")).toBeUndefined()
+	})
+
+	it("retains edits across steering and resets verdict recovery next pass", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.emit("tool_result", { input: {}, isError: false, toolName: "edit" })
+		run.steer("Use the existing test suite.")
+		expect(run.stop("Pass 1/3 done: tests pass").reason).toContain("Pass 2/3")
+		expect(run.stop("No more improvements.").reason).toMatch(readOnly)
+		expect(run.stop("Pass 2/3 done: full review was clean")).toBeUndefined()
+	})
+
+	it.each(["stop", "Please stop repeating.", "cancel", "abort"])(
+		"honors '%s' even if a pending verdict asks for another pass",
+		async (text) => {
+			const run = session()
+			await run.start("3 Fix failures")
+			run.steer(text)
+			expect(run.stop("Pass 1/3 unmet: one failure")).toBeUndefined()
+		},
+	)
+
+	it("does not demand a verdict after the user switches tasks", async () => {
+		const run = session()
+		await run.start("3 Fix failures")
+		run.steer("Instead, explain the configuration.")
+		expect(run.stop("The configuration sets the timeout.")).toBeUndefined()
+		expect(run.stop("Pass 1/3 unmet: old result")).toBeUndefined()
+	})
+
+	it("continues after steering while idle awaiting a background job", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.emit("agent_end", { awaitingAsyncWork: true, willContinue: true })
+		run.emit("input", { text: "Coordinate with the other sessions." })
+		run.emit("agent_start", {})
+		const next = run.stop("Pass 1/3 unmet: verified the first simplification")
+		expect(next.reason).toContain("Pass 2/3")
+	})
+
+	it("does not resume after a paused job ends without waking the agent", async () => {
+		const run = session()
+		await run.start("3 simplify the parser")
+		run.emit("agent_end", { awaitingAsyncWork: true, willContinue: true })
+		run.emit("agent_end", {})
+		run.emit("input", { text: "Explain the configuration." })
+		expect(run.stop("Pass 1/3 unmet: old result")).toBeUndefined()
+	})
+
+	it("does not resume interrupted work on the next idle input", async () => {
+		const run = session()
+		await run.start("3 Fix failures")
+		run.emit("input", { text: "Explain the configuration." })
+		expect(run.stop("Pass 1/3 unmet: old result")).toBeUndefined()
 	})
 })
 
@@ -213,7 +288,6 @@ describe("/repeat boundaries", () => {
 	})
 
 	it.each([
-		"input",
 		"session_clear",
 		"session_switch",
 		"session_branch",

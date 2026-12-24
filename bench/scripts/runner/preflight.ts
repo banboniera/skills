@@ -1,6 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
@@ -129,8 +128,8 @@ export const preflight = async (
 	}
 	const current = await prepare("trial", false)
 	const skill = built.installed ? built.skillFile(current.agent) : null
-	const script = fileURLToPath(new URL("discovery.ts", import.meta.url))
-	const modules = fileURLToPath(
+	const script = Bun.fileURLToPath(new URL("discovery.ts", import.meta.url))
+	const modules = Bun.fileURLToPath(
 		new URL("../../../node_modules", import.meta.url),
 	)
 	const view = current.view()

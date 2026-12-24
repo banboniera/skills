@@ -2,17 +2,23 @@ import { expect, test } from "bun:test"
 
 import {
 	clearsFloor,
-	evaluate,
 	requiredGain,
 	workloadFeasible,
-} from "../scripts/stats.ts"
-import { designProblems, problems } from "../scripts/suite/suite.ts"
+} from "../scripts/bounds.ts"
+import { evaluate } from "../scripts/stats.ts"
+import { designProblems } from "../scripts/suite/contracts.ts"
+import { problems } from "../scripts/suite/suite.ts"
 
-import type { JsonObject } from "../scripts/core.ts"
+import type { Contract, JsonObject } from "../scripts/core.ts"
 import type { Pair } from "../scripts/stats.ts"
 
-const quality = { min_effect: 0.2, max_cost_ratio: 1.5 }
-const efficiency = {
+const quality: Contract = {
+	behavior: "build",
+	min_effect: 0.2,
+	max_cost_ratio: 1.5,
+}
+const efficiency: Contract = {
+	behavior: "build",
 	goal: "efficiency",
 	min_effect: 0,
 	max_quality_loss: 0.2,
@@ -58,7 +64,11 @@ test("uses a loss limit independent of gain", () => {
 })
 
 test("keeps a nonzero variance bound on sparse losses and ties", () => {
-	const contract = { ...quality, bound: "bernstein", max_quality_loss: 0.1 }
+	const contract: Contract = {
+		...quality,
+		bound: "bernstein",
+		max_quality_loss: 0.1,
+	}
 	const ties = byIndex(250, (i) => pair(i))
 	const few = evaluate(ties.slice(0, 1), contract)
 	expect([few.lower, few.upper]).toStrictEqual([-1, 1])
@@ -80,7 +90,7 @@ test("keeps a nonzero variance bound on sparse losses and ties", () => {
 test("maintains one-sided coverage on known binomial distributions", () => {
 	// Sampling could miss rare losses and the extremes.
 	const n = 100
-	const contract = { ...quality, bound: "bernstein" }
+	const contract: Contract = { ...quality, bound: "bernstein" }
 	const boundsFor = (high: number): { lower: number; upper: number }[] =>
 		byIndex(n + 1, (successes) => {
 			const pairs = byIndex(n, (i) =>
@@ -120,7 +130,7 @@ test("maintains one-sided coverage on known binomial distributions", () => {
 })
 
 test("uses the optimistic Bernstein bound rather than Chernoff for feasibility", () => {
-	const contract = { ...quality, bound: "bernstein" }
+	const contract: Contract = { ...quality, bound: "bernstein" }
 	expect(requiredGain(contract, 8)).toBeNull()
 	const gain = requiredGain(contract, 100)
 	expect(gain).toBeGreaterThan(0.35)
@@ -345,7 +355,11 @@ test("predicts bound feasibility, not power", () => {
 })
 
 test("still reports an efficiency gain smaller than the loss tolerance as improvement", () => {
-	const contract = { ...efficiency, max_quality_loss: 0.05, bound: "bernstein" }
+	const contract: Contract = {
+		...efficiency,
+		max_quality_loss: 0.05,
+		bound: "bernstein",
+	}
 	const pairs = byIndex(6000, (i) => pair(i, i < 180 ? "fail" : "pass"))
 	const data = evaluate(pairs, contract)
 	expect(data.lower).toBeGreaterThan(0.02)

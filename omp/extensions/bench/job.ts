@@ -18,17 +18,10 @@ import type { ExtensionAsyncJobRunContext } from "@oh-my-pi/pi-coding-agent"
 
 const CONCURRENCY = 8
 
-export type PaidOperation = { approval: string } & (
-	| { name: "run"; args: string[] }
-	| {
-			name: "grade" | "calibrate"
-			target: string
-			panel: Panel
-			models: string[]
-	  }
-)
 export type Operation =
-	{ name: "inspect" | "compare"; args: string[] } | PaidOperation
+	| { name: "inspect" | "compare" | "run"; args: string[] }
+	| { name: "calibrate"; target: string; panel: Panel; models: string[] }
+	| { name: "grade"; target: string; panel: Panel }
 
 const answers = async (
 	panel: Panel,

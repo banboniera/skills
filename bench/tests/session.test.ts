@@ -11,12 +11,13 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { preflight, prove } from "../scripts/runner/session.ts"
+import { preflight } from "../scripts/runner/preflight.ts"
+import { prove } from "../scripts/runner/proofs.ts"
 import { Ledger } from "../scripts/spend/ledger.ts"
 import { RPC } from "./rpc-fixture.ts"
 import { fixture, simulate, withLauncher } from "./trial-fixture.ts"
 
-import type { Trial } from "../scripts/runner/session.ts"
+import type { Trial } from "../scripts/runner/trial.ts"
 import type { Snapshot } from "../scripts/suite/profiles.ts"
 import type { FixtureCase } from "./trial-fixture.ts"
 
@@ -96,7 +97,7 @@ describe.skipIf(!Bun.which("bwrap"))("trial isolation", () => {
 	it("preflight checks the trial and read-only routing roster with zero-cost grants", async () => {
 		const launcher = String.raw`#!/usr/bin/env -S bun --no-install --no-env-file
 import { expect } from "bun:test"
-const args = process.argv.slice(2)
+const args = Bun.argv.slice(2)
 const session = args[args.indexOf("--session-dir")+1]
 console.log("diagnostic")
 console.log('{"type":"ready","protocolVersion":1}')
@@ -171,7 +172,6 @@ console.log(JSON.stringify({type:"response",command:"get_state",id:"state",succe
 	})
 
 	it("a settlement error removes the token without retrying as zero", async () => {
-		item.prompt = "fix it"
 		const launcher =
 			RPC +
 			String.raw`
@@ -196,7 +196,6 @@ for await (const request of prompts()) {
 	})
 
 	it("a completed turn without assistant model evidence is not a successful trial", async () => {
-		item.prompt = "fix it"
 		const launcher =
 			RPC +
 			String.raw`
@@ -222,7 +221,6 @@ for await (const request of prompts()) {
 	})
 
 	it("a passing profile check cannot rescue a truncated main journal", async () => {
-		item.prompt = "fix it"
 		firstCheck.run = 'test -s "$TRIAL_SESSION/main.jsonl"'
 		const launcher =
 			RPC +
@@ -280,7 +278,6 @@ expect(i).toBe(2)
 `
 		Object.assign(item, {
 			prior_prompts: ["prior turn"],
-			prompt: "fix it",
 			setup: "test -r dir/AGENTS.md",
 		})
 		const current = trial()
@@ -298,9 +295,7 @@ expect(i).toBe(2)
 			const read = (file: string): string =>
 				readFileSync(join(current.job.path, file), "utf8")
 			expect(result.status, read("stderr.txt")).toBe("done")
-			expect(result.checks).toStrictEqual([
-				expect.objectContaining({ passed: true }),
-			])
+			expect(result.checks).toMatchObject([{ passed: true }])
 			expect(result.cost).toBe("0.12")
 			expect(db.status(plan).settled).toBe("0.12")
 			expect(read("final.md")).toBe("Fixed.")

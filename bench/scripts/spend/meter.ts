@@ -20,7 +20,6 @@ import type { HostOptions } from "./host.ts"
 import type { Money } from "./money.ts"
 import type { Admission } from "./request.ts"
 
-export { Grant, priceOf, streamCost } from "./grant.ts"
 const tokenBytes = 32
 const socketMode = 0o600
 const SERVER_ERROR = 500

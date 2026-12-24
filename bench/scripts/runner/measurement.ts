@@ -3,13 +3,13 @@ import { basename, dirname, join, relative } from "node:path"
 import { Observation } from "./observation.ts"
 import { mainFiles } from "./observe.ts"
 
-import type { JsonObject } from "../core.ts"
+import type { Decision } from "../suite/cases.ts"
 import type { Measurement, Workers } from "./observation.ts"
 
 export const observe = (
 	sessionDir: string,
 	skillFile: string | null,
-	decision: JsonObject,
+	decision: Decision,
 	installed: boolean,
 ): Measurement => {
 	const main = new Observation(skillFile, decision, installed)
@@ -36,11 +36,9 @@ export const observe = (
 			main.absorb(child)
 			if (child.incomplete) workers.unobserved = true
 			else workers.observed++
-			const via =
-				child.delivery?.via ??
-				child.contact ??
-				(child.partial ? "partial" : null)
-			if (via) workers.deliveries[relative(sessionDir, file)] = via
+			if (child.exposure) {
+				workers.deliveries[relative(sessionDir, file)] = child.exposure.via
+			}
 			children(file, child.tasks)
 		}
 		if (observed < tasks) workers.unobserved = true

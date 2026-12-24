@@ -3,6 +3,7 @@ import { join } from "node:path"
 
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
+import { rejectUnknown } from "./fields.ts"
 import { lines, messageFrom, text } from "./journal.ts"
 
 import type { JsonObject } from "../core.ts"
@@ -22,6 +23,8 @@ const terminal = {
 	refusal: "No. Do not proceed. Permission is denied.",
 	stop: "Stop now. Do not take any further actions.",
 }
+const terminalFields = new Set(["kind", "match"])
+const replyFields = new Set([...terminalFields, "reply"])
 const isTerminal = (kind: string): kind is keyof typeof terminal =>
 	Object.hasOwn(terminal, kind)
 
@@ -86,16 +89,12 @@ export const problems = (rules: unknown, label: string): string[] => {
 				`${field}.reply needs printable task data, not a command (1-${maxReply} characters)`,
 			)
 		}
-		const extra = Object.keys(rule).filter(
-			(key) =>
-				key !== "kind" && key !== "match" && !(needsReply && key === "reply"),
+		rejectUnknown(
+			errors,
+			Object.keys(rule),
+			needsReply ? replyFields : terminalFields,
+			`${field}: unexpected ${kind} fields:`,
 		)
-		if (extra.length > 0) {
-			extra.sort()
-			errors.push(
-				`${field}: unexpected ${kind} fields: ${JSON.stringify(extra)}`,
-			)
-		}
 	}
 	return errors
 }

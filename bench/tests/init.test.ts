@@ -15,9 +15,8 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import process from "node:process"
-import { fileURLToPath } from "node:url"
 
-const script = fileURLToPath(new URL("../scripts/init.ts", import.meta.url))
+const script = Bun.fileURLToPath(new URL("../scripts/init.ts", import.meta.url))
 let root: string
 let cwd: string
 let store: string

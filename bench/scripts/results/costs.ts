@@ -1,9 +1,10 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
+import { formatNumber } from "../bounds.ts"
 import { ARMS } from "../core.ts"
 import { Money } from "../spend/money.ts"
-import { formatNumber, SAMPLES } from "../stats.ts"
-import { COUNTERS } from "./report-data.ts"
+import { SAMPLES } from "../stats.ts"
+import { costMetric, COUNTERS } from "./report-data.ts"
 
 import type { Arm, Contract } from "../core.ts"
 import type {
@@ -30,19 +31,19 @@ const sum = (values: Iterable<number | null | undefined>): number | null => {
 
 export const resources = (result: Result, metrics: Metrics): Resources => {
 	// The gateway settles actual spend. Journal price estimates are not a substitute.
-	const tokens = metrics.tokens ?? {}
+	const { tokens } = metrics
 	const calls = isRecord(metrics.tool_calls) ? metrics.tool_calls : null
 	return {
 		cost: result.cost ?? null,
 		seconds: result.seconds ?? null,
 		tokens: sum([
-			tokens.input,
-			tokens.output,
-			tokens.cacheRead,
-			tokens.cacheWrite,
+			tokens?.input,
+			tokens?.output,
+			tokens?.cacheRead,
+			tokens?.cacheWrite,
 		]),
-		cache_read: tokens.cacheRead ?? null,
-		cache_write: tokens.cacheWrite ?? null,
+		cache_read: tokens?.cacheRead ?? null,
+		cache_write: tokens?.cacheWrite ?? null,
 		tool_calls: calls ? sum(Object.values(calls)) : null,
 		tool_errors: metrics.tool_errors ?? null,
 		asks: calls ? (calls.ask ?? 0) : null,
@@ -164,7 +165,7 @@ export const costs = (
 	contract: Contract,
 	reasons: string[],
 ): Costs => {
-	const metric = contract.cost_metric ?? "usd"
+	const metric = costMetric(contract)
 	const key: Metric = metric === "usd" ? "cost" : metric
 	const overall = rawCosts(pairs, key)
 	const costRatio = contract.usage_weights

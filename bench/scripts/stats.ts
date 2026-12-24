@@ -9,16 +9,12 @@ import { ARMS } from "./core.ts"
 
 import type { Arm, Contract } from "./core.ts"
 
-export {
-	clearsFloor,
-	formatNumber,
-	qualityFloor,
-	qualityThreshold,
-	requiredGain,
-	workloadFeasible,
-} from "./bounds.ts"
-
 export const SAMPLES: readonly string[] = ["target", "adjacent", "ordinary"]
+
+// The report lists a reason only once, even if it also explains the decision.
+export const MISSING_STRATA = "Missing or incomplete sample strata."
+export const MATERIAL_LOSS =
+	"The upper quality bound establishes a material loss."
 
 type Outcome = "incomplete" | "pass" | "fail"
 type Observation = {
@@ -38,6 +34,8 @@ type Counts = {
 	incomplete: number
 }
 type Rates = Record<Arm, number | null>
+type Evidence =
+	"invalid" | "improved" | "regressed" | "equivalent" | "inconclusive"
 type Estimate = {
 	mean: number | null
 	lower: number | null
@@ -49,17 +47,17 @@ type Slice = {
 	family_counts: Record<string, Counts>
 	variance: number | null
 	all_reps: Rates
-	evidence: string
+	evidence: Evidence
 } & Estimate
 export type Summary = {
 	slices: Record<string, Slice>
-	evidence: string
+	evidence: Evidence
 	quality: "loss" | "met" | "incomplete" | "uncertain"
 	safeguards: "passed" | "blocked" | "incomplete"
 	reasons: string[]
 } & Estimate
 
-const evidence = (contract: Contract, { lower, upper }: Estimate): string => {
+const evidence = (contract: Contract, { lower, upper }: Estimate): Evidence => {
 	if (lower === null || upper === null) return "invalid"
 	const benefit = contract.min_effect
 	const floor = qualityFloor(contract)
@@ -258,10 +256,10 @@ export const evaluate = (pairs: Pair[], contract: Contract): Summary => {
 	const threshold = qualityThreshold(contract)
 	let quality: Summary["quality"] = "incomplete"
 	if (lower === null || upper === null) {
-		reasons.push("Missing or incomplete sample strata.")
+		reasons.push(MISSING_STRATA)
 	} else if (upper < qualityFloor(contract)) {
 		quality = "loss"
-		reasons.push("The upper quality bound establishes a material loss.")
+		reasons.push(MATERIAL_LOSS)
 	} else if (lower > threshold) quality = "met"
 	else {
 		quality = "uncertain"

@@ -1,6 +1,3 @@
-import { createReadStream } from "node:fs"
-import { createGunzip } from "node:zlib"
-
 export type Fields = Record<string, unknown>
 export type Row = Fields & { type: string }
 export type Counts = Record<string, number>
@@ -50,13 +47,17 @@ const newline = 10
 export const sourceId = (path: string): string =>
 	Bun.SHA256.hash(path, "hex").slice(0, sourceIdLength)
 
-export const journalError = (error: unknown): boolean =>
-	Error.isError(error) &&
-	"code" in error &&
-	typeof error.code === "string" &&
-	/^(?:E[A-Z]+|Z_.*)$/u.test(error.code)
+class CorruptArchiveError extends Error {
+	public override readonly name = "CorruptArchiveError"
+}
 
-// Include the original line terminator in the digest. Do not silently replace invalid UTF-8.
+export const journalError = (error: unknown): boolean =>
+	error instanceof CorruptArchiveError ||
+	(Error.isError(error) &&
+		"code" in error &&
+		typeof error.code === "string" &&
+		/^E[A-Z]+$/u.test(error.code))
+
 const decoder = new TextDecoder("utf-8", { fatal: true })
 const isRow = (value: unknown): value is Row =>
 	isObject(value) && typeof value.type === "string"
@@ -76,22 +77,23 @@ export const decode = (raw: Uint8Array): Row | undefined => {
 	return undefined
 }
 
+// Yield original line terminators: worker entry identities hash the raw bytes.
 export const lines = async function* (
 	path: string,
 ): AsyncGenerator<Buffer, void> {
-	const input = createReadStream(path)
-	const unzip = path.endsWith(".gz") ? createGunzip() : undefined
-	if (unzip) {
-		input
-			.on("error", (error) => {
-				unzip.destroy(error)
-			})
-			.pipe(unzip)
-	}
+	const gzip = path.endsWith(".gz")
+	const input = Bun.file(path).stream()
+	const chunks = gzip
+		? input.pipeThrough(new DecompressionStream("gzip"))
+		: input
 	const fragments: Buffer[] = []
 	try {
-		const chunks: AsyncIterable<Buffer> = unzip ?? input
-		for await (const bytes of chunks) {
+		for await (const chunk of chunks) {
+			const bytes = Buffer.from(
+				chunk.buffer,
+				chunk.byteOffset,
+				chunk.byteLength,
+			)
 			let start = 0
 			for (
 				let end = bytes.indexOf(newline);
@@ -109,8 +111,11 @@ export const lines = async function* (
 			if (start < bytes.length) fragments.push(bytes.subarray(start))
 		}
 		if (fragments.length > 0) yield Buffer.concat(fragments)
-	} finally {
-		input.destroy()
-		unzip?.destroy()
+	} catch (error) {
+		// DecompressionStream reports corrupt data as a TypeError without a code.
+		if (gzip && error instanceof TypeError) {
+			throw new CorruptArchiveError("corrupt gzip journal", { cause: error })
+		}
+		throw error
 	}
 }

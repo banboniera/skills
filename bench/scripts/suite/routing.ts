@@ -1,6 +1,13 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
-import { Fields, objects, rate, suitePath, text } from "./fields.ts"
+import {
+	Fields,
+	objects,
+	rate,
+	rejectUnknown,
+	suitePath,
+	text,
+} from "./fields.ts"
 
 import type { JsonObject } from "../core.ts"
 
@@ -13,6 +20,13 @@ const probeFields = new Set([
 	"origin",
 	"author",
 ])
+/**
+ * Source of a `u`-mode pattern that matches a skill name as a whole word.
+ * Probe validation and judge blinding must recognize the same mentions.
+ */
+export const wholeName = (name: string): string =>
+	`(?<![\\p{L}\\p{N}_-])${RegExp.escape(name)}(?![\\p{L}\\p{N}_-])`
+
 export const routingContractProblems = (
 	skill: unknown,
 	contract: JsonObject,
@@ -37,9 +51,7 @@ const validateProbes = (
 	queries: unknown,
 	name: string | null,
 ): void => {
-	const named = name
-		? new RegExp(`(?<![\\p{L}\\p{N}_-])${name}(?![\\p{L}\\p{N}_-])`, "iu")
-		: null
+	const named = name ? new RegExp(name, "iu") : null
 	const expected = new Set<boolean>()
 	const ids = new Set<string>()
 	for (const [label, query] of objects(errors, queries, "routing")) {
@@ -50,13 +62,12 @@ const validateProbes = (
 		if (typeof query.should_load === "boolean") {
 			expected.add(query.should_load)
 		} else errors.push(`${label}.should_load must be a boolean`)
-		const extra = Object.keys(query).filter((key) => !probeFields.has(key))
-		if (extra.length > 0) {
-			extra.sort()
-			errors.push(
-				`${label}: unknown routing probe fields: ${JSON.stringify(extra)}`,
-			)
-		}
+		rejectUnknown(
+			errors,
+			Object.keys(query),
+			probeFields,
+			`${label}: unknown routing probe fields:`,
+		)
 		if (named && text(query.query) && named.test(query.query)) {
 			errors.push(`${label}: keep the target skill unnamed in routing probes`)
 		}
@@ -75,9 +86,7 @@ export const probeProblems = (
 	const errors: string[] = []
 	const { routing } = contract
 	const hasProbes = !Array.isArray(queries) || queries.length > 0
-	const name = text(skill)
-		? skill.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`)
-		: null
+	const name = text(skill) ? wholeName(skill) : null
 	if (hasProbes || isRecord(routing)) validateProbes(errors, queries, name)
 	if (!name) {
 		if (hasProbes && !("routing" in contract)) {
@@ -86,10 +95,7 @@ export const probeProblems = (
 	} else if ((routing === "manual" || routing === "removal") && hasProbes) {
 		errors.push("manual use and removal cannot include routing probes")
 	} else if (routing === "manual" && typeof skill === "string") {
-		const request = new RegExp(
-			`(?:skill://|/skill:)${name}(?![\\p{L}\\p{N}_-])`,
-			"u",
-		)
+		const request = new RegExp(`(?:skill://|/skill:)${name}`, "u")
 		if (
 			cases.some(
 				(item) =>

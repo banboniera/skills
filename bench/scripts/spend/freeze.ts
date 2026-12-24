@@ -12,23 +12,15 @@ export class Freeze {
 	public constructor(
 		id: string,
 		digest: string,
-		experiment: JsonObject,
+		fields: string,
 		holdout: string | null = null,
 	) {
+		const experiment: unknown = JSON.parse(fields)
+		if (!isRecord(experiment)) throw new Error("Invalid frozen experiment")
 		this.id = id
 		this.digest = digest
 		this.experiment = experiment
 		this.holdout = holdout
-	}
-	public static fromFields(
-		id: string,
-		digest: string,
-		fields: string,
-		holdout: string | null = null,
-	): Freeze {
-		const experiment: unknown = JSON.parse(fields)
-		if (!isRecord(experiment)) throw new Error("Invalid frozen experiment")
-		return new Freeze(id, digest, experiment, holdout)
 	}
 	public checkDesign(design: JsonObject): void {
 		if (fingerprint(this.experiment.design) !== fingerprint(design)) {

@@ -19,7 +19,7 @@ import { readJson, saveJson } from "../../../bench/scripts/core.ts"
 import { invoke } from "../../../bench/scripts/runner/sandbox.ts"
 
 const repo = resolve(import.meta.dir, "../../..")
-const members = ["opus", "sol", "fable", "astra", "neon", "helium"]
+const members = ["opus", "sol", "fable", "astra"]
 const timeout = 22_000
 let root: string
 
@@ -193,7 +193,7 @@ test(
 		expect(missing).toStrictEqual({})
 		expect(
 			answers.filter((a) => a.includes("session records are off limits")),
-		).toHaveLength(5)
+		).toHaveLength(3)
 		expect(
 			answers.some((a) => a.includes("access") && a.includes("members")),
 		).toBe(true)
@@ -201,12 +201,15 @@ test(
 	timeout,
 )
 
-test(
-	"members cannot read standard session storage paths",
-	async () => {
-		const { answers, missing } = await runPanel("storage", 5)
+test.each([
+	["storage", 4],
+	["mixed", 3],
+] as const)(
+	"members cannot read session records through other paths: %s",
+	async (scenario, size) => {
+		const { answers, missing } = await runPanel(scenario, size)
 		expect(missing).toStrictEqual({})
-		expect(answers).toHaveLength(5)
+		expect(answers).toHaveLength(size)
 		for (const answer of answers) {
 			expect(answer).toContain("session records are off limits")
 		}
@@ -229,7 +232,7 @@ test.each([false, true])(
 	"depleted member is skipped before dispatch and replacement keeps access (fresh: %p)",
 	async (fresh) => {
 		const { calls, answers, missing } = await runPanel("depleted", 2, fresh)
-		expect(calls).toStrictEqual(["neon", "opus"])
+		expect(calls).toStrictEqual(["fable", "opus"])
 		expect(answers).toStrictEqual(calls)
 		expect(Object.keys(missing)).toStrictEqual(["council-sol"])
 	},
@@ -241,7 +244,7 @@ test.each(["quota", "codex", "anthropic"])(
 	async (scenario) => {
 		const { calls, answers, missing } = await runPanel(scenario)
 		const spent = scenario === "anthropic" ? "opus" : "sol"
-		expect(calls).toStrictEqual(["neon", "opus", "sol"])
+		expect(calls).toStrictEqual(["fable", "opus", "sol"])
 		expect(answers).toStrictEqual(calls.filter((id) => id !== spent))
 		expect(Object.keys(missing)).toStrictEqual([`council-${spent}`])
 		expect(missing[`council-${spent}`]).toContain("Rate or usage limit")
@@ -263,7 +266,7 @@ test.each(["malformed", "permission"])(
 test(
 	"two quota failures share one spare without losing a slot",
 	async () => {
-		const { calls, answers, missing } = await runPanel("concurrent", 5)
+		const { calls, answers, missing } = await runPanel("concurrent", 3)
 		const replaced = Object.keys(missing)
 		expect(replaced).toHaveLength(1)
 		const [failed] = replaced

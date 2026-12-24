@@ -2,7 +2,7 @@ import { errorMessage } from "@oh-my-pi/pi-utils/type-guards"
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"
 
-export type SentryTarget =
+type SentryTarget =
 	| { kind: "list"; url: string; searchArgs: Record<string, string | number> }
 	| { kind: "issue"; url: string; organization: string }
 
@@ -126,7 +126,7 @@ const searchArgs = (
 	}
 }
 
-export const parseSentryTarget = (args: string): SentryTarget => {
+const parseSentryTarget = (args: string): SentryTarget => {
 	const url = parseUrl(args)
 	const { organization, rest } = organizationPath(url)
 	if (FEEDBACK_PATH.test(rest)) {
@@ -150,7 +150,7 @@ export const parseSentryTarget = (args: string): SentryTarget => {
 	}
 }
 
-export const buildPrompt = (template: string, target: SentryTarget): string => {
+const buildPrompt = (template: string, target: SentryTarget): string => {
 	const scope =
 		target.kind === "issue"
 			? `Work on the single Sentry issue ${target.url} (organization \`${target.organization}\`).`

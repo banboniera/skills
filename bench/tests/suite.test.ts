@@ -16,13 +16,8 @@ import { join } from "node:path"
 import { saveJson } from "../scripts/core.ts"
 import { readDesign } from "../scripts/suite/design.ts"
 import { Script } from "../scripts/suite/interaction.ts"
-import {
-	developmentDigest,
-	isConfirm,
-	load,
-	problems,
-	treeDigest,
-} from "../scripts/suite/suite.ts"
+import { isConfirm, load, problems } from "../scripts/suite/suite.ts"
+import { developmentDigest, treeDigest } from "../scripts/suite/tree.ts"
 
 import type { JsonObject } from "../scripts/core.ts"
 

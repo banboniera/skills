@@ -1,58 +1,18 @@
 import { errorMessage } from "@oh-my-pi/pi-utils/type-guards"
 
 import { prepareFeedback } from "./pr/feedback.ts"
-import { assertCleanTree, fetchRemote, run } from "./pr/github.ts"
+import { assertCleanTree, checkout, fetchRemote } from "./pr/github.ts"
 
+import type { Comment, Feedback, Thread } from "./pr/feedback.ts"
+import type { Checks, Exec, FailedCheck, PrTarget } from "./pr/github.ts"
+import type { PullRequest } from "./pr/responses.ts"
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"
 
-export { stripBotNoise } from "./pr/feedback.ts"
-export { trimLog } from "./pr/logs.ts"
-
-export type PrTarget = {
-	owner: string
-	repo: string
-	number: string
-	url: string
-}
-export type Exec = (
-	command: string,
-	args: string[],
-	timeoutMs?: number,
-) => Promise<{ stdout: string; stderr: string; code: number }>
-
-export type Comment = {
-	author: string
-	body: string
-}
-export type Thread = {
-	id: string
-	path: string
-	line: number | null
-	outdated: boolean
-	replyTo: number
-	comments: Comment[]
-}
-export type FailedCheck = {
-	name: string
-	description: string
-	log: string
-}
-export type PrData = {
-	title: string
-	body: string
-	author: string
-	base: string
-	comments: Comment[]
-	reviews: Comment[]
-	threads: Thread[]
-	threadsTruncated: boolean
-	viewer: string
-	failedChecks: FailedCheck[]
-	pendingChecks: string[]
-}
+type PrData = Feedback &
+	Checks &
+	Pick<PullRequest, "title" | "base" | "viewer" | "threadsTruncated">
 
 const EXEC_TIMEOUT_MS = 60_000
-const CHECKOUT_TIMEOUT_MS = 300_000
 
 const PROMPT_ID_BYTES = 3
 
@@ -61,7 +21,7 @@ const PR_URL =
 const PR_SHORT =
 	/^(?<owner>[A-Za-z0-9][A-Za-z0-9-]*)\/(?<repo>[A-Za-z0-9_.-]+)(?:#|\s+)(?<number>[1-9]\d*)$/u
 
-export const parsePrTarget = (args: string): PrTarget => {
+const parsePrTarget = (args: string): PrTarget => {
 	const input = args.trim()
 	const match = (PR_URL.exec(input) ?? PR_SHORT.exec(input))?.groups
 	const { owner, repo, number } = match ?? {}
@@ -74,33 +34,23 @@ export const parsePrTarget = (args: string): PrTarget => {
 		number,
 		owner,
 		repo,
-		url: `https://github.com/${owner}/${repo}/pull/${number}`,
 	}
 }
 
 // Reject dirty worktrees and unreachable PRs before checking out the PR in place.
-export const fetchPrData = async (
-	exec: Exec,
-	target: PrTarget,
-): Promise<PrData> => {
+const fetchPrData = async (exec: Exec, target: PrTarget): Promise<PrData> => {
 	await assertCleanTree(exec)
 	const remote = await fetchRemote(exec, target)
-	const { view, viewer, threadsTruncated, checks } = remote
+	const { title, base, viewer, threadsTruncated } = remote.pullRequest
 	const data: PrData = {
-		author: view.author?.login ?? "ghost",
-		base: view.baseRefName ?? "",
-		...prepareFeedback(remote),
-		threadsTruncated,
-		title: view.title ?? "",
+		title,
+		base,
 		viewer,
-		...checks,
+		threadsTruncated,
+		...prepareFeedback(remote),
+		...remote.checks,
 	}
-	await run(
-		exec,
-		"gh",
-		["pr", "checkout", target.number, "-R", `${target.owner}/${target.repo}`],
-		CHECKOUT_TIMEOUT_MS,
-	)
+	await checkout(exec, target)
 	return data
 }
 
@@ -108,7 +58,7 @@ const renderHeader = (data: PrData): string[] => [
 	`# Pull request: ${data.title}`,
 	`Author: ${data.author}`,
 	`Base branch: ${data.base}`,
-	...(data.viewer ? [`You post as: ${data.viewer}`] : []),
+	`You post as: ${data.viewer}`,
 	"",
 	data.body || "(no description)",
 ]
@@ -168,7 +118,7 @@ const renderChecks = (data: PrData): string[] => {
 }
 
 // Use a random tag ID to distinguish third-party text from the user's words.
-export const renderPrData = (data: PrData, id: string): string => {
+const renderPrData = (data: PrData, id: string): string => {
 	const text = [
 		...renderHeader(data),
 		...renderThreads(data),
@@ -179,20 +129,19 @@ export const renderPrData = (data: PrData, id: string): string => {
 	return `<pr_content id="${id}">\n${text.trim()}\n</pr_content id="${id}">`
 }
 
-export const buildPrompt = (
+const buildPrompt = (
 	template: string,
 	target: PrTarget,
 	data: PrData,
 	id: string,
 ): string => {
 	const values: Record<string, string> = {
-		$1: target.url,
 		OWNER: target.owner,
 		REPO: target.repo,
 		NUMBER: target.number,
 	}
 	const instructions = template.replaceAll(
-		/\$1|\b(?:OWNER|REPO|NUMBER)\b/gu,
+		/\b(?:OWNER|REPO|NUMBER)\b/gu,
 		(key) => values[key] ?? key,
 	)
 	return `${renderPrData(data, id)}\n\n---\n\n${instructions}`

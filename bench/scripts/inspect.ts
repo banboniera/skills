@@ -4,24 +4,88 @@ import { dirname, join, resolve } from "node:path"
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 import { ARMS, fingerprint } from "./core.ts"
-import { required } from "./options.ts"
+import { prove } from "./runner/proofs.ts"
 import { OUTPUT_PARENT, selftest } from "./runner/sandbox.ts"
-import { prove } from "./runner/session.ts"
 import { feasibility } from "./suite/design.ts"
 import { difference, pair } from "./suite/profiles.ts"
 
+import type { Arm } from "./core.ts"
 import type { Args } from "./options.ts"
 import type { Profiles } from "./settings.ts"
-import type { Selection } from "./snapshot.ts"
+import type { Batch } from "./snapshot.ts"
+import type { Freeze } from "./spend/freeze.ts"
+import type { Design } from "./suite/design.ts"
+
+const checkFrozen = (built: Profiles, { experiment }: Freeze): void => {
+	const { profiles: manifests, directories } = experiment
+	if (!isRecord(manifests) || !isRecord(directories)) {
+		throw new Error("Invalid confirmation freeze")
+	}
+	for (const arm of ARMS) {
+		if (
+			manifests[arm] !== fingerprint(built[arm].manifest()) ||
+			!Bun.deepEquals(directories[arm], built[arm].directories, true)
+		) {
+			throw new Error("confirmation profiles do not match the freeze")
+		}
+	}
+}
+
+const buildProfiles = (
+	args: Args<Arm>,
+	root: string,
+	design: Design,
+	freeze?: Freeze,
+): Profiles => {
+	const built = pair(args.baseline, args.candidate, join(root, "profiles"), {
+		skill: design.skill ?? null,
+		calibration: design.contract.calibration,
+	})
+	if (freeze) checkFrozen(built, freeze)
+	if (
+		design.skill &&
+		(design.contract.routing === "removal") === built.candidate.installed
+	) {
+		throw new Error(
+			"contract.routing must be removal exactly when the candidate omits the skill",
+		)
+	}
+	console.log(
+		[
+			"Baseline -> candidate:",
+			...difference(built.baseline, built.candidate),
+		].join("\n"),
+	)
+	return built
+}
+
+const checkIsolation = async (
+	root: string,
+	hidden?: Record<string, string>,
+): Promise<void> => {
+	const issues = await selftest(root, hidden)
+	if (issues.length > 0) throw new Error(issues.join("\n"))
+}
+
+/** Check a design before its confirmation suite exists. */
+export const inspectDesign = async (
+	args: Args<Arm>,
+	root: string,
+	design: Design,
+): Promise<Profiles> => {
+	const built = buildProfiles(args, root, design)
+	console.log(feasibility(design, true))
+	await checkIsolation(root)
+	return built
+}
 
 const privateDirectories = (
-	{ suite, out }: Args,
-	folder: string | undefined,
+	{ suite, out }: Args<"suite">,
+	folder: string,
 ): Record<string, string> => {
-	const hidden: Record<string, string> = {}
-	if (suite && folder) {
-		hidden["source suite"] = dirname(realpathSync(suite))
-		hidden["suite snapshot"] = realpathSync(folder)
+	const hidden: Record<string, string> = {
+		"source suite": dirname(realpathSync(suite)),
+		"suite snapshot": realpathSync(folder),
 	}
 	if (out) {
 		// Preflight must not create output directories before approval.
@@ -34,73 +98,21 @@ const privateDirectories = (
 	return hidden
 }
 
-const profiles = (
-	args: Args,
+/** Check a suite snapshot and its proofs on both profiles. */
+export const inspectBatch = async (
+	args: Args<Arm | "suite">,
 	root: string,
-	{ design, batch }: Selection,
-): Profiles => {
-	const result = pair(
-		required(args, "baseline"),
-		required(args, "candidate"),
-		join(root, "profiles"),
-		{
-			skill: design.skill ?? null,
-			calibration: design.contract.calibration,
-		},
-	)
-	if (batch?.freeze) {
-		const { profiles: manifests, directories } = batch.freeze.experiment
-		if (!isRecord(manifests) || !isRecord(directories)) {
-			throw new Error("Invalid confirmation freeze")
-		}
-		for (const arm of ARMS) {
-			if (
-				manifests[arm] !== fingerprint(result[arm].manifest()) ||
-				!Bun.deepEquals(directories[arm], result[arm].directories, true)
-			) {
-				throw new Error("confirmation profiles do not match the freeze")
-			}
-		}
-	}
-	if (
-		design.skill &&
-		(design.contract.routing === "removal") === result.candidate.installed
-	) {
-		throw new Error(
-			"contract.routing must be removal exactly when the candidate omits the skill",
-		)
-	}
-	console.log(
-		[
-			"Baseline -> candidate:",
-			...difference(result.baseline, result.candidate),
-		].join("\n"),
-	)
-	return result
-}
-
-export const inspect = async (
-	args: Args,
-	root: string,
-	selection: Selection,
+	{ suite, folder, design, freeze }: Batch,
 ): Promise<Profiles> => {
-	const { batch, design } = selection
-	const built = profiles(args, root, selection)
-	console.log(feasibility(design, !batch || Boolean(batch.freeze)))
-	const hidden = privateDirectories(args, batch?.folder)
-	const issues = await selftest(root, hidden)
-	if (issues.length > 0) throw new Error(issues.join("\n"))
-	if (!batch) return built
-
-	const { folder, suite } = batch
+	const built = buildProfiles(args, root, design, freeze)
+	console.log(feasibility(design, Boolean(freeze)))
+	await checkIsolation(root, privateDirectories(args, folder))
 	const { cases, routing = [] } = suite
 	const errors: string[] = []
 	for (const arm of ARMS) {
-		for (const group of [cases, routing]) {
-			for (const item of group) {
-				for (const error of await prove(item, folder, built[arm])) {
-					errors.push(`${arm}: ${error}`)
-				}
+		for (const item of [...cases, ...routing]) {
+			for (const error of await prove(item, folder, built[arm])) {
+				errors.push(`${arm}: ${error}`)
 			}
 		}
 	}

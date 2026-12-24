@@ -12,12 +12,13 @@ import { dirname, join } from "node:path"
 
 import { ARMS, readJson, saveJson } from "../scripts/core.ts"
 import { grade } from "../scripts/results/grade.ts"
-import { build, headline } from "../scripts/results/report.ts"
+import { headline } from "../scripts/results/markdown.ts"
+import { build } from "../scripts/results/report.ts"
 import { answerDigest, VERSION } from "../scripts/results/run-index.ts"
 import { approvedIndex, present } from "./fixture.ts"
 
 import type { Arm, Contract, JsonObject } from "../scripts/core.ts"
-import type { Report } from "../scripts/results/report.ts"
+import type { Report } from "../scripts/results/report-data.ts"
 
 const model = "provider/model"
 const skill = "skill:boring"
@@ -249,7 +250,7 @@ test("does not recommend changes from diagnostics or calibration", () => {
 	const { index, report, markdown } = scenario
 	const { contract } = index
 	delete contract.pilot
-	for (const mode of ["forced", "disabled"]) {
+	for (const mode of ["forced", "disabled"] as const) {
 		contract.diagnostic = mode
 		expect(report().recommendation).toBe("diagnostic only")
 		expect(markdown()).toContain(mode)
@@ -841,7 +842,7 @@ test("does not require skill delivery for profile comparisons", () => {
 test("requires rollback and no task regressions for a pilot", () => {
 	const { index, save, report } = scenario
 	const { contract } = index
-	const rollback = contract.pilot
+	const rollback = present(contract.pilot)
 	delete contract.pilot
 	expect(report().recommendation).toBe("keep baseline")
 	contract.pilot = rollback

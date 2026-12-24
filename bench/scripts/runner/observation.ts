@@ -11,7 +11,8 @@ import {
 } from "./observe.ts"
 import { Resources } from "./resources.ts"
 
-import type { JsonObject } from "../core.ts"
+import type { JsonObject, Timing, Via } from "../core.ts"
+import type { Decision } from "../suite/cases.ts"
 import type { ToolCall } from "./observe.ts"
 import type { Usage } from "./resources.ts"
 
@@ -29,67 +30,61 @@ const names = (value: unknown): string[] => {
 }
 
 export type Workers = {
-	deliveries: Record<string, string>
+	deliveries: Record<string, Via>
 	observed: number
 	unobserved: boolean
 }
-type Delivery = {
-	via: string
+type Exposure = {
+	via: Via
 	index: number
 }
+const defaultTools = ["edit", "write", "ast_edit"]
 
 type Pending = Map<string, string | null>
 
-export type Measurement = Usage & {
-	mainIncomplete: boolean
+/** Metrics saved in `result.json`. */
+export type TrialMetrics = Usage & {
 	final: string
 	decision_index: number | null
-	delivery: { via: string | null; index: number | null; timing: string }
+	delivery: { via: Via | null; index: number | null; timing: Timing }
 	loads: string[]
 	workers: Workers
 	target_touched: boolean
 }
+export type Measurement = TrialMetrics & { mainIncomplete: boolean }
 
+/**
+ * One agent's journals. The main agent has a decision; a worker has none, so
+ * its loads and final answer are not recorded.
+ */
 export class Observation {
-	public delivery: Delivery | null = null
-	public partial = false
-	public contact: string | null = null
+	// The first full delivery of an installed skill, else the latest contact.
+	public exposure: Exposure | null = null
 	public agent = ""
 	public incomplete = false
 	public tasks = 0
 	private readonly resources = new Resources()
 	private readonly skillFile: string | null
 	private readonly installed: boolean
-	private readonly decision: JsonObject | null
+	private readonly decision: { tools: string[]; match: RegExp | null } | null
 	private readonly skill: string | null
-	private readonly tools: string[]
-	private readonly match: RegExp | null
 	private index = 0
 	private decisionIndex: number | null = null
 	private readonly loads = new Set<string>()
 	private final = ""
 	public constructor(
 		skillFile: string | null,
-		decision: JsonObject | null,
+		decision: Decision | null,
 		installed: boolean,
 	) {
 		this.skillFile = skillFile
-		this.decision = decision
+		this.decision = decision && {
+			tools: decision.tools ?? defaultTools,
+			// eslint-disable-next-line require-unicode-regexp -- suite authors' patterns keep non-Unicode RegExp semantics
+			match: decision.match ? new RegExp(decision.match) : null,
+		}
 		this.installed = installed
 		this.skill = skillFile ? basename(dirname(skillFile)) : null
-		this.tools =
-			decision?.tools === null || decision?.tools === undefined
-				? ["edit", "write", "ast_edit"]
-				: names(decision.tools)
-		if (
-			decision?.match !== null &&
-			decision?.match !== undefined &&
-			typeof decision.match !== "string"
-		) {
-			throw new Error("invalid decision pattern")
-		}
-		// eslint-disable-next-line require-unicode-regexp -- suite authors' patterns keep non-Unicode RegExp semantics
-		this.match = decision?.match ? new RegExp(decision.match) : null
 	}
 
 	public journal(file: string): void {
@@ -133,37 +128,35 @@ export class Observation {
 	public result(workers: Workers): Measurement {
 		// Resources of an unobserved session or worker are unknown, not zero.
 		const known = !this.incomplete && !workers.unobserved
+		const delivery = this.delivered()
 		return {
 			...this.resources.result(known),
 			mainIncomplete: this.incomplete,
 			final: this.final,
 			decision_index: this.decisionIndex,
 			delivery: {
-				via: this.delivery?.via ?? null,
-				index: this.delivery?.index ?? null,
-				timing: this.timing(),
+				via: delivery?.via ?? null,
+				index: delivery?.index ?? null,
+				timing: this.timing(delivery),
 			},
 			loads: [...this.loads].sort(),
 			workers,
 			target_touched:
-				this.contact !== null ||
-				(!this.installed && Object.keys(workers.deliveries).length > 0),
+				!this.installed &&
+				(this.exposure !== null || Object.keys(workers.deliveries).length > 0),
 		}
 	}
 
-	private loaded(
-		name: string,
-		via: string,
-		index: number,
-		eligible = true,
-	): void {
+	private delivered(): Exposure | null {
+		return this.installed && this.exposure?.via !== "partial"
+			? this.exposure
+			: null
+	}
+
+	private loaded(name: string, via: Via, index: number, eligible = true): void {
 		if (!eligible && name === this.skill && this.installed) return
 		if (this.decision) this.loads.add(`skill:${name}`)
-		if (!this.delivery && name === this.skill) {
-			if (!this.installed) this.contact = via
-			else if (via === "partial") this.partial = true
-			else this.delivery = { via, index }
-		}
+		if (name === this.skill && !this.delivered()) this.exposure = { via, index }
 	}
 
 	private call(call: ToolCall, pending: Pending): void {
@@ -177,7 +170,7 @@ export class Observation {
 		if (
 			this.decision &&
 			this.decisionIndex === null &&
-			matches(call, this.tools, this.match)
+			matches(call, this.decision.tools, this.decision.match)
 		) {
 			this.decisionIndex = index
 		}
@@ -242,7 +235,6 @@ export class Observation {
 	}
 
 	private message(message: JsonObject, pending: Pending): void {
-		let hadCalls = false
 		if (typeof message.role !== "string" || !message.role) {
 			this.incomplete = true
 		} else if (message.role === "assistant") {
@@ -257,15 +249,12 @@ export class Observation {
 				}
 				this.resources.models.add(`${message.provider}/${message.model}`)
 			}
-			for (const call of calls(message)) {
-				hadCalls = true
-				this.call(call, pending)
-			}
+			for (const call of calls(message)) this.call(call, pending)
 		} else if (message.role === "toolResult") {
 			this.resources.toolResult(message.isError)
 			this.read(message, pending)
 		}
-		if (this.decision) this.final = answer(message, this.final, hadCalls)
+		if (this.decision) this.final = answer(message, this.final)
 	}
 
 	private rules(rules: unknown = []): void {
@@ -275,12 +264,11 @@ export class Observation {
 		}
 	}
 
-	private timing(): string {
-		if (this.skill && this.incomplete && !this.delivery) return "unobserved"
+	private timing(delivery: Exposure | null): Timing {
+		if (this.skill && this.incomplete && !delivery) return "unobserved"
 		if (!this.skill || !this.installed) return "n/a"
-		if (!this.delivery) return this.partial ? "partial" : "never"
-		return this.decisionIndex === null ||
-			this.delivery.index < this.decisionIndex
+		if (!delivery) return this.exposure ? "partial" : "never"
+		return this.decisionIndex === null || delivery.index < this.decisionIndex
 			? "timely"
 			: "late"
 	}

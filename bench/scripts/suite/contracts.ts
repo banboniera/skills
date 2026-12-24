@@ -1,7 +1,7 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 import { SAMPLES } from "../stats.ts"
-import { Fields, kinds, positive, rate, text } from "./fields.ts"
+import { Fields, kinds, positive, rate, rejectUnknown, text } from "./fields.ts"
 import { routingContractProblems } from "./routing.ts"
 
 import type { JsonObject } from "../core.ts"
@@ -102,11 +102,7 @@ const contractProblems = (
 ): string[] => {
 	if (!isRecord(contract)) return ["contract must be an object"]
 	const errors: string[] = []
-	const extra = [...selected].filter((kind) => !kinds.includes(kind))
-	if (extra.length > 0) {
-		extra.sort()
-		errors.push(`unknown case kinds: ${JSON.stringify(extra)}`)
-	}
+	rejectUnknown(errors, selected, new Set(kinds), "unknown case kinds:")
 	const fields = new Fields(errors, contract, "contract.")
 	inference(
 		fields,
@@ -127,16 +123,13 @@ const contractProblems = (
 	return errors
 }
 
-const isSelection = (planned: Iterable<string>): planned is Set<string> =>
-	planned instanceof Set
-
 export const designProblems = (
 	data: JsonObject,
 	planned: Iterable<string>,
 	confirm: boolean,
 ): string[] => {
 	const errors: string[] = []
-	const selected = isSelection(planned) ? planned : new Set(planned)
+	const selected = new Set(planned)
 	new Fields(errors, data).optional(
 		"skill",
 		(name) => text(name) && /^[a-z0-9][a-z0-9-]*$/u.test(name),

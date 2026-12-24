@@ -6,17 +6,16 @@ import {
 	readdirSync,
 	realpathSync,
 	statSync,
-	writeFileSync,
 } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import { invoke } from "./sandbox.ts"
 
+import type { Workspace } from "../suite/cases.ts"
 import type { Snapshot } from "../suite/profiles.ts"
 import type { Output, View } from "./sandbox.ts"
 
-const OBSERVE = fileURLToPath(new URL("observe.ts", import.meta.url))
+const OBSERVE = Bun.fileURLToPath(new URL("observe.ts", import.meta.url))
 const GIT_ENV = {
 	GIT_CONFIG_NOSYSTEM: "1",
 	GIT_CONFIG_GLOBAL: "/dev/null",
@@ -31,6 +30,10 @@ const OUTPUT_LIMIT = 3000
 const units: Record<string, number> = { s: 1, m: MINUTE, h: HOUR }
 export const durationSeconds = (value: string): number =>
 	Number(value.slice(0, -1)) * (units[value.slice(-1)] ?? Number.NaN)
+
+/** Each case's limit applies to its setup command and to its agent session. */
+export const timeLimit = ({ max_time: limit = "20m" }: Workspace): string =>
+	limit
 
 export const requireOutput = (result: Output, what: string): string => {
 	if (result.timedOut) throw new Error(`${what} timed out`)
@@ -142,15 +145,6 @@ export type Copy = {
 	base: string
 }
 
-// Suite.load validates cases before proof or execution. Routing probes
-// need neither a proof nor a sampled case kind.
-export type Workspace = {
-	fixture?: string
-	setup?: string
-	max_time?: string
-	checks?: { name: string; run: string; timeout?: number }[]
-}
-
 export const prepareCopy = async (
 	item: Workspace,
 	suiteDir: string,
@@ -170,7 +164,7 @@ export const prepareCopy = async (
 		const result = await invoke(
 			["/bin/sh", "-c", item.setup],
 			{ cwd: work, rw: [work] },
-			durationSeconds(item.max_time ?? "20m"),
+			durationSeconds(timeLimit(item)),
 		)
 		requireOutput(result, "setup")
 	}
@@ -235,5 +229,5 @@ export const saveDiff = async (copy: Copy, dest: string): Promise<void> => {
 			`cannot capture trial diff: ${result.timedOut ? "timed out" : result.stderr}`,
 		)
 	}
-	writeFileSync(dest, result.stdout)
+	await Bun.write(dest, result.stdout)
 }

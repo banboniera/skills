@@ -69,14 +69,4 @@ test("offers recovery advice without changing the denial or echoing input", () =
 			content: [{ type: "text", text: "ordinary failure" }],
 		}),
 	).toBeUndefined()
-	const missing = events.tool_result({
-		...quota,
-		content: [
-			{
-				type: "text",
-				text: "bash: line 1: codegraph_explore: command not found",
-			},
-		],
-	})
-	expect(missing.additionalContext).toContain("mcp__codegraph_explore")
 })

@@ -21,6 +21,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/settings"
 
 import { fingerprint } from "../core.ts"
+import { MODELS } from "./host.ts"
 
 import type { Model } from "@oh-my-pi/pi-ai"
 
@@ -65,10 +66,7 @@ try {
 		await serveAuthGatewayStdio({
 			input,
 			async route(req) {
-				if (
-					req.method !== "GET" ||
-					new URL(req.url).pathname !== "/v1/pi/models"
-				) {
+				if (req.method !== "GET" || new URL(req.url).pathname !== MODELS) {
 					return router.route(req, "bench", client)
 				}
 				// Pi-native omits routing. Only the digest belongs in the plan.

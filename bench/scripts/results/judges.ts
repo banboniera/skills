@@ -1,6 +1,9 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
+import { wholeName } from "../suite/routing.ts"
+
 import type { JsonObject } from "../core.ts"
+import type { Unit } from "./run-index.ts"
 import type { NoulQuestion } from "@oh-my-pi/pi-ai"
 
 const failureLimit = 0.2
@@ -125,14 +128,9 @@ const verdict = (response: Replies[number], key: string): Verdict => {
 }
 
 const runParts = -3
-const masker = (unit: { name: string; kind: string }): Grader["blind"] => {
+const masker = (unit: Unit): Grader["blind"] => {
 	const mask =
-		unit.kind === "profile"
-			? null
-			: new RegExp(
-					`(?<![\\p{L}\\p{N}_-])${RegExp.escape(unit.name)}(?![\\p{L}\\p{N}_-])`,
-					"giu",
-				)
+		unit.kind === "profile" ? null : new RegExp(wholeName(unit.name), "giu")
 	return (input, path) => {
 		const text = path
 			? input.replaceAll(path.split("/").slice(runParts).join("/"), "<run>")
@@ -171,7 +169,7 @@ export const grader = (
 	ask: Ask,
 	second: string | undefined,
 	vendors: Set<string>,
-	unit: { name: string; kind: string },
+	unit: Unit,
 ): Grader => {
 	const blind = masker(unit)
 	const judge: Grader["judge"] = async (intent, states, prompts) => {
