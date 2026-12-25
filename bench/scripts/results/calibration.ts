@@ -172,30 +172,11 @@ const developmentSuite = (path: string): Suite => {
 	assertSuite(data)
 	return data
 }
-const developmentPanel = (
-	{ skill }: Suite,
-	ask: Ask,
-	second: string | undefined,
-	models: string[],
-): Grader => {
-	if (
-		second &&
-		(models.length === 0 ||
-			!models.every((model) => /^[^/\s]+\/\S+$/u.test(model)))
-	) {
-		throw new Error(
-			"Provide the planned main and worker models as provider/model IDs",
-		)
-	}
-	return grader(
-		ask,
-		second,
-		new Set(models.map((model) => vendor(model))),
-		unitFor(skill),
-	)
-}
 type Development = { checked: number; issues: Issue[] }
-/** Development proofs only. Never run tasks or save grades. */
+/**
+ * Development proofs only. Never run tasks or save grades. With a second judge,
+ * the caller must supply every planned provider/model ID in `models`.
+ */
 export const calibrateDevelopment = async (
 	path: string,
 	ask: Ask,
@@ -203,7 +184,12 @@ export const calibrateDevelopment = async (
 	models: string[] = [],
 ): Promise<Development> => {
 	const suite = developmentSuite(path)
-	const panel = developmentPanel(suite, ask, second, models)
+	const panel = grader(
+		ask,
+		second,
+		new Set(models.map((model) => vendor(model))),
+		unitFor(suite.skill),
+	)
 	let checked = 0
 	const issues: Issue[] = []
 	for (const entry of suite.cases) {

@@ -8,68 +8,48 @@ const TIMESTAMP = /^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/u
 // eslint-disable-next-line no-control-regex -- ANSI color sequences start with ESC.
 const COLOR_CODE = /(?:\u001B|\^\[)\[[0-9;]*m/gu
 const ACTION_MARKER = /^##\[(?:start|end)-action\b/u
-const STEP_HEADER = "##[group]Run "
+const STEP_START = /^(?:##\[group\]Run |Post job cleanup\.)/u
 const ERROR_MARKER = "##[error]"
-const PYTHON_CARETS = /^\s*[~^]+\s*$/u
-const PYTHON_FRAME = /^\s*File "/u
-const SOURCE_LINE = /^\s{4,}\S/u
-const LIBRARY_FRAME =
-	/^\s*(?:\[[^\]]+\] *)?(?:at .*(?:node_modules|node:internal)|File ".*(?:site-packages|\/lib\/python\d))/u
+const JS_LIBRARY = /^\s*(?:\[[^\]]+\] *)?at .*(?:node_modules|node:internal)/u
+const PYTHON_LIBRARY = /^\s*File ".*(?:site-packages|\/lib\/python\d)/u
+const PYTHON_SOURCE = /^\s{4,}(?!File ")\S/u
 
-const logLines = (log: string): string[] => {
-	const lines = log
-		.trimEnd()
-		.split("\n")
-		.map((line) =>
-			line
-				.replace(RUNNER_PREFIX, "")
-				.replace(TIMESTAMP, "")
-				.replace(COLOR_CODE, ""),
-		)
-		.filter((line) => !ACTION_MARKER.test(line))
-	const cleanup = lines.findIndex((line) =>
-		line.startsWith("Post job cleanup."),
-	)
-	return cleanup === -1 ? lines : lines.slice(0, cleanup)
-}
-
-// Python indents source lines more deeply than their frame.
-const lastSourceLine = (lines: string[], frame: number): number => {
-	let i = frame
-	let next = lines[i + 1]
-	while (
-		next !== undefined &&
-		SOURCE_LINE.test(next) &&
-		!PYTHON_FRAME.test(next)
-	) {
-		i++
-		next = lines[i + 1]
-	}
-	return i
-}
-
-// Skip the echoed command, shell and env only for a complete header without errors.
-const lastHeaderLine = (lines: string[], start: number): number => {
-	for (let i = start; i < lines.length; i += 1) {
-		const line = lines[i]
-		if (line?.startsWith("##[endgroup]")) return i
-		if (line?.includes(ERROR_MARKER)) break
-	}
-	return start
-}
-
-// Dependency and runtime frames rarely locate the bug.
-const logBody = (lines: string[]): string[] => {
+// Keep the command but omit its shell and environment when the header is complete.
+const logBody = (log: string): string[] => {
 	const body: string[] = []
-	let i = 0
-	for (let line = lines[i]; line !== undefined; line = lines[++i]) {
-		if (LIBRARY_FRAME.test(line)) {
-			if (body.at(-1) !== "    ...") body.push("    ...")
-			if (PYTHON_FRAME.test(line)) i = lastSourceLine(lines, i)
-		} else if (!PYTHON_CARETS.test(line)) {
-			body.push(line)
-			if (line.startsWith(STEP_HEADER)) i = lastHeaderLine(lines, i)
+	let header = 0
+	let pythonFrame = -1
+	let jsFrame = false
+	for (const raw of log.trimEnd().split("\n")) {
+		const line = raw
+			.replace(RUNNER_PREFIX, "")
+			.replace(TIMESTAMP, "")
+			.replace(COLOR_CODE, "")
+		if (ACTION_MARKER.test(line)) continue
+		// JS lists the innermost frame first; Python lists it last.
+		const error = line.includes(ERROR_MARKER)
+		if (!error && JS_LIBRARY.test(line)) {
+			pythonFrame = -1
+			if (!jsFrame) body.push(line)
+			else if (body.at(-1) !== "    ...") body.push("    ...")
+			jsFrame = true
+			continue
 		}
+		jsFrame = false
+		if (!error && PYTHON_LIBRARY.test(line)) {
+			if (pythonFrame >= 0) {
+				body.length = pythonFrame
+				body.push("    ...")
+			} else pythonFrame = body.length
+		} else if (error || !PYTHON_SOURCE.test(line)) pythonFrame = -1
+		if (header > 0 && line.startsWith("##[endgroup]")) {
+			body.length = header
+			header = 0
+			continue
+		}
+		body.push(line)
+		if (error) header = 0
+		else if (line.startsWith("##[group]Run ")) header = body.length
 	}
 	return body
 }
@@ -79,7 +59,7 @@ const keptLines = (body: string[]): string[] => {
 	let step = 0
 	let next = 0
 	for (const [index, line] of body.entries()) {
-		if (line.startsWith(STEP_HEADER)) step = index
+		if (STEP_START.test(line)) step = index
 		if (!line.includes(ERROR_MARKER)) continue
 
 		const start = Math.max(step, index - LOG_CONTEXT_BEFORE)
@@ -88,7 +68,7 @@ const keptLines = (body: string[]): string[] => {
 		while (next <= index + LOG_CONTEXT_AFTER) {
 			const context = body[next]
 			if (context === undefined) break
-			if (next > index && context.startsWith(STEP_HEADER)) break
+			if (next > index && STEP_START.test(context)) break
 			result.push(context)
 			next++
 		}
@@ -96,7 +76,5 @@ const keptLines = (body: string[]): string[] => {
 	return result.length > 0 ? result : body.slice(-LOG_LINES)
 }
 
-export const trimLog = (log: string): string => {
-	const text = keptLines(logBody(logLines(log))).join("\n")
-	return text.slice(-LOG_CHARS)
-}
+export const trimLog = (log: string): string =>
+	keptLines(logBody(log)).join("\n").slice(-LOG_CHARS)

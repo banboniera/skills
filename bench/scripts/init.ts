@@ -13,7 +13,7 @@ const git = (root: string, command: string, ...args: string[]): Buffer => {
 	return result.stdout
 }
 
-export const initialize = (): string => {
+const initialize = (): string => {
 	const project = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"])
 	if (!project.success) {
 		throw new Error("No Git worktree; cannot verify private benchmark storage")

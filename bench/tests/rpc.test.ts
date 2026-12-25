@@ -7,7 +7,6 @@ import { capture, rpcState } from "../scripts/runner/rpc.ts"
 import { argv, BUN } from "../scripts/runner/sandbox.ts"
 import { dialogue } from "../scripts/runner/trial.ts"
 import { Script } from "../scripts/suite/interaction.ts"
-import { problems } from "../scripts/suite/suite.ts"
 import { rpcRoot, run } from "./dialogue-fixture.ts"
 
 let root: string
@@ -16,41 +15,6 @@ beforeEach(() => {
 })
 afterEach(() => {
 	rmSync(root, { recursive: true, force: true })
-})
-
-test("interaction requires bounded literal rules and no approval", () => {
-	const fact = { kind: "clarification", match: "Which file?", reply: "a.txt" }
-	const item = {
-		id: "test",
-		family: "test",
-		prompt: "fix it",
-		kind: "target",
-		expectations: ["Fixed."],
-		reference: { answer: "Fixed." },
-		wrong: [{ answer: "No." }],
-	}
-	const errors = (interaction: unknown): string =>
-		problems({ cases: [{ ...item, interaction }] }).join("\n")
-	expect(errors([fact, { kind: "stop", match: "go" }])).not.toContain(
-		"interaction",
-	)
-	for (const rules of [
-		null,
-		[],
-		Array.from({ length: 9 }, () => ({ ...fact })),
-		["reply"],
-		[{ ...fact, kind: "approval" }],
-		[{ ...fact, match: "" }],
-		[{ ...fact, reply: null }],
-		[{ ...fact, reply: "a\n/approve" }],
-		[{ ...fact, reply: "@secret" }],
-		[{ ...fact, reply: "--approval-mode" }],
-		[{ ...fact, kind: "refusal" }],
-		[{ ...fact, kind: "stop" }],
-		[{ ...fact, grant: true }],
-	]) {
-		expect(errors(rules)).toContain("interaction")
-	}
 })
 
 const correction = { match: "wrong", kind: "correction", reply: "version 2" }
@@ -314,7 +278,7 @@ describe.skipIf(!Bun.which("bwrap"))("offline trial dialogue", () => {
 		expect(out.interaction.turns).toStrictEqual([])
 	})
 
-	it.each(["malformed-tool", "malformed-cost"])(
+	it.each(["malformed-tool", "malformed-usage"])(
 		"bad evidence fails trial not batch: %s",
 		async (mode) => {
 			const out = await run(root, [stop], ["Next step.", "Understood."], {

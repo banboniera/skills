@@ -1,21 +1,12 @@
-// Load in OMP JS eval with new Council(agent, wait) and task.perCallModel: eval.
-
 import { Ledger } from "./ledger.ts"
 import { match, MEMBERS } from "./roster.ts"
 import { Round } from "./round.ts"
-import {
-	BRIEF,
-	FINDING,
-	FRESH,
-	message,
-	PROPOSAL,
-	REPORT,
-	RESEARCH,
-} from "./schema.ts"
+import { BRIEF, FINDING, message, PROPOSAL } from "./schema.ts"
 import { prepareChecks, recordChecks } from "./verification.ts"
 
 import type { Rating } from "./assessment.ts"
 import type { ClaimSnapshot } from "./ledger.ts"
+import type { Session } from "./round.ts"
 import type {
 	Batch,
 	ClaimType,
@@ -39,7 +30,7 @@ const QUORUM = 2
 type Submission = {
 	member: string
 	option: Omit<Proposal, "claims" | "exposed">
-	claimIds: string[]
+	claimIds: Set<string>
 }
 
 const shuffled = (answers: Map<string, Proposal>): [string, Proposal][] => {
@@ -56,13 +47,9 @@ const shuffled = (answers: Map<string, Proposal>): [string, Proposal][] => {
 }
 
 export class Council {
-	readonly #spawn: Spawn
-	readonly #wait: Wait
-	readonly #now: () => number
+	readonly #session: Session
 	readonly #submissions = new Map<string, Submission>()
 	#reserve: string[] = []
-	#prompt = ""
-	#fresh = false
 	#seconds = DISCOVERY_SECONDS
 	#expanding = false
 	#closed = false
@@ -73,9 +60,7 @@ export class Council {
 		wait: Wait,
 		now = (): number => performance.now() / MS_PER_SECOND,
 	) {
-		this.#spawn = spawn
-		this.#wait = wait
-		this.#now = now
+		this.#session = { spawn, wait, now, prompt: "", fresh: false }
 	}
 
 	public async discover(
@@ -84,7 +69,7 @@ export class Council {
 	): Promise<Batch<string[]>> {
 		const count = size === "full" ? MEMBERS.length : size
 		if (
-			this.#prompt ||
+			this.#session.prompt ||
 			!Number.isInteger(count) ||
 			count < QUORUM ||
 			count > MEMBERS.length
@@ -96,12 +81,8 @@ export class Council {
 		if (typeof fresh !== "boolean") {
 			throw new TypeError("Choose fresh: true or false")
 		}
-		this.#prompt = message(
-			`${fresh ? FRESH : RESEARCH}\n${REPORT}`,
-			brief,
-			BRIEF,
-		)
-		this.#fresh = fresh
+		this.#session.prompt = message(brief, BRIEF)
+		this.#session.fresh = fresh
 		this.#ledger.requirements = [...brief.requirements]
 		this.#reserve = [...MEMBERS]
 		return this.expand(count)
@@ -120,44 +101,40 @@ export class Council {
 				"Cannot expand: check available members, time and discovery phase",
 			)
 		}
-		const start = this.#now()
+		const start = this.#session.now()
 		this.#expanding = true
-		const jobs = new Map(
-			this.#reserve.splice(0, count).map((member) => [member, member]),
-		)
+		const jobs = new Map<string, string>()
+		for (const member of this.#reserve.splice(0, count)) {
+			jobs.set(member, member)
+		}
 		const { answers, missing } = await new Round(PROPOSAL, {
-			spawn: this.#spawn,
-			wait: this.#wait,
-			now: this.#now,
-			prompt: this.#prompt,
-			fresh: this.#fresh,
-			authors: this.#authors(),
+			...this.#session,
 			spares: this.#reserve,
 			deadline: start + this.#seconds,
 		}).run(jobs)
 		this.#expanding = false
-		this.#seconds -= this.#now() - start
+		this.#seconds -= this.#session.now() - start
 		for (const [member, { claims, exposed, ...option }] of shuffled(answers)) {
-			if (this.#fresh && exposed) {
+			if (this.#session.fresh && exposed) {
 				missing.set(member, "exposed to existing solution")
 				continue
 			}
 			const label = String.fromCodePoint(LABEL_A + this.#submissions.size)
-			const claimIds = [
-				...new Set(claims.map((item) => this.#ledger.assertion(label, item))),
-			]
+			const claimIds = new Set<string>()
+			for (const item of claims) {
+				claimIds.add(this.#ledger.assertion(label, item))
+			}
 			this.#submissions.set(label, { member, option, claimIds })
 		}
 		const index = this.#byLabel(({ claimIds }) => [...claimIds])
 		return [index, Object.fromEntries(missing)]
 	}
 
-	public unknowns(): Record<string, string[]> {
-		return this.#byLabel(({ option }) => [...option.unknowns])
-	}
-
 	public options(): Record<string, Submission["option"]> {
-		return this.#byLabel(({ option }) => structuredClone(option))
+		return this.#byLabel(({ option }) => ({
+			recommendation: option.recommendation,
+			caveats: [...option.caveats],
+		}))
 	}
 
 	public async verify(questions: Questions): Promise<Batch<Finding>> {
@@ -172,7 +149,9 @@ export class Council {
 		const checks = prepareChecks(this.#ledger, questions, this.#submissions)
 		if (checks.size === 0) return [{}, {}]
 		this.#closed = true
-		const authors = this.#authors()
+		const authors = new Set(
+			this.#submissions.values().map(({ member }) => member),
+		)
 		const reviewers = [
 			...this.#reserve,
 			...MEMBERS.filter((member) => authors.has(member)),
@@ -181,17 +160,13 @@ export class Council {
 		const assigned = new Set(jobs.values())
 		const spares = reviewers.filter((member) => !assigned.has(member))
 		const results = await new Round(FINDING, {
-			spawn: this.#spawn,
-			wait: this.#wait,
-			now: this.#now,
-			prompt: this.#prompt,
-			fresh: this.#fresh,
+			...this.#session,
 			authors,
 			spares,
 			checks,
-			deadline: this.#now() + VERIFY_SECONDS,
+			deadline: this.#session.now() + VERIFY_SECONDS,
 		}).run(jobs)
-		return recordChecks(this.#ledger, checks, jobs, results)
+		return recordChecks(this.#ledger, checks, results)
 	}
 
 	public addClaim(...args: Parameters<Ledger["addClaim"]>): string {
@@ -241,16 +216,10 @@ export class Council {
 		this.#closed = true
 	}
 	#byLabel<T>(select: (submission: Submission) => T): Record<string, T> {
-		return Object.fromEntries(
-			Array.from(this.#submissions, ([label, submission]) => [
-				label,
-				select(submission),
-			]),
-		)
-	}
-	#authors(): Set<string> {
-		return new Set(
-			Array.from(this.#submissions.values(), (submission) => submission.member),
-		)
+		const result: Record<string, T> = {}
+		for (const [label, submission] of this.#submissions) {
+			result[label] = select(submission)
+		}
+		return result
 	}
 }

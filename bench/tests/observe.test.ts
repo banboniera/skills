@@ -35,7 +35,6 @@ const call = (name: string, id: string, args: JsonObject = {}): JsonObject => ({
 })
 const assistant = (
 	content: JsonObject[] = [],
-	cost = 0,
 	model = "test",
 ): { type: string; message: JsonObject } => ({
 	type: "message",
@@ -44,7 +43,7 @@ const assistant = (
 		provider: "example",
 		model,
 		content,
-		usage: { input: 8, output: 2, cost: { total: cost } },
+		usage: { input: 8, output: 2 },
 	},
 })
 const answer = (text: string): ReturnType<typeof assistant> =>
@@ -252,13 +251,13 @@ test("saved transcripts are not worker evidence", () => {
 	for (const name of ["main/local/example.jsonl", "other/agent.jsonl"]) {
 		record(
 			name,
-			assistant([call("read", "r", { path: "skill://alpha" })], 1),
+			assistant([call("read", "r", { path: "skill://alpha" })]),
 			result(),
 		)
 	}
 	const out = sample([answer("Done.")], false)
 	expect(out.target_touched).toBe(false)
-	expect(out.cost).toBe("0")
+	expect(out.tokens).toMatchObject({ input: 8, output: 2 })
 	expect(out.workers.observed).toBe(0)
 })
 
@@ -281,7 +280,6 @@ test("missing usage is not measured zero", () => {
 	delete partial.message.usage
 	const out = sample([assistant(), partial])
 	expect(out.tokens.input).toBeNull()
-	expect(out.cost).toBeNull()
 	expect(out.tool_errors).toBe(0)
 })
 
@@ -335,25 +333,24 @@ test("main and worker resources include failed tool results", () => {
 	expect(out.tool_errors).toBe(1)
 })
 
-test("cost includes subagent files and model usage", () => {
+test("tokens include subagent files and model usage", () => {
 	record(
 		"main/child.jsonl",
-		assistant([call("read", "r", { path: "skill://alpha" })], 0.1, "child"),
+		assistant([call("read", "r", { path: "skill://alpha" })], "child"),
 		result("r", skill),
-		assistant([{ type: "text", text: "Child answer" }], 0, "child"),
-		{ type: "model_usage", usage: { cost: { total: 0.2 } } },
+		assistant([{ type: "text", text: "Child answer" }], "child"),
+		{ type: "model_usage", usage: { input: 3, output: 1 } },
 	)
 	const out = sample([
-		assistant([{ type: "text", text: "Main answer" }], 0.3),
+		answer("Main answer"),
 		{
 			type: "model_usage",
 			provider: "helper",
 			model: "aux",
-			usage: { cost: { total: 0.4 } },
+			usage: { input: 4, output: 2 },
 		},
 	])
-	expect(out.cost).toBe("1")
-	expect(out.tokens).toMatchObject({ input: null, output: null })
+	expect(out.tokens).toMatchObject({ input: 31, output: 9 })
 	expect(out.models).toStrictEqual(["example/child", "example/test"])
 	expect(out.main_models).toStrictEqual(["example/test"])
 	expect(out.worker_models).toStrictEqual([
@@ -361,15 +358,6 @@ test("cost includes subagent files and model usage", () => {
 	])
 	expect(out.final).toBe("Main answer")
 	expect(out.loads).toStrictEqual([])
-})
-
-test("journal decimal precision survives floating point and scientific notation", () => {
-	const journal = record("main.jsonl", assistant([], 0.1))
-	appendFileSync(
-		journal,
-		'{"type":"model_usage","usage":{"cost":{"total":2.000000000000000001e-1}}}\n',
-	)
-	expect(observe(session, skill, {}, true).cost).toBe("0.3000000000000000001")
 })
 
 test("worker loading another copy counts only as absent target contact", () => {
@@ -505,7 +493,7 @@ test("interrupted journal cannot prove no attempts or a final answer", () => {
 	}
 })
 
-test("calls CLI filters by tool and match", () => {
+test("calls CLI lists only main-session calls and rejects options", () => {
 	record(
 		"main/child.jsonl",
 		assistant([call("write", "child", { path: "child.ts" })]),
@@ -516,23 +504,21 @@ test("calls CLI filters by tool and match", () => {
 			call("edit", "e", { path: "app.ts" }),
 			call("write", "w", { path: "notes.md" }),
 		]),
-		assistant([call("write", "a", { path: "app.ts" })]),
 	)
-	const child = cli(
-		"calls",
-		session,
-		"--tool",
-		"write",
-		"--match",
-		String.raw`\.ts`,
-	)
+	const child = cli("calls", session)
 	expect(child.exitCode).toBe(0)
-	expect(JSON.parse(child.stdout.toString())).toStrictEqual({
-		type: "toolCall",
-		id: "a",
-		name: "write",
-		arguments: { path: "app.ts" },
-	})
+	expect(
+		child.stdout
+			.toString()
+			.trim()
+			.split("\n")
+			.map((line): unknown => JSON.parse(line)),
+	).toStrictEqual([
+		call("edit", "e", { path: "app.ts" }),
+		call("write", "w", { path: "notes.md" }),
+	])
+	// A check that still passes a filter must fail, not see every call.
+	expect(cli("calls", session, "--tool", "write").exitCode).toBe(2)
 })
 
 test("new prompt cannot be graded on a previous answer", () => {

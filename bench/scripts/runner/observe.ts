@@ -5,20 +5,6 @@ import { parseArgs } from "node:util"
 
 import type { JsonObject } from "../core.ts"
 
-// Keep the journal's exact decimal text without changing tool arguments named "total".
-export const amounts = new WeakMap<object, string>()
-const rememberAmount = function (
-	this: object,
-	key: string,
-	value: unknown,
-	context?: { source?: string },
-): unknown {
-	if (key === "total" && typeof value === "number" && context?.source) {
-		amounts.set(this, context.source)
-	}
-	return value
-}
-
 const BUFFER_SIZE = 65_536
 const lines = function* (file: string): Generator<string> {
 	const fd = openSync(file, "r")
@@ -63,10 +49,7 @@ export const optionalRecord = (value: unknown): JsonObject | null =>
 
 const parseEntry = (line: string): JsonObject | null => {
 	try {
-		const entry: unknown = JSON.parse(
-			line,
-			import.meta.main ? undefined : rememberAmount,
-		)
+		const entry: unknown = JSON.parse(line)
 		return isObject(entry) && typeof entry.type === "string" ? entry : null
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) throw error
@@ -154,10 +137,10 @@ export const answer = (message: JsonObject, previous: string): string => {
 
 export const matches = (
 	call: ToolCall,
-	tools: string[] | undefined,
+	tools: string[],
 	match: RegExp | null,
 ): boolean => {
-	if (tools && !tools.includes(call.name)) return false
+	if (!tools.includes(call.name)) return false
 	if (!match) return true
 	// Match the single-line JSON representation with spaces after separators.
 	const args = JSON.stringify(call.arguments, null, 1)
@@ -167,32 +150,19 @@ export const matches = (
 }
 
 const cli = (): void => {
-	const { positionals, values } = parseArgs({
-		options: { tool: { type: "string" }, match: { type: "string" } },
-		allowPositionals: true,
-	})
+	const { positionals } = parseArgs({ allowPositionals: true })
 	const [command, session] = positionals
 	if (
 		positionals.length !== 2 ||
 		session === undefined ||
-		!(
-			command === "calls" ||
-			(command === "final" && Object.keys(values).length === 0)
-		)
+		(command !== "calls" && command !== "final")
 	) {
-		throw new SyntaxError(
-			"usage: observe.ts calls SESSION [--tool NAME] [--match REGEX] | final SESSION",
-		)
+		throw new SyntaxError("usage: observe.ts calls|final SESSION")
 	}
 	if (command === "calls") {
-		const tools = values.tool === undefined ? undefined : [values.tool]
-		// eslint-disable-next-line require-unicode-regexp -- --match patterns keep non-Unicode RegExp semantics
-		const pattern = values.match === undefined ? null : new RegExp(values.match)
 		for (const message of messages(session)) {
 			if (message.role !== "assistant") continue
-			for (const call of calls(message)) {
-				if (matches(call, tools, pattern)) console.log(JSON.stringify(call))
-			}
+			for (const call of calls(message)) console.log(JSON.stringify(call))
 		}
 	} else {
 		let final = ""

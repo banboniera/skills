@@ -25,11 +25,10 @@ Inspect affected changes, untracked files, stashes, branches and remote refs
   rollback to affected files. Never restore from `HEAD`: the user may have
   edited or committed meanwhile.
 - Before destroying anything you didn't create this session, list the exact
-  files, changes or refs. Get user confirmation naming them.
+  files, changes or refs and get user confirmation naming them.
 - After confirmation:
-  - Before deleting files with `git clean`, run `git clean -n` with the intended
-    scope and selection flags. Copy every file the preview lists to a location
-    outside the working tree.
-  - Before `git branch -D`, back up each branch to be deleted.
+  - Before deleting with `git clean`, run `git clean -n` with the intended scope
+    and selection flags. Copy every listed file outside the working tree.
+  - Before `git branch -D`, back up each targeted branch.
 - Recheck the affected work and refs just before acting. If the scope expands,
   stop and get new confirmation.

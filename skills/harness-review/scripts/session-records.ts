@@ -1,16 +1,18 @@
 import { statSync } from "node:fs"
 
 import { decode, increment, lines } from "./session-journal.ts"
+import { projectEvent } from "./session-metadata.ts"
 import { timestamp } from "./session-time.ts"
 
 import type { Counts, Row, Scope, Source } from "./session-journal.ts"
+import type { Event } from "./session-metadata.ts"
 
 type Entry = {
 	line: number
-	stamp: bigint | undefined
-	row: Row & { id: string }
+	inWindow: boolean
+	event: Event
 	parent: string | null
-	identity: string | string[]
+	copyKey: string | undefined
 }
 
 type Records = { linear: boolean; order: Iterable<Entry | null> }
@@ -39,7 +41,7 @@ const walkBranches = function* (
 				remaining--
 				// Restore branch state after the last child.
 				stack.push(null)
-				const next = children.get(item.row.id)
+				const next = children.get(item.event.row.id)
 				// Push in reverse to visit siblings in journal order.
 				if (!next) continue
 				for (let child = next.pop(); child; child = next.pop()) {
@@ -51,10 +53,11 @@ const walkBranches = function* (
 	if (remaining) increment(gaps, "unreachable", remaining)
 }
 
-const hasId = (row: Row): row is Entry["row"] => typeof row.id === "string"
+const hasId = (row: Row): row is Event["row"] => typeof row.id === "string"
 type Journal = {
 	source: Source
 	scope: Scope
+	full: boolean
 	ids: Set<string>
 	gaps: Counts
 	workerId?: unknown
@@ -71,7 +74,7 @@ const entry = (
 		return undefined
 	}
 	if (row.type === "session" || row.type === "title") {
-		if (source.slot && row.type === "session") journal.workerId = row.id
+		if (row.type === "session") journal.workerId = row.id
 		return undefined
 	}
 	const stamp = timestamp(row.timestamp)
@@ -88,49 +91,57 @@ const entry = (
 		increment(gaps, "bad_entry_id")
 		return undefined
 	}
-	const { workerId } = journal
 	ids.add(row.id)
 	const inWindow = scope.since <= stamp && stamp < scope.until
-	let identity: Entry["identity"] = row.id
-	if (source.slot && inWindow) {
-		// Workers can reuse names after a fork. Never merge anonymous or divergent entries.
-		identity =
-			typeof workerId === "string" && workerId.trim()
-				? [source.slot, workerId, Bun.SHA256.hash(raw, "hex")]
-				: [source.path, row.id]
+	let copyKey: string | undefined
+	if (inWindow && source.shared) {
+		const { family, worker } = source
+		const { workerId } = journal
+		if (!worker) copyKey = JSON.stringify([family, String(stamp), row.id])
+		// A reused worker name alone doesn't establish a copy.
+		else if (typeof workerId === "string" && workerId.trim()) {
+			copyKey = JSON.stringify([
+				family,
+				worker,
+				workerId,
+				Bun.SHA256.hash(raw, "hex"),
+			])
+		}
 	}
-	return { line, stamp: inWindow ? stamp : undefined, row, parent, identity }
+	const event = projectEvent(row, inWindow, journal.full)
+	return { line, inWindow, event, parent, copyKey }
 }
-// Keep ancestors for state, but only give in-window entries a report stamp.
 export const records = async (
 	source: Source,
 	gaps: Counts,
 	scope: Scope,
+	full: boolean,
 ): Promise<Records> => {
 	const before = statSync(source.path, { bigint: true })
 	const entries: Entry[] = []
 	const ids = new Set<string>()
-	const journal: Journal = { source, scope, ids, gaps }
+	const journal: Journal = { source, scope, full, ids, gaps }
 	let previous: string | null = null
 	let linear = true
+	let lastInWindow = 0
 	let line = 0
 	for await (const raw of lines(source.path)) {
 		line++
 		const item = entry(journal, raw, line)
 		if (!item) continue
 		if (item.parent !== previous) linear = false
-		previous = item.row.id
+		previous = item.event.row.id
 		entries.push(item)
+		if (item.inWindow) lastInWindow = entries.length
 	}
 	const after = statSync(source.path, { bigint: true })
 	if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) {
 		increment(gaps, "changed_during_scan")
 	}
 	if (linear) {
-		return {
-			linear,
-			order: entries.some((item) => item.stamp !== undefined) ? entries : [],
-		}
+		// Only ancestors of in-window entries can affect the report.
+		entries.length = lastInWindow
+		return { linear, order: entries }
 	}
 	// Broken ancestry counts even when no entries are in the requested window.
 	return { linear, order: walkBranches(entries, ids, gaps) }

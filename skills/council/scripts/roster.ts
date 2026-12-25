@@ -17,7 +17,7 @@ const PROVIDERS = new Map(
 
 export const rankSpares = (
 	spares: string[],
-	authors: Set<string>,
+	authors?: Set<string>,
 ): string[] => {
 	// Promote one unused member per untried provider before returning to roster order.
 	const tried = new Set(
@@ -29,7 +29,7 @@ export const rankSpares = (
 		remaining: string[] = []
 	for (const member of spares) {
 		const provider = PROVIDERS.get(member)
-		if (tried.has(provider) || authors.has(member)) remaining.push(member)
+		if (tried.has(provider) || authors?.has(member)) remaining.push(member)
 		else {
 			preferred.push(member)
 			tried.add(provider)

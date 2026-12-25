@@ -1,3 +1,5 @@
+import { closeSync, openSync, readSync } from "node:fs"
+
 export type Fields = Record<string, unknown>
 export type Row = Fields & { type: string }
 export type Counts = Record<string, number>
@@ -20,8 +22,8 @@ export type Scope = {
 export type Source = {
 	path: string
 	family: string
-	worker: boolean
-	slot?: string | undefined
+	shared: boolean
+	worker?: string
 }
 
 export const increment = (counts: Counts, key: string, count = 1): void => {
@@ -77,23 +79,35 @@ export const decode = (raw: Uint8Array): Row | undefined => {
 	return undefined
 }
 
+const chunkSize = 65_536
+const plainChunks = function* (path: string): Generator<Buffer> {
+	const fd = openSync(path, "r")
+	try {
+		for (;;) {
+			const buffer = Buffer.allocUnsafe(chunkSize)
+			const n = readSync(fd, buffer, 0, buffer.length, null)
+			if (!n) return
+			yield buffer.subarray(0, n)
+		}
+	} finally {
+		closeSync(fd)
+	}
+}
+
 // Yield original line terminators: worker entry identities hash the raw bytes.
 export const lines = async function* (
 	path: string,
 ): AsyncGenerator<Buffer, void> {
 	const gzip = path.endsWith(".gz")
-	const input = Bun.file(path).stream()
 	const chunks = gzip
-		? input.pipeThrough(new DecompressionStream("gzip"))
-		: input
+		? Bun.file(path).stream().pipeThrough(new DecompressionStream("gzip"))
+		: plainChunks(path)
 	const fragments: Buffer[] = []
 	try {
 		for await (const chunk of chunks) {
-			const bytes = Buffer.from(
-				chunk.buffer,
-				chunk.byteOffset,
-				chunk.byteLength,
-			)
+			const bytes = Buffer.isBuffer(chunk)
+				? chunk
+				: Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
 			let start = 0
 			for (
 				let end = bytes.indexOf(newline);

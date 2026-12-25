@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import {
 	existsSync,
 	mkdirSync,
@@ -44,17 +44,10 @@ describe.skipIf(!Bun.which("bwrap"))("trial isolation", () => {
 	it("negative proofs must fail the intended check", async () => {
 		item.checks.push({ name: "other", run: "true" })
 		firstWrong.fails = ["other"]
-		const output = spyOn(console, "log")
-		try {
-			await expect(prove(item, suiteDir, built)).resolves.toStrictEqual([
-				"example wrong[1]: expected rejection by other",
-			])
-			expect(output).toHaveBeenCalledWith(
-				"example: no negative proof for ['other']",
-			)
-		} finally {
-			output.mockRestore()
-		}
+		await expect(prove(item, suiteDir, built)).resolves.toStrictEqual([
+			"example wrong[1]: expected rejection by other",
+			"example: no negative proof for ['other']",
+		])
 	})
 
 	it("setup precedes the proof overlay and preserves the profile base", async () => {

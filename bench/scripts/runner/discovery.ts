@@ -22,6 +22,7 @@ import {
 	resolveEffectiveSubagentPolicy,
 	StructuredSubagentError,
 } from "@oh-my-pi/pi-coding-agent/task/structured-subagent"
+import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 type Request = {
 	model: string
@@ -32,15 +33,7 @@ const parseRequest = (arg: string | undefined): Request => {
 	if (arg === undefined) throw new Error("missing discovery request")
 	const value: unknown = JSON.parse(arg)
 	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("model" in value) ||
-		!("skill" in value) ||
-		!("tools" in value)
-	) {
-		throw new TypeError("invalid discovery request")
-	}
-	if (
+		!isRecord(value) ||
 		typeof value.model !== "string" ||
 		(value.skill !== null && typeof value.skill !== "string") ||
 		(value.tools !== null &&

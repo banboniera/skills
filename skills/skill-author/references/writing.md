@@ -35,45 +35,39 @@ tests.
 
 ## Edit without changing the contract
 
-Record the starting size. Walk through a task and its exception: who acts, when,
-why, with what inputs and under whose authority? Distinguish the requested
-improvement from accidental differences.
+Walk through a task and its exception: who acts, when, why, with what inputs and
+under whose authority? Preserve commands, flags, paths, limits, exceptions and
+entry points unless authorized to change them.
 
-Get required approvals before acting. Preserve commands, flags, paths, limits,
-exceptions and entry points unless the change is authorized.
-
-Before moving or removing guidance, [check callers](#move-or-retire). Clarify
-ownership and order. Merge matching triggers and procedures; split conflicting
-audiences or decisions.
+[Check callers](#move-or-retire) before moving or removing guidance. State who
+does what and in what order. Merge matching triggers and procedures; split
+conflicting audiences or decisions.
 
 Choose a regression case based on what the edit could break:
 
 - **Narrow a filter:** check both what it should drop and the most consequential
   exception it must still admit.
-- **Reword a relationship:** “related to” includes resources that don't belong
-  to the record. Should the rule apply to those too?
+- **Reword a relationship:** if “belongs to” becomes “is related to,” should the
+  rule also cover related resources that don't belong to the record?
 - **Merge matching procedures or split audiences:** check that every affected
   role still receives shared duties before acting.
 - **Reorder instructions:** check which actions each condition governs. For
   example, does a finding discovered mid-task still need both proof and
   approval?
 
-Stop cutting when the next cut would change a required decision. Check links to
-renamed headings. Report unrelated defects separately.
-
 ## Write for the decision
 
 - **Discovery:** choose a name users can request. Make the description stand
   alone: “Fix a flaky browser test or review end-to-end coverage” beats “Use for
   quality.” Check nearby skills before adding exclusions.
-- **Procedure:** give inputs, expected results and a contrasting example.
-  Specify fragile steps. Leave other choices open. Define what workers receive,
-  decide and return. Bound retries and explain recovery.
+- **Procedure:** give inputs, expected results and a contrasting example. Spell
+  out fragile steps. Leave other choices open. Limit retries and explain
+  recovery. Trace the cause of repeated mistakes before adding emphasis.
+- **Workers:** define what each worker receives, decides and returns.
 - **Limits:** verify the target just before a risky action. Offer a safe
-  alternative or say when to stop. Trace repeated mistakes before adding
-  emphasis.
-- **Resources:** keep routine tasks self-contained. Link optional details. Skip
-  scaffolding, empty folders and duplicate policy.
+  alternative or say when to stop.
+- **Resources:** keep routine tasks self-contained. Skip scaffolding, empty
+  folders and duplicate policy.
 
 ## Scripts
 
@@ -86,25 +80,25 @@ steps.
   tell the caller what to do next.
 - Handle known exceptions. For unsupported cases, say what was unexpected and
   what decision or input is needed. Don't guess a default.
-- For writes, deletions or publishing, make retries safe or offer a dry run.
-  Validate targets before acting. If the target is unclear, stop before changing
-  anything. Never expand scope on missing, empty or unrecognized input.
+- For writes, deletions or publishing, validate the target before acting. If
+  it's unclear, stop before changing anything. Never expand scope on missing,
+  empty or unrecognized input. Make retries safe or offer a dry run.
 - Test valid, malformed and exceptional inputs. Test that rejecting a target
   leaves state unchanged.
 
 ## Move or retire
 
-Don't tailor acceptance checks to the proposed replacement. Don't open sealed
-tasks. Use `/bench` for affected cases.
+Don't open sealed tasks. Use `/bench` for affected cases.
 
-1. Search for filenames, headings, anchors, URIs, commands and distinctive
-   wording. Check imports, worker allowlists, autoloads, installation links,
-   tests and docs. Test combined removals: one item may back up another.
-2. Verify the requirement is gone or enforced elsewhere for the same roles,
-   timing and exceptions. Test a dependent task and an unrelated one. Low use or
-   one successful omission doesn't justify removing a safeguard.
-3. Migrate callers together. If there's a replacement, verify it resolves. In
-   all cases, verify no old route or installed copy remains. Report coverage
-   gaps.
-4. In the report, not the procedure, name the interface, policy, model or
-   runtime change that would invalidate the advice.
+1. **Find callers.** Search for filenames, headings, anchors, URIs, commands and
+   distinctive wording. Check imports, worker allowlists, autoloads,
+   installation links, tests and docs.
+2. **Check coverage.** Verify the requirement is gone or enforced elsewhere for
+   the same roles, timing and exceptions. Low use or one successful omission
+   doesn't justify removing a safeguard.
+3. **Test a dependent task and an unrelated one.** If removing several items,
+   test their combined removal: one may mask the loss of another.
+4. **Migrate callers together.** If there's a replacement, verify it resolves.
+   In all cases, verify no old route or installed copy remains.
+5. **Report coverage gaps.** In the report, not the procedure, name the
+   interface, policy, model or runtime change that would invalidate the advice.

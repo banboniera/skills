@@ -20,24 +20,5 @@ the solution:
 - During verification, set `observations` to `[]` and explain why in
   `limitations`.
 
-## Check and report evidence
-
-Look for exceptions to broad claims. When sources disagree, check which claims
-apply to the question.
-
-Report relevant findings, including contrary evidence. Highlight facts that are
-easy to miss, such as differences an average hides. Separate observations from
-assumptions and inferences.
-
-Give the chair primary source URLs for decisive claims. If you saw only a search
-snippet, label it as such and say what the chair needs to verify. Don't present
-the claim as established by the snippet.
-
-If a check is incomplete, say what you checked and what remains unknown. A
-search that finds nothing doesn't prove absence.
-
-## When asked for a recommendation
-
-Judge viable options by the same criteria. Explain who benefits and who bears
-the costs. If the choice turns on an unstated priority, show how different
-priorities would change your recommendation.
+Give the chair primary source URLs for decisive claims. Label search snippets
+and say what needs verification. Snippets alone don't establish a claim.

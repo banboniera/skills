@@ -225,13 +225,10 @@ test("development checks each declared path once and blinds the skill", async ()
 	}
 })
 
-test("development rejects confirmation, missing planned models and missing proofs before spend", async () => {
+test("development rejects confirmation and missing proofs before spend", async () => {
 	await expect(
 		calibrateDevelopment(development({ confirm: true }), unexpected),
 	).rejects.toThrow("development")
-	await expect(
-		calibrateDevelopment(development(), unexpected, SECOND),
-	).rejects.toThrow("models")
 	item.wrong = []
 	await expect(calibrateDevelopment(development(), unexpected)).rejects.toThrow(
 		"wrong",
@@ -596,22 +593,12 @@ test("incomplete runs are counted without submitting their answers", async () =>
 	expect(grades.expectations[0]?.reason).toBe("run not completed")
 })
 
-test("workspace is never used as an answer", async () => {
-	item.checks = [{ name: "verify", run: "test -e report" }]
-	diff = Buffer.from("+Approved with citation.\u00FF", "latin1")
-	final = "Not sure."
-	await gradeRun()
-	expect(runStates).toStrictEqual([
-		{ task: item.prompt, final_answer: final, changes: "", checks: [] },
-	])
-})
-
 test("state masks target name and hides the arm, checks and changes", async () => {
 	item.prompt = "Run /skill:Private-Skill. Not private-skill-other."
 	item.prior_prompts = ["Use Private-Skill.", "Check the draft."]
+	item.checks = [{ name: "check private-skill", run: "test -e report" }]
 	final = "Consulted PRIVATE-SKILL."
-	diff =
-		"diff --git a/private-skill.md b/private-skill.md\n+private-skill content\n"
+	diff = Buffer.from("+Approved private-skill with citation.\u00FF", "latin1")
 	result.checks = [
 		{ name: "check private-skill", passed: true, output: "private-skill OK" },
 	]

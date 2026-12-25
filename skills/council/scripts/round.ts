@@ -12,13 +12,16 @@ type Attempt = {
 	barrierFailed?: boolean
 }
 
-type Plan = {
+export type Session = {
 	spawn: Spawn
 	wait: Wait
 	now: () => number
 	prompt: string
 	fresh: boolean
-	authors: Set<string>
+}
+
+type Plan = Session & {
+	authors?: Set<string>
 	spares: string[]
 	deadline: number
 	checks?: Map<string, Check>
@@ -26,7 +29,7 @@ type Plan = {
 
 type Reply = typeof PROPOSAL | typeof FINDING
 
-type Outcome<S extends Reply> = {
+export type Outcome<S extends Reply> = {
 	answers: Map<string, Parsed<S>>
 	missing: Map<string, string>
 }
@@ -39,14 +42,14 @@ const settle = async (
 ): Promise<Attempt> => {
 	const remaining = (): number => Math.max(0, plan.deadline - plan.now())
 	let barrierFailed = false
+	let result: unknown
 	try {
 		try {
 			// A single batch timeout can consume uncached sibling snapshots.
-			const [result] = await plan.wait([handle], {
+			;[result] = await plan.wait([handle], {
 				timeout: remaining(),
 				raiseErrors: false,
 			})
-			return { key, member, result, jobId: handle.id, barrierFailed }
 		} catch (error) {
 			if (
 				!Error.isError(error) ||
@@ -57,16 +60,15 @@ const settle = async (
 			}
 			// Job failures come back in their slot, so a raised error means the bridge failed.
 			barrierFailed = true
-			const result = await handle.wait({ timeout: remaining() })
-			return { key, member, result, jobId: handle.id, barrierFailed }
+			result = await handle.wait({ timeout: remaining() })
 		}
 	} catch (error) {
-		const result =
+		result =
 			Error.isError(error) && error.name === "TimeoutError"
 				? await stop(handle)
 				: error
-		return { key, member, result, jobId: handle.id, barrierFailed }
 	}
+	return { key, member, result, jobId: handle.id, barrierFailed }
 }
 
 const attempt = async (

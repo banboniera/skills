@@ -149,7 +149,7 @@ const nextTool = (
 		scenario === "verify" && id !== "sol" && id !== "opus"
 			? { observations: [evidence], limitations: [] }
 			: {
-					alternatives: [],
+					caveats: [],
 					claims: [
 						{
 							claim: "Worker ready",
@@ -160,10 +160,7 @@ const nextTool = (
 						},
 					],
 					exposed: false,
-					objection: "Status can change",
 					recommendation: result ? JSON.stringify(result.content) : id,
-					reversal: "Worker offline",
-					unknowns: [],
 				}
 	return { arguments: { data, type: "result" }, name: "yield" }
 }

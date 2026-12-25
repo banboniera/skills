@@ -146,11 +146,7 @@ afterEach(() => {
 type Report = Required<ScanReport> & {
 	window: string[]
 	current_base: Fields
-	local_files: {
-		agent: Record<string, number>
-		project: Record<string, number>
-	}
-	overlapping_files: string[]
+	local_files: { agent: string[]; project: string[] }
 }
 
 const run = (...args: string[]): Bun.SyncSubprocess<"pipe", "pipe"> =>
@@ -282,6 +278,18 @@ test("ranking uses breadth and prevents cross-branch retries", () => {
 	expect(report.tools.read?.calls).toBe(7)
 })
 
+test("multi-chunk results count Unicode bytes and preserve the next entry", () => {
+	log.say("assistant", [call("bash")])
+	log.result("bash", {}, "𝄞".repeat(40_000))
+	log.say("assistant", [call("read")])
+	log.result("read", {}, "é\uD800")
+	const report = scan(["--full"])
+	expect(report.coverage.gaps).toStrictEqual({})
+	expect(report.tools.bash?.max_text_bytes).toBe(160_000)
+	expect(report.tools.read?.max_text_bytes).toBe(3)
+	expect(report.leads.map((row) => row.signal)).toStrictEqual(["large-result"])
+})
+
 test("worker inventory is not receipt and reads require success", () => {
 	const worker = log.worker("Worker.jsonl")
 	worker.add("session_init", {
@@ -322,17 +330,19 @@ test("worker inventory is not receipt and reads require success", () => {
 	worker.add("ttsr_injection", { injectedRules: ["guard"] })
 	const report = scan(["--full"], worker)
 	expect(JSON.stringify(report)).not.toContain("private")
-	expect(report.loads["skill:check"]?.read).toBe(1)
-	expect(report.loads["skill:explicit"]?.invoked).toBe(1)
-	expect(report.loads["skill:auto"]?.autoload).toBe(1)
-	expect(report.loads["rule:guard"]?.injection).toBe(1)
-	const loads = Object.keys(report.loads)
-	loads.sort()
-	expect(loads).toStrictEqual([
+	expect(report.access["skill:check"]?.uri).toBe(1)
+	expect(report.access["skill:explicit"]?.invoked).toBe(1)
+	expect(report.access["skill:auto"]?.autoload).toBe(1)
+	expect(report.access["rule:guard"]?.injection).toBe(1)
+	expect(report.access["skill:part"]).toStrictEqual({ refs: [], uri_range: 1 })
+	const keys = Object.keys(report.access)
+	keys.sort()
+	expect(keys).toStrictEqual([
 		"rule:guard",
 		"skill:auto",
 		"skill:check",
 		"skill:explicit",
+		"skill:part",
 	])
 	expect(report.recorded_contexts).toHaveLength(1)
 	expect(report.recorded_contexts[0]).toMatchObject({
@@ -340,6 +350,89 @@ test("worker inventory is not receipt and reads require success", () => {
 		listed_skills: ["unused"],
 		hidden_skills: ["check"],
 	})
+})
+
+test("contexts merge across prompt sizes, not setups or missing prompts", () => {
+	const setup = { agent: "task", tools: ["read"] }
+	log.add("session_init", { ...setup, systemPrompt: "private" })
+	log.add("session_init", { ...setup, systemPrompt: "private memory" })
+	log.add("session_init", { ...setup, systemPrompt: "secret" })
+	log.add("session_init", setup)
+	log.add("session_init", { ...setup, advisor: "on" })
+	const source = Bun.SHA256.hash(log.path, "hex").slice(0, 12)
+	const report = scan(["--full"])
+	expect(report.recorded_contexts).toStrictEqual([
+		{
+			...setup,
+			count: 4,
+			prompt_observations: 3,
+			min_prompt_bytes: 6,
+			max_prompt_bytes: 14,
+			max_prompt_ref: `${source}:3`,
+			refs: [`${source}:2`, `${source}:3`, `${source}:4`],
+		},
+		{
+			...setup,
+			advisor: "on",
+			count: 1,
+			prompt_observations: 0,
+			refs: [`${source}:6`],
+		},
+	])
+	expect(JSON.stringify(report)).not.toContain("private")
+})
+
+test("mixed skill prompts retain calls, not listings or unrelated assistant prose", () => {
+	log.say("assistant", [
+		text('[IMPORTANT: User invoked the "ignored" skill'),
+		call("read", { path: "skill://listing" }),
+	])
+	log.result("read", {}, "Available skills:\n- ignored")
+	log.say(
+		"assistant",
+		[
+			text("Skill: /private/auto/SKILL.md"),
+			call("read", { path: "skill://actual" }),
+		],
+		{ synthetic: true },
+	)
+	log.say("toolResult", [text(""), text("é".repeat(8192))], {
+		toolCallId: "call-read",
+		toolName: "other",
+	})
+	const report = scan(["--full"])
+	expect(report.access).toMatchObject({
+		"skill:auto": { autoload: 1 },
+		"skill:actual": { uri: 1 },
+	})
+	expect(Object.keys(report.access)).toStrictEqual([
+		"skill:auto",
+		"skill:actual",
+	])
+	expect(report.tools.read).toMatchObject({
+		calls: 2,
+		results: 2,
+		max_text_bytes: 16_385,
+	})
+	expect(JSON.stringify(report)).not.toContain("private")
+})
+
+test("an earlier assistant without calls enables corrections, not sibling retries", () => {
+	const pivot = log.say("assistant", [text("private")])
+	log.say("user", [text("No, I asked for something else")])
+	log.say("assistant", [
+		{ type: "toolCall", name: "bash", arguments: { a: 1, b: 2 } },
+		{ type: "toolCall", name: "bash", arguments: { b: 2, a: 1 } },
+		{ type: "toolCall", name: "bash", arguments: { b: 3, a: 1 } },
+	])
+	log.say("assistant", [call("bash", { a: 1, b: 2 })], { parentId: pivot })
+	const report = scan(["--since", "2026-01-24T00:00:02Z"])
+	expect(
+		report.leads.map(({ signal, count }) => [signal, count]),
+	).toStrictEqual([
+		["possible-correction", 1],
+		["repeat-call", 1],
+	])
 })
 
 test("fork copies do not inflate spend and missing usage is not zero", () => {
@@ -401,7 +494,7 @@ test("copied worker prefix preserves new results and repeats", () => {
 	expect(report.coverage.gaps).toStrictEqual({})
 	expect(report.tools.read?.calls).toBe(3)
 	expect(report.usage.fast?.assistant?.totalTokens?.sum).toBe(24)
-	expect(report.loads["skill:check"]?.read).toBe(1)
+	expect(report.access["skill:check"]?.uri).toBe(1)
 	expect(report.leads.map((row) => [row.signal, row.count])).toStrictEqual([
 		["repeat-call", 1],
 	])
@@ -452,10 +545,14 @@ test("shared workers stay private when either main is skipped", () => {
 	archive.add("compaction")
 	worker.add("reset_boundary")
 	for (const item of [log, archive, worker]) item.save()
+	const id = Bun.SHA256.hash(worker.path, "hex").slice(0, 12)
+	expect(output("--locate", id)).toBe(worker.path)
 	for (const main of [log.path, archive.path]) {
 		for (const live of [true, false]) {
 			env.PI_SESSION_FILE = live ? main : ""
-			const report = live ? cli() : cli("--exclude", basename(main))
+			const args = live ? [] : ["--exclude", basename(main)]
+			expect(run("--locate", id, ...args).exitCode).toBe(2)
+			const report = cli(...args)
 			expect(report.coverage).toMatchObject({ workers: 0, transcripts: 1 })
 			expect(report.leads.map((row) => row.signal)).toStrictEqual([
 				"compaction",
@@ -606,13 +703,12 @@ test("range aliases are excerpts not skill loads", () => {
 		}
 	}
 	const report = scan(["--full"])
-	expect(report.loads).toStrictEqual({})
-	expect(report.skill_reads).toStrictEqual({
-		"skill:check": { uri_range: 6, path_range: 6 },
+	expect(report.access).toStrictEqual({
+		"skill:check": { refs: [], uri_range: 6, path_range: 6 },
 	})
 })
 
-test("full report breaks down requested skill targets without changing loads", () => {
+test("skill targets count once and raw or ranged reads leave room for load refs", () => {
 	for (const target of [
 		"skill://check",
 		"private/check/SKILL.md",
@@ -620,6 +716,7 @@ test("full report breaks down requested skill targets without changing loads", (
 		"private/check/SKILL.md:3-8",
 		"skill://check:raw:1-2",
 		"private/check/SKILL.md:raw",
+		"skill://check:raw",
 	]) {
 		log.read(target)
 	}
@@ -631,12 +728,20 @@ test("full report breaks down requested skill targets without changing loads", (
 		},
 	})
 	const report = scan(["--full"])
-	expect(report.loads["skill:check"]?.read).toBe(3)
-	expect(report.skill_reads).toStrictEqual({
-		"skill:check": { uri: 2, path: 2, uri_range: 2, path_range: 1 },
+	const source = Bun.SHA256.hash(log.path, "hex").slice(0, 12)
+	expect(report.access).toStrictEqual({
+		"skill:check": {
+			refs: [`${source}:3`, `${source}:5`, `${source}:19`],
+			uri: 2,
+			path: 1,
+			uri_raw: 1,
+			path_raw: 1,
+			uri_range: 2,
+			path_range: 1,
+		},
 	})
 	expect(JSON.stringify(report)).not.toContain("private")
-	expect(cli()).not.toHaveProperty("skill_reads")
+	expect(cli()).not.toHaveProperty("access")
 })
 
 test("forks resolve forward references but not ambiguous IDs", () => {
@@ -674,7 +779,7 @@ test("copied calls link new results and sibling overrides are local", () => {
 	expect(report.coverage.copies_skipped).toBe(1)
 	expect(report.coverage.gaps).toStrictEqual({})
 	expect(report.tools.read?.calls).toBe(2)
-	expect(Object.keys(report.loads)).toStrictEqual([
+	expect(Object.keys(report.access)).toStrictEqual([
 		"skill:override",
 		"skill:original",
 	])
@@ -704,7 +809,7 @@ test("window, exclusions, live tree and project boundary", () => {
 		"--full",
 	)
 	expect(report.leads).toStrictEqual([])
-	expect(report.loads["skill:valid"]?.read).toBe(1)
+	expect(report.access["skill:valid"]?.uri).toBe(1)
 	expect(report.coverage).toMatchObject({
 		transcripts: 1,
 		live_skipped: 1,
@@ -752,7 +857,7 @@ test("partial read counts only linked targets in request order", () => {
 			displayReadTargetLinks: ["c", null, "a"],
 		},
 	})
-	expect(Object.keys(scan(["--full"]).loads)).toStrictEqual([
+	expect(Object.keys(scan(["--full"]).access)).toStrictEqual([
 		"skill:a",
 		"skill:c",
 	])
@@ -765,9 +870,9 @@ test("namespaced skill read needs whole skill evidence", () => {
 	log.read("skill://tools/guide.md", {
 		details: { resolvedPath: "/skills/tools/guide.md" },
 	})
-	const { loads } = scan(["--full"])
-	expect(Object.keys(loads)).toStrictEqual(["skill:tools/verify"])
-	expect(loads["skill:tools/verify"]?.read).toBe(1)
+	const { access } = scan(["--full"])
+	expect(Object.keys(access)).toStrictEqual(["skill:tools/verify"])
+	expect(access["skill:tools/verify"]?.uri).toBe(1)
 })
 
 test("truncated and compressed journals", () => {
@@ -794,10 +899,12 @@ test("truncated and compressed journals", () => {
 	])
 })
 
-test("inventory only omits history and config contents", () => {
+test("only inventory lists current files and keeps distinct masked entries", () => {
 	for (const path of [
 		join(project, ".omp/config.yml"),
 		join(agent, "hooks/pre/guard.ts"),
+		join(agent, "skills/private a/SKILL.md"),
+		join(agent, "skills/private b/SKILL.md"),
 		join(agent, "skills/check/SKILL.md"),
 		join(project, ".omp/skills/check/SKILL.md"),
 		join(project, "AGENTS.md"),
@@ -808,10 +915,16 @@ test("inventory only omits history and config contents", () => {
 	const report = cli("--inventory-only")
 	expect(JSON.stringify(report)).not.toContain("private")
 	expect(report).not.toHaveProperty("coverage")
-	expect(report.local_files.project[".omp/config.yml"]).toBe(7)
-	expect(report.local_files.agent["hooks/pre/guard.ts"]).toBe(7)
-	expect(report.local_files.project["AGENTS.md"]).toBe(7)
-	expect(report.overlapping_files).toStrictEqual(["skills/check/SKILL.md"])
+	expect(report.local_files).toStrictEqual({
+		agent: [
+			"hooks/pre/guard.ts",
+			"skills/?/SKILL.md",
+			"skills/?/SKILL.md",
+			"skills/check/SKILL.md",
+		],
+		project: [".omp/config.yml", ".omp/skills/check/SKILL.md", "AGENTS.md"],
+	})
+	expect(cli("--full")).not.toHaveProperty("local_files")
 })
 
 test("current base is separate from sample and uses latest snapshot", () => {
@@ -849,7 +962,7 @@ test("named file ignores neighbors and orphan does not inherit read", () => {
 	other.add("compaction")
 	const report = scan(["--sessions", log.path, "--full"], other)
 	expect(report.leads).toStrictEqual([])
-	expect(report.loads).toStrictEqual({})
+	expect(report.access).toStrictEqual({})
 	expect(report.coverage.gaps.unlinked_result).toBe(1)
 })
 
@@ -909,10 +1022,12 @@ test("invalid records are gaps without discarding adjacent entries or exposing s
 	expect(report.tools).toMatchObject({
 		["__proto__"]: {
 			calls: 1,
-			errors: 1,
 			results: 1,
 		},
 	})
+	expect(report.leads).toMatchObject([
+		{ signal: "tool-error", subject: "__proto__", count: 1 },
+	])
 	expect(report.usage).toHaveProperty(
 		["constructor", "assistant", "requests"],
 		1,
@@ -938,6 +1053,10 @@ test("microsecond UTC boundaries preserve exact timestamps and reject invalid wi
 	for (const args of [
 		["--until", "2026-01-24"],
 		["--since", "private"],
+		["--since", "2026-W04-6"],
+		["--since", "20260124"],
+		["--since", "2026-01-24x12:00:00"],
+		["--since", "2026-01-24T12:00:00+24:00"],
 		["--full", "--inventory-only"],
 	]) {
 		const result = run(...args)

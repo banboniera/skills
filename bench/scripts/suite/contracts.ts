@@ -37,9 +37,6 @@ const inference = (
 		(bound) => bound === "chernoff" || bound === "bernstein",
 		"chernoff or bernstein",
 	)
-	if ("confirmation_budget_usd" in data) {
-		errors.push("remove contract.confirmation_budget_usd; sizing was retired")
-	}
 	const calibration = Boolean(data.calibration)
 	const diagnostic = Boolean(data.diagnostic)
 	if (calibration || diagnostic) {
@@ -95,34 +92,6 @@ const quality = (fields: Fields): void => {
 	}
 }
 
-const contractProblems = (
-	contract: unknown,
-	selected: Set<string>,
-	confirm: boolean,
-): string[] => {
-	if (!isRecord(contract)) return ["contract must be an object"]
-	const errors: string[] = []
-	rejectUnknown(errors, selected, new Set(kinds), "unknown case kinds:")
-	const fields = new Fields(errors, contract, "contract.")
-	inference(
-		fields,
-		SAMPLES.filter((kind) => selected.has(kind)),
-		confirm,
-	)
-	fields.optional("pilot", text, "a rollback condition")
-	if (confirm && "pilot" in contract) {
-		errors.push("pilot is only for development")
-	}
-	fields.check("behavior", text, "a nonempty string")
-	fields.optional(
-		"cost_metric",
-		(metric) => metric === "usd" || metric === "tokens" || metric === "seconds",
-		"usd, tokens or seconds",
-	)
-	quality(fields)
-	return errors
-}
-
 export const designProblems = (
 	data: JsonObject,
 	planned: Iterable<string>,
@@ -141,9 +110,29 @@ export const designProblems = (
 	if (!selected.has("ordinary") && !selected.has("control")) {
 		errors.push("suite needs at least one control or ordinary case")
 	}
-	errors.push(...contractProblems(data.contract, selected, confirm))
-	if (isRecord(data.contract)) {
-		errors.push(...routingContractProblems(data.skill, data.contract))
+	const { contract } = data
+	if (!isRecord(contract)) {
+		errors.push("contract must be an object")
+		return errors
 	}
+	rejectUnknown(errors, selected, new Set(kinds), "unknown case kinds:")
+	const fields = new Fields(errors, contract, "contract.")
+	inference(
+		fields,
+		SAMPLES.filter((kind) => selected.has(kind)),
+		confirm,
+	)
+	fields.optional("pilot", text, "a rollback condition")
+	if (confirm && "pilot" in contract) {
+		errors.push("pilot is only for development")
+	}
+	fields.check("behavior", text, "a nonempty string")
+	fields.optional(
+		"cost_metric",
+		(metric) => metric === "usd" || metric === "tokens" || metric === "seconds",
+		"usd, tokens or seconds",
+	)
+	quality(fields)
+	errors.push(...routingContractProblems(data.skill, contract))
 	return errors
 }

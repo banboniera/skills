@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { Evidence } from "./session-facts.ts"
 import {
 	decode,
-	dictionary,
 	increment,
 	journalError,
 	lines,
@@ -13,12 +12,12 @@ import {
 } from "./session-journal.ts"
 import { context, label } from "./session-metadata.ts"
 import { InputError, options } from "./session-options.ts"
-import { sources } from "./session-sources.ts"
+import { sessionGroups, sources } from "./session-sources.ts"
 import { formatTime } from "./session-time.ts"
 import { Transcript } from "./session-transcript.ts"
 
 import type { ScanReport } from "./session-facts.ts"
-import type { Counts, Row } from "./session-journal.ts"
+import type { Row } from "./session-journal.ts"
 import type { Context } from "./session-metadata.ts"
 import type { Options } from "./session-options.ts"
 
@@ -59,16 +58,14 @@ const nativeFiles = [
 	"hooks/post/*.js",
 ]
 
-type Inventory = {
-	local_files: { agent: Counts; project: Counts }
-	overlapping_files: string[]
-}
-type Output = Partial<Inventory> & {
+type Inventory = { agent: string[]; project: string[] }
+type Output = Partial<ScanReport> & {
+	local_files?: Inventory
 	current_base?: Context
 	window?: string[]
-} & Partial<ScanReport>
-const files = (root: string, patterns: string[]): Counts => {
-	const found = dictionary<number>()
+}
+const files = (root: string, patterns: string[]): string[] => {
+	const found: string[] = []
 	if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) return found
 	for (const pattern of patterns) {
 		const paths = new Bun.Glob(pattern).scanSync({
@@ -76,12 +73,12 @@ const files = (root: string, patterns: string[]): Counts => {
 			dot: true,
 			followSymlinks: true,
 		})
-		for (const path of [...paths].sort()) {
+		for (const path of paths) {
 			const key = path
 				.split("/")
 				.map((part) => (part === ".mcp.json" ? part : label(part)))
 				.join("/")
-			found[key] = statSync(join(root, path)).size
+			found.push(key)
 		}
 	}
 	return found
@@ -90,11 +87,12 @@ const files = (root: string, patterns: string[]): Counts => {
 const inventory = (agentDir: string, projectDir: string): Inventory => {
 	const agent = files(agentDir, nativeFiles)
 	const project = files(projectDir, [...contextFiles, "mcp.json", ".mcp.json"])
-	const local = files(join(projectDir, ".omp"), nativeFiles)
-	for (const [key, size] of Object.entries(local)) project[`.omp/${key}`] = size
-	const overlapping = Object.keys(local).filter((key) => key in agent)
-	overlapping.sort()
-	return { local_files: { agent, project }, overlapping_files: overlapping }
+	for (const key of files(join(projectDir, ".omp"), nativeFiles)) {
+		project.push(`.omp/${key}`)
+	}
+	agent.sort()
+	project.sort()
+	return { agent, project }
 }
 
 const currentContext = async (): Promise<Context> => {
@@ -120,19 +118,25 @@ const currentContext = async (): Promise<Context> => {
 
 const audit = async (flags: Options): Promise<Output | string> => {
 	const { scope, agentDir, full, current, inventoryOnly, locate } = flags
+	const report =
+		current && locate === undefined
+			? { current_base: await currentContext() }
+			: {}
+	if (inventoryOnly) {
+		return { local_files: inventory(agentDir, scope.project), ...report }
+	}
 	const evidence = new Evidence(full)
+	const groups = await sessionGroups(scope, evidence.coverage)
 	if (locate !== undefined) {
-		for await (const source of sources(scope, evidence.coverage)) {
-			if (sourceId(source.path) === locate) return source.path
+		for (const [main, { workers }] of groups) {
+			if (sourceId(main) === locate) return main
+			for (const worker of workers) {
+				if (sourceId(worker) === locate) return worker
+			}
 		}
 		throw new InputError("reference not found in scope")
 	}
-	const report = {
-		...((full || inventoryOnly) && inventory(agentDir, scope.project)),
-		...(current && { current_base: await currentContext() }),
-	}
-	if (inventoryOnly) return report
-	for await (const source of sources(scope, evidence.coverage)) {
+	for await (const source of sources(groups, evidence.coverage)) {
 		try {
 			await new Transcript(evidence, source).visit(scope)
 		} catch (error) {

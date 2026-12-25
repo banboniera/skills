@@ -21,5 +21,4 @@ interruptMode: never
 Fix unexpected failures. For expected ones, check the prerequisite or exit code
 and propagate other errors.
 
-Use `|| true` only if the command can fail solely for the expected reason.
-Explain in a comment why `|| true` is safe.
+Use `|| true` only if no other failure is possible. Comment why it's safe.

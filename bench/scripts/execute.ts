@@ -28,8 +28,7 @@ type Batch = Settings &
 
 // Draw independent bits for pair position and first arm from one stable digest.
 export const schedule = (
-	index: Pick<Batch, "cases" | "routing" | "reps" | "seed">,
-	out: string,
+	index: Pick<Batch, "cases" | "routing" | "reps" | "seed" | "out">,
 ): Job[] => {
 	const pairs: {
 		key: string
@@ -38,26 +37,21 @@ export const schedule = (
 		item: AgentCase
 		rep: number
 	}[] = []
-	const probes: AgentCase[] = []
-	for (const probe of index.routing) {
-		probes.push({ ...probe, prompt: probe.query })
-	}
-	for (const [group, items] of [
-		[RUNS, Object.values(index.cases)],
-		[PROBES, probes],
-	] as const) {
-		for (const item of items) {
-			for (let rep = 1; rep <= index.reps; rep++) {
-				const key = fingerprint([index.seed, group, item.id, rep])
-				pairs.push({
-					key: key.slice(1),
-					baselineFirst: key.charAt(0) < "8",
-					group,
-					item,
-					rep,
-				})
-			}
+	const add = (group: string, item: AgentCase): void => {
+		for (let rep = 1; rep <= index.reps; rep++) {
+			const key = fingerprint([index.seed, group, item.id, rep])
+			pairs.push({
+				key: key.slice(1),
+				baselineFirst: key.charAt(0) < "8",
+				group,
+				item,
+				rep,
+			})
 		}
+	}
+	for (const item of Object.values(index.cases)) add(RUNS, item)
+	for (const probe of index.routing) {
+		add(PROBES, { ...probe, prompt: probe.query })
 	}
 	pairs.sort((a, b) => (a.key < b.key ? -1 : Number(a.key > b.key)))
 	const jobs: Job[] = []
@@ -69,7 +63,7 @@ export const schedule = (
 				arm,
 				rep,
 				readOnly: group === PROBES,
-				path: join(out, trialDir(group, item.id, arm, rep)),
+				path: join(index.out, trialDir(group, item.id, arm, rep)),
 			})
 		}
 	}
@@ -126,7 +120,7 @@ const dispatch = async (
 export const execute = async (execution: Execution): Promise<number> => {
 	const { index, receipt, db } = execution
 	const { out, model, cap } = index
-	const jobs = schedule(index, out)
+	const jobs = schedule(index)
 	mkdirSync(dirname(out), { mode, recursive: true })
 	mkdirSync(out, { mode })
 	const plan = db.recordPlan(
@@ -144,10 +138,7 @@ export const execute = async (execution: Execution): Promise<number> => {
 		throw new Error("session reservation exceeds the approved budget")
 	}
 	try {
-		if (index.freeze_digest) {
-			const problem = db.claim(index.suite_digest, plan, index.freeze_digest)
-			if (problem) throw new Error(problem)
-		}
+		if (index.freeze_digest) db.claim(index.suite_digest, plan)
 		console.log(`Plan ${plan}: ${jobs.length} sessions reserved`)
 		return await dispatch(execution, jobs, tickets)
 	} finally {

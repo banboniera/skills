@@ -72,7 +72,7 @@ export class Profile {
 				PI_CONFIG_FILES: this.overlay,
 				OMP_PROFILE: "",
 			},
-			...(endpoint ? { relay: { socket: endpoint, port: PORT } } : undefined),
+			...(endpoint ? { relaySocket: endpoint } : undefined),
 		}
 	}
 	public command(model: string, endpoint: string, ...args: string[]): string[] {

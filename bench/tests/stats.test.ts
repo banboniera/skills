@@ -50,7 +50,7 @@ const measured = (value: number | null): number => {
 const wins = byIndex(8, (i) => pair(i, "fail"))
 
 test("uses a loss limit independent of gain", () => {
-	const contract = { ...quality, behavior: "build", max_quality_loss: 0.02 }
+	const contract = { ...quality, max_quality_loss: 0.02 }
 	expect(
 		designProblems({ contract }, ["target", "control"], true),
 	).toStrictEqual([])
@@ -207,7 +207,7 @@ const sampleCases = (): JsonObject[] =>
 	}))
 
 test("rejects asymmetric worker grading for calibration", () => {
-	const contract = { ...quality, behavior: "build", calibration: true }
+	const contract = { ...quality, calibration: true }
 	const cases = sampleCases()
 	const [first] = cases
 	if (!first) throw new Error("Missing target case")
@@ -228,7 +228,7 @@ test("rejects asymmetric worker grading for calibration", () => {
 
 test("checks design routing limits without requiring probes", () => {
 	const routing = { max_miss_rate: 0.1, max_false_load_rate: 0 }
-	const contract = { ...quality, behavior: "build", routing }
+	const contract = { ...quality, routing }
 	const kinds = ["target", "control"]
 	expect(designProblems({ skill: "fix", contract }, kinds, true)).toStrictEqual(
 		[],
@@ -242,30 +242,11 @@ test("checks design routing limits without requiring probes", () => {
 	).toMatch(/max_false_load_rate/u)
 })
 
-test("rejects uncovered strata in the design before authoring", () => {
-	const contract: JsonObject = {
-		...quality,
-		behavior: "build",
-		usage_weights: { target: 1 },
-	}
-	const kinds = ["target", "ordinary", "critical"]
-	expect(designProblems({ contract }, kinds, true).join(" ")).toMatch(
-		/usage_weights/u,
-	)
-	contract.usage_weights = { target: 0.3, ordinary: 0.7 }
-	expect(designProblems({ contract }, kinds, true)).toStrictEqual([])
-	contract.max_cost_ratio = 0
-	expect(designProblems({ contract }, kinds, true).join(" ")).toMatch(
-		/max_cost_ratio/u,
-	)
-})
-
 test("requires complete prespecified weights and valid inference options", () => {
 	const cases = sampleCases()
 	const weights = { target: 0.2, ordinary: 0.7, adjacent: 0.1 }
 	const contract = {
 		...quality,
-		behavior: "build",
 		bound: "bernstein",
 		usage_weights: weights,
 	}
@@ -287,7 +268,6 @@ test("requires complete prespecified weights and valid inference options", () =>
 	for (const [key, bad] of Object.entries({
 		bound: "unknown",
 		diagnostic: true,
-		confirmation_budget_usd: 1000,
 		calibration: 1,
 	})) {
 		expect(

@@ -2,8 +2,6 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import process from "node:process"
 
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
-
 import { fingerprint, finite } from "../core.ts"
 import { Freeze } from "./freeze.ts"
 import { Money } from "./money.ts"
@@ -132,10 +130,6 @@ export class Ledger {
 	}
 
 	public freeze(target: string, experiment: JsonObject): string {
-		const { design } = experiment
-		if (!isRecord(design) || Object.keys(design).length === 0) {
-			throw new Error("new freezes require an experiment design")
-		}
 		const id = crypto.getRandomValues(new Uint8Array(idBytes)).toHex()
 		const digest = fingerprint(experiment)
 		const fields = JSON.stringify(experiment, finite)
@@ -168,14 +162,9 @@ export class Ledger {
 		return new Freeze(id, row.digest, row.fields)
 	}
 
-	public register(
-		digest: string,
-		id: string,
-		design: JsonObject,
-		holdout: string,
-	): void {
+	public register(digest: string, id: string, holdout: string): void {
 		this.write(() => {
-			this.available(id).checkDesign(design)
+			this.available(id)
 			const batch = this.db
 				.query(
 					`
@@ -223,39 +212,16 @@ export class Ledger {
 		return new Freeze(row.id, row.digest, row.fields, row.holdout)
 	}
 
-	public claim(
-		digest: string,
-		plan: string,
-		freezeDigest: string,
-	): string | null {
-		return this.write(() => {
-			const row = this.db
-				.query<Pick<Registration, "plan_id" | "digest">, [string]>(
-					`
-				SELECT batches.plan_id, freezes.digest FROM batches
-				JOIN freezes ON batches.freeze_id = freezes.id
-				JOIN experiments ON experiments.freeze_id = freezes.id
-				JOIN panels ON panels.batch_digest = batches.digest
-				WHERE batches.digest = ?`,
-				)
-				.get(digest)
-			if (!row) return "confirmation batch is not registered"
-			if (row.plan_id !== null) {
-				return "confirmation batch has already been claimed"
-			}
-			if (row.digest !== freezeDigest) {
-				return "confirmation candidate or experiment does not match the freeze"
-			}
-			if (
-				this.db.query("SELECT id FROM plans WHERE id = ?").get(plan) === null
-			) {
-				return "confirmation plan is not recorded"
-			}
-			this.db
-				.query("UPDATE batches SET plan_id = ? WHERE digest = ?")
-				.run(plan, digest)
-			return null
-		})
+	// Another process can claim the batch after the caller checks its registration.
+	public claim(digest: string, plan: string): void {
+		const { changes } = this.db
+			.query(
+				"UPDATE batches SET plan_id = ? WHERE digest = ? AND plan_id IS NULL",
+			)
+			.run(plan, digest)
+		if (!changes) {
+			throw new Error("confirmation batch is unregistered or already claimed")
+		}
 	}
 	// Acquire the write lock before reading any state used to decide a write.
 	private write<T>(operation: () => T): T {

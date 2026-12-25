@@ -16,15 +16,15 @@ interruptMode: never
 
 # Synchronize on state
 
-Wait for a signal, Promise, query state or database commit. When waiting for a
-serial read, use a timeout.
+Wait for a signal, Promise, query state or database commit. Use a timeout for
+serial reads.
 
 - Never delay on the Qt GUI thread or in request paths, even with zero-delay
   timers.
-- Elsewhere, allow real delays only in these cases:
-  - Protocol or device requirements: cite the requirement.
-  - Polling or backoff in a background task or thread: name the interval.
-  - Temporary probes: revert them before finishing.
+- Elsewhere, allow real delays only for:
+  - Protocol or device requirements (cite them).
+  - Polling or backoff in a background task or thread (name the interval).
+  - Temporary probes (revert before finishing).
 - Instead of calling `processEvents()`, move blocking work to a `QThread` or
   `QThreadPool` worker that reports back via signals.
 - In tests, await observable state or advance fake time. For platform clock

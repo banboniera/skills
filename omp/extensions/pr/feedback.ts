@@ -1,161 +1,113 @@
 import type { Remote } from "./github.ts"
 import type { GhComment, GhThread } from "./responses.ts"
 
-export type Comment = {
-	author: string
-	body: string
-}
-export type Thread = {
-	id: string
-	path: string
-	line: number | null
-	outdated: boolean
-	replyTo: number
-	comments: Comment[]
-}
-// The PR description is itself a comment by the PR author.
-export type Feedback = Comment & {
-	comments: Comment[]
-	reviews: Comment[]
-	threads: Thread[]
-}
-
-const THREAD_LINK_ITEM = /^- .*\/blob\/\w+\/(?<line>[^)#\s]+#L\d+)\).*\n?/gmu
-const ALT_TEXT = /\balt="(?<alt>[^"]*)"/u
-const SUMMARY = /<summary>(?<summary>[\s\S]*?)<\/summary>/u
-
-// Bot prompts repeat feedback. PR summaries and run metadata add none.
+// Bot prompts repeat findings. Strip known boilerplate, not lines that link to code.
 const NOISE_SUMMARY =
 	/prompt (?:for|to fix with) ai|fix with agent prompt|prompt to fix review comments|review info|about codex|supported by static analysis|walkthrough|passed checks/iu
-// CodeRabbit sections without feedback.
 const NOISE_SECTIONS =
 	/<!--\s*(?<section>review_stack_entry|walkthrough|pre_merge_checks_walkthrough|autofix_checkbox|tips)_start\s*-->[\s\S]*?<!--\s*\k<section>_end\s*-->/gu
-// Bot status updates and notices of findings already in threads.
 const STATUS_ONLY =
 	/<!--\s*(?:codex-pull-request-review-summary|This is an auto-generated comment: rate limited by coderabbit\.ai)\s*-->/u
 const HEADER_ONLY =
 	/^(?:### 💡 Codex Review\s+Here are some automated review suggestions for this pull request\.\s+\*\*Reviewed commit:\*\* `\w+`|\*\*Actionable comments posted: \d+\*\*|`[^`]+` has reached the \d+-credit limit for trial accounts\..*)$/u
 
-const stripMarkup = (body: string): string =>
-	body
-		.replace(NOISE_SECTIONS, "")
-		// Resource warnings concern the bot's setup, not the PR.
-		.replaceAll(/<!--[^>]*resource warnings[^>]*-->\s*(?:>[^\n]*\n?)+/gu, "")
-		// Inline threads appear separately.
-		.replaceAll(/^.*#discussion_r\d+.*$\n?/gmu, "")
-		.replaceAll(/<!--[\s\S]*?-->/gu, "")
-		.replaceAll(/<picture>[\s\S]*?<\/picture>/gu, "")
-		.replaceAll(
-			/<img\b[^>]*>/gu,
-			(img) => ALT_TEXT.exec(img)?.groups?.alt ?? "",
-		)
-		.replaceAll(/<a\b[^>]*>(?<text>[\s\S]*?)<\/a>/gu, "$<text>")
-		.replaceAll(
-			/<(?<tag>h[1-6])>(?<inner>[\s\S]*?)<\/\k<tag>>/gu,
-			(_match: string, heading: string, inner: string) =>
-				`${"#".repeat(Number(heading[1]))} ${inner}`,
-		)
-		.replaceAll("&nbsp;", " ")
-		.replaceAll(/^\s*<sub>[\s\S]*?<\/sub>\s*$/gmu, "")
-		.replaceAll(
-			/^Note: If this suggestion doesn't match your team's coding style.*$/gmu,
-			"",
-		)
-		.replaceAll(/^Useful\? React with 👍 \/ 👎\.$/gmu, "")
-
-const closeDetails = (
-	text: string,
-	start: number | undefined,
-	end: number,
-): [string, number] => {
-	if (start === undefined) return [text, end]
-	const summary = SUMMARY.exec(text.slice(start, end))?.groups?.summary ?? ""
-	return NOISE_SUMMARY.test(summary)
-		? [text.slice(0, start) + text.slice(end), start]
-		: [text, end]
-}
-
-// An agent prompt can nest inside a useful nitpick. Check each block's own summary.
+// A prompt can be nested inside a useful review. Match each block's own summary.
 const stripNoiseDetails = (input: string): string => {
 	let text = input
-	const tag = /<details\b[^>]*>|<\/details>/gu
-	const starts: number[] = []
+	const tag =
+		/<details\b[^>]*>(?:\s*<summary>(?<title>[\s\S]*?)<\/summary>)?|<\/details>/gu
+	const starts: (number | undefined)[] = []
 	for (let match = tag.exec(text); match; match = tag.exec(text)) {
-		if (match[0].startsWith("</")) {
-			;[text, tag.lastIndex] = closeDetails(text, starts.pop(), tag.lastIndex)
-		} else starts.push(match.index)
+		if (match[0] !== "</details>") {
+			const title = match.groups?.title
+			starts.push(title && NOISE_SUMMARY.test(title) ? match.index : undefined)
+			continue
+		}
+		const start = starts.pop()
+		if (start === undefined) continue
+		text = text.slice(0, start) + text.slice(tag.lastIndex)
+		tag.lastIndex = start
 	}
 	return text
 }
 
-const tidy = (text: string): string =>
-	text
-		.replaceAll(/<summary>(?<summary>[\s\S]*?)<\/summary>/gu, "$<summary>:")
-		.replaceAll(/<\/?(?:details|blockquote|sup)\b[^>]*>/gu, "")
-		// Headings left with nothing under them.
-		.replaceAll(/^#{1,6} [^\n]*\n\s*(?=#{1,6} |$(?![\s\S]))/gmu, "")
-		// Separators left around removed sections.
-		.replaceAll(/^(?:\s*---\s*\n)+|(?:\n\s*---\s*)+$/gu, "")
-		.replaceAll(/\n---\s*\n(?:\s*\n)*(?=---\s*\n)/gu, "\n")
+const bodyOf = ({ author, body }: GhComment): string => {
+	if (author?.__typename !== "Bot") return body
+	if (STATUS_ONLY.test(body)) return ""
+	const text = stripNoiseDetails(
+		body.replace(NOISE_SECTIONS, "").replaceAll(/<!--[\s\S]*?-->/gu, ""),
+	)
+		.replaceAll(/^Useful\? React with 👍 \/ 👎\.$/gmu, "")
 		.replaceAll(/\n{3,}/gu, "\n\n")
 		.trim()
-
-const stripBotNoise = (body: string): string => {
-	if (STATUS_ONLY.test(body)) return ""
-	const text = tidy(stripNoiseDetails(stripMarkup(body)))
 	return HEADER_ONLY.test(text) ? "" : text
 }
 
-const toComment = ({ author, body }: GhComment): Comment => ({
-	author: author?.login ?? "ghost",
-	body: author?.__typename === "Bot" ? stripBotNoise(body) : body,
-})
+const authorOf = ({ author }: GhComment): string =>
+	author?.__typename === "Bot"
+		? `${author.login} [bot]`
+		: (author?.login ?? "ghost")
 
-const toThreads = (thread: GhThread): Thread[] => {
-	const [first] = thread.comments.nodes
-	if (!first) return []
+const renderThread = (thread: GhThread): string => {
+	const { nodes } = thread.comments
+	const [first] = nodes
+	if (!first) return ""
+	const { id, path, line, isOutdated } = thread
+	const where = line === null ? path : `${path}:${line}`
+	const heading = `### Thread ${id}: ${where} (reply to comment ${first.databaseId})${isOutdated ? ", outdated" : ""}`
 	return [
-		{
-			comments: thread.comments.nodes.map(toComment),
-			id: thread.id,
-			line: thread.line,
-			outdated: thread.isOutdated,
-			path: thread.path,
-			replyTo: first.databaseId,
-		},
-	]
+		heading,
+		...nodes.map((item) => `${authorOf(item)}: ${bodyOf(item)}`),
+	].join("\n\n")
 }
 
-// Bot summaries link findings that already appear as threads.
-const dropThreadLinks = (body: string, threadLines: Set<string>): string =>
-	body
-		.replace(THREAD_LINK_ITEM, (listItem, line: string) =>
-			threadLines.has(line) ? "" : listItem,
-		)
-		// File headings left with no items.
-		.replaceAll(/^\*\*`[^`\n]+`\*\*\n+(?=\*\*`|\s*$(?![\s\S]))/gmu, "")
-		.trim()
-
-export const prepareFeedback = ({
-	pullRequest,
-	comments,
-	reviews,
-}: Remote): Feedback => {
-	const threads = pullRequest.threads.flatMap(toThreads)
-	const threadLines = new Set(
-		threads.map(({ path, line }) => `${path}#L${String(line)}`),
-	)
-	const summaries = (items: GhComment[]): Comment[] =>
-		items
-			.map((item) => {
-				const { author, body } = toComment(item)
-				return { author, body: dropThreadLinks(body, threadLines) }
-			})
-			.filter(({ body }) => body)
-	return {
-		...toComment(pullRequest),
-		comments: summaries(comments),
-		reviews: summaries(reviews),
-		threads,
+const renderComments = (title: string, comments: GhComment[]): string => {
+	const lines: string[] = []
+	for (const item of comments) {
+		const body = bodyOf(item)
+		if (body) lines.push(`From ${authorOf(item)}:\n${body}`)
 	}
+	return lines.length > 0 ? `## ${title}\n\n${lines.join("\n\n")}` : ""
 }
+
+// Shared steps can produce identical failure logs across jobs.
+const renderChecks = ({
+	failedChecks,
+	pendingChecks,
+}: Remote["checks"]): string => {
+	const firstByLog = new Map<string, string>()
+	const lines: string[] = []
+	for (const { name, description, log } of failedChecks) {
+		const first = firstByLog.get(log)
+		lines.push(`### ${name}${first ? `: same log as ${first}` : ""}`)
+		if (description) lines.push(description)
+		if (!first) {
+			firstByLog.set(log, name)
+			lines.push(`\`\`\`\n${log}\n\`\`\``)
+		}
+	}
+	if (lines.length > 0) lines.unshift("## Failed checks")
+	if (pendingChecks.length > 0) {
+		lines.push(`Checks still running: ${pendingChecks.join(", ")}`)
+	}
+	return lines.join("\n")
+}
+
+export const renderFeedback = ({
+	pullRequest: pr,
+	reviews,
+	comments,
+	checks,
+}: Remote): string =>
+	[
+		`# Pull request: ${pr.title}\nAuthor: ${authorOf(pr)}\nBase branch: ${pr.base}\nYou post as: ${pr.viewer}`,
+		bodyOf(pr),
+		"## Unresolved review threads",
+		pr.threadsTruncated ? "Only the first 100 threads were fetched." : "",
+		...pr.threads.map(renderThread),
+		renderComments("Review summaries", reviews),
+		renderComments("Top-level comments", comments),
+		renderChecks(checks),
+	]
+		.filter(Boolean)
+		.join("\n\n")

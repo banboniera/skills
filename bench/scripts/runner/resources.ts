@@ -1,5 +1,4 @@
-import { Money } from "../spend/money.ts"
-import { amounts, optionalRecord } from "./observe.ts"
+import { optionalRecord } from "./observe.ts"
 
 const tokens = ["input", "output", "cacheRead", "cacheWrite"] as const
 
@@ -10,7 +9,6 @@ type WorkerModel = {
 
 type Counts = Record<(typeof tokens)[number], number | null>
 export type Usage = {
-	cost: string | null
 	tokens: Counts
 	models: string[]
 	main_models: string[]
@@ -29,7 +27,6 @@ export class Resources {
 	public readonly models = new Set<string>()
 	public readonly toolCalls = new Map<string, number>()
 	public toolErrors: number | null = 0
-	private cost: Money | null = Money.zero
 	private readonly counts: Counts = {
 		input: 0,
 		output: 0,
@@ -43,12 +40,6 @@ export class Resources {
 	}
 	public bill(value: unknown): void {
 		const usage = optionalRecord(value)
-		const cost = optionalRecord(usage?.cost)
-		if (cost?.total === null || cost?.total === undefined) this.cost = null
-		else {
-			const amount = Money.parse(amounts.get(cost) ?? cost.total)
-			this.cost = this.cost?.add(amount) ?? null
-		}
 		for (const key of tokens) {
 			const count = usage?.[key]
 			if (
@@ -67,7 +58,6 @@ export class Resources {
 			role,
 			models: [...child.models].sort(),
 		})
-		this.cost = this.cost && child.cost ? this.cost.add(child.cost) : null
 		this.toolErrors = add(this.toolErrors, child.toolErrors)
 		for (const key of tokens) {
 			this.counts[key] = add(this.counts[key], child.counts[key])
@@ -83,7 +73,6 @@ export class Resources {
 			for (const model of worker.models) models.add(model)
 		}
 		return {
-			cost: known ? (this.cost?.toString() ?? null) : null,
 			tokens: this.counts,
 			models: [...models].sort(),
 			main_models: [...this.models].sort(),

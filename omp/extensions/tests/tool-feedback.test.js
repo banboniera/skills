@@ -5,22 +5,18 @@ import { join } from "node:path"
 
 import { install } from "../tool-feedback.ts"
 
-/** @param {string} dir */
-const session = (dir) => {
+/** @param {string} marker */
+const session = (marker) => {
 	const events = new Map()
-	install({ on: (name, handler) => events.set(name, handler) }, dir)
+	install({ on: (name, handler) => events.set(name, handler) }, marker)
 	return {
 		tool_call: events.get("tool_call"),
 		tool_result: events.get("tool_result"),
 	}
 }
-const lookup = {
-	toolName: "bash",
-	input: { command: "mcp__context7_query_docs /example/lib question" },
-}
+const lookup = { toolName: "mcp__context7_query_docs" }
 const quota = {
 	...lookup,
-	isError: true,
 	content: [
 		{
 			type: "text",
@@ -29,44 +25,30 @@ const quota = {
 	],
 }
 
-test("shares a temporary cooldown only across the affected profile", () => {
+test("shares a temporary Context7 cooldown across sessions", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "feedback-"))
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-	const worker = session(dir)
-	const parent = session(dir)
-	parent.tool_result({ ...quota, toolName: "read" })
+	const marker = join(dir, "missing", "quota")
+	const worker = session(marker)
+	const parent = session(marker)
+
+	await parent.tool_result({ ...quota, toolName: "read" })
+	await parent.tool_result({
+		...lookup,
+		content: [{ type: "text", text: "ordinary failure" }],
+	})
 	expect(worker.tool_call(lookup)).toBeUndefined()
-	parent.tool_result({ ...quota, isError: false })
+
+	const reply = await parent.tool_result(quota)
+	expect(Object.keys(reply)).toStrictEqual(["additionalContext"])
 	expect(worker.tool_call(lookup).block).toBe(true)
 	expect(
 		worker.tool_call({ toolName: "mcp__context7_resolve_library_id" }).block,
 	).toBe(true)
-	expect(
-		worker.tool_call({
-			toolName: "bash",
-			input: { command: "mcp__context7_query_docs --help" },
-		}),
-	).toBeUndefined()
-	expect(session(join(dir, "other")).tool_call(lookup)).toBeUndefined()
-	utimesSync(join(dir, "context7-quota"), 0, 0)
-	expect(worker.tool_call(lookup)).toBeUndefined()
-	parent.tool_result(quota)
-	expect(worker.tool_call(lookup).block).toBe(true)
-})
+	expect(worker.tool_call({ toolName: "bash" })).toBeUndefined()
 
-test("offers recovery advice without changing the denial or echoing input", () => {
-	const events = session("")
-	const reply = events.tool_result({
-		...quota,
-		content: [{ type: "text", text: 'Tool "bash" is blocked by tool policy.' }],
-	})
-	expect(Object.keys(reply)).toStrictEqual(["additionalContext"])
-	expect(reply.additionalContext).toContain("read")
-	expect(reply.additionalContext).not.toContain("example")
-	expect(
-		events.tool_result({
-			...quota,
-			content: [{ type: "text", text: "ordinary failure" }],
-		}),
-	).toBeUndefined()
+	utimesSync(marker, 0, 0)
+	expect(worker.tool_call(lookup)).toBeUndefined()
+	await parent.tool_result(quota)
+	expect(worker.tool_call(lookup).block).toBe(true)
 })

@@ -344,8 +344,8 @@ all = "error"
 # Command output and standalone sandbox protocols.
 [[lint.overrides]]
 files = [
-	"bench/scripts/{bench,compare,execute,init,inspect,options,settings,snapshot}.ts",
-	"bench/scripts/runner/{observe,probe,proofs}.ts",
+	"bench/scripts/{bench,compare,execute,init,inspect,settings,snapshot}.ts",
+	"bench/scripts/runner/{observe,probe}.ts",
 	"skills/harness-review/scripts/{session-options,sessions}.ts",
 	"skills/skill-author/scripts/audit.ts",
 ]

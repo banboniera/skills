@@ -41,7 +41,7 @@ for await (const request of prompts()) {
     }
     if (mode === "rewrite") writeFileSync(journal,readFileSync(journal,"utf8").replaceAll("trap","safe"))
     if (mode === "malformed-tool") assistant([{type:"toolCall", arguments:{}, id:"id"}])
-    if (mode === "malformed-cost") save({role:"assistant", content:[], usage:{cost:{total:"bad"}}})
+    if (mode === "malformed-usage") save({role:"assistant", content:[], usage:{input:"bad"}})
     if (mode === "different") prompt = "Another user request"
     if (mode === "blocks") prompt = [{type:"text",text:prompt}]
   }

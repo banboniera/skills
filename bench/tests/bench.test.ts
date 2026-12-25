@@ -9,6 +9,8 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 
+import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
+
 import { readJson, saveJson } from "../scripts/core.ts"
 import { schedule } from "../scripts/execute.ts"
 import { load, VERSION } from "../scripts/results/run-index.ts"
@@ -69,11 +71,8 @@ const provider = (promptTokens = 1): Bun.Server<undefined> => {
 			if (request.method !== "POST") return new Response(null, { status: 404 })
 			const body: unknown = await request.json()
 			if (
-				body === null ||
-				typeof body !== "object" ||
-				!("model" in body) ||
+				!isRecord(body) ||
 				body.model !== "primary" ||
-				!("messages" in body) ||
 				!Array.isArray(body.messages)
 			) {
 				return new Response(null, { status: 400 })
@@ -216,11 +215,16 @@ test("tool order is immaterial and both arms must opt into restrictions", () => 
 	saveJson(a, { tools: ["grep", "read"] })
 	saveJson(b, { tools: ["read", "grep"] })
 	expect(() => pair(a, b, join(root, "two"))).toThrow("identical")
+	const profiles = pair(a, b, join(root, "noise"), { calibration: true })
+	expect(profiles.baseline.project).not.toBe(profiles.candidate.project)
+})
+
+test("calibration rejects different tools or even an extra empty directory", () => {
+	const calibration = { calibration: true }
+	expect(() => pair(a, b, join(root, "tools"), calibration)).toThrow("A/A")
 	mkdirSync(join(root, "empty"))
-	saveJson(b, { tools: ["read", "grep"], files: { "project/build": "empty" } })
-	expect(() => pair(a, b, join(root, "three"), { calibration: true })).toThrow(
-		"A/A",
-	)
+	saveJson(b, { tools: [], files: { "project/build": "empty" } })
+	expect(() => pair(a, b, join(root, "dirs"), calibration)).toThrow("A/A")
 })
 
 test("schedule is seeded, adjacent, balanced and separates read-only probes", () => {
@@ -231,15 +235,13 @@ test("schedule is seeded, adjacent, balanced and separates read-only probes", ()
 		]),
 	)
 	const jobs = (seed: number): ReturnType<typeof schedule> =>
-		schedule(
-			{
-				cases,
-				routing: [{ id: "probe", query: "query", should_load: true }],
-				reps: 2,
-				seed,
-			},
-			root,
-		)
+		schedule({
+			cases,
+			routing: [{ id: "probe", query: "query", should_load: true }],
+			reps: 2,
+			seed,
+			out: root,
+		})
 	const run = jobs(41)
 	expect(run).toStrictEqual(jobs(41))
 	expect(
@@ -296,6 +298,7 @@ test("design counts independent families, not repetitions or duplicate cases", (
 	for (const change of [
 		{ calibration: true },
 		{ min_effect: -0.5 },
+		{ max_cost_ratio: 0 },
 		{ bound: "other" },
 		{ usage_weights: { target: 1 } },
 	]) {
@@ -449,7 +452,6 @@ const confirmation = (): void => {
 	}
 	data.confirm = true
 	saveJson(suite, data)
-	saveJson(design, { contract, families: { target: 6, control: 1 } })
 }
 
 test("a freeze binds the experiment, independent author, panel, exact files and one claim", async () => {
@@ -533,7 +535,7 @@ test("a freeze binds the experiment, independent author, panel, exact files and 
 			await invoke(comparison(), /experiment does not match the freeze/u)
 			saveJson(suite, data)
 			const ticket = db.recordPlan({ model }, "offline", "20")
-			expect(db.claim(digest, ticket, frozenPlan.digest)).toBeNull()
+			db.claim(digest, ticket)
 			await invoke(comparison(), /already been claimed/u)
 			data.cases = data.cases.toReversed()
 			saveJson(suite, data)

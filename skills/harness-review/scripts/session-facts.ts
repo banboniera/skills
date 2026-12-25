@@ -1,8 +1,8 @@
 import { compare, dictionary } from "./session-journal.ts"
-import { context, fields, labels, skillPrompt } from "./session-metadata.ts"
+import { fields, labels } from "./session-metadata.ts"
 
-import type { Counts, Coverage, Fields, Row } from "./session-journal.ts"
-import type { Context } from "./session-metadata.ts"
+import type { Coverage, Fields } from "./session-journal.ts"
+import type { Context, Event, ReadKind } from "./session-metadata.ts"
 
 export const SUMMARY_LEADS = 10
 const sampleSize = 3
@@ -18,12 +18,20 @@ type Lead = {
 type Tool = {
 	calls: number
 	results: number
-	errors: number
 	max_text_bytes: number
 	max_ref?: string
 }
-type LoadKind = "read" | "invoked" | "autoload" | "injection"
-type Load = Sample & Partial<Record<LoadKind, number>>
+// Prompt size varies with task and memory text, so it doesn't identify a setup.
+type RecordedContext = Context &
+	Sample & {
+		count: number
+		prompt_observations: number
+		min_prompt_bytes?: number
+		max_prompt_bytes?: number
+		max_prompt_ref?: string
+	}
+type AccessKind = ReadKind | "invoked" | "autoload" | "injection"
+type Access = Sample & Partial<Record<AccessKind, number>>
 const tokenMetrics = [
 	"input",
 	"output",
@@ -55,10 +63,9 @@ export type ScanReport = {
 	leads: (Omit<Lead, "families"> & { families: number })[]
 	omitted_leads?: number
 	tools?: Record<string, Tool>
-	loads?: Record<string, Load>
-	skill_reads?: Record<string, Counts>
+	access?: Record<string, Access>
 	usage?: Record<string, Record<string, Usage>>
-	recorded_contexts?: (Context & Sample)[]
+	recorded_contexts?: RecordedContext[]
 }
 
 export class Evidence {
@@ -71,13 +78,12 @@ export class Evidence {
 		copies_skipped: 0,
 		gaps: {},
 	}
-	public readonly skillReads: Record<string, Counts> = dictionary()
 	public readonly seen = new Set<string>()
 	public readonly families = new Set<string>()
 	private readonly tools: Record<string, Tool> = dictionary()
 	private readonly usage: Record<string, Record<string, Usage>> = dictionary()
-	private readonly loads: Record<string, Load> = dictionary()
-	private readonly contexts = new Map<string, Context & Sample>()
+	private readonly access: Record<string, Access> = dictionary()
+	private readonly contexts = new Map<string, RecordedContext>()
 	private readonly leads = new Map<string, Lead>()
 
 	public constructor(full: boolean) {
@@ -96,8 +102,7 @@ export class Evidence {
 		const details = this.full
 			? {
 					tools: this.tools,
-					loads: this.loads,
-					skill_reads: this.skillReads,
+					access: this.access,
 					usage: this.usage,
 					recorded_contexts: [...this.contexts.values()],
 				}
@@ -115,18 +120,18 @@ export class Evidence {
 		}
 	}
 
-	public load(key: string, via: LoadKind, ref: string): void {
-		this.loads[key] ??= { refs: [] }
-		const row = this.loads[key]
+	public recordAccess(key: string, via: AccessKind, ref: string): void {
+		this.access[key] ??= { refs: [] }
+		const row = this.access[key]
 		row[via] = (row[via] ?? 0) + 1
-		sample(row, ref)
+		// Excerpts and raw requests must not displace sampled load references.
+		if (!via.endsWith("_range") && !via.endsWith("_raw")) sample(row, ref)
 	}
 
 	public tool(name: string): Tool {
 		this.tools[name] ??= {
 			calls: 0,
 			results: 0,
-			errors: 0,
 			max_text_bytes: 0,
 		}
 		return this.tools[name]
@@ -168,29 +173,33 @@ export class Evidence {
 		metric(row, "duration_ms", msg.duration)
 	}
 
-	public delivery(row: Row, msg: Fields, custom: unknown, ref: string): void {
-		const excluded = Boolean(msg.excludeFromContext)
-		const synthetic = Boolean(msg.synthetic)
-		if (
-			!excluded &&
-			(msg.role === "developer" || custom === "skill-prompt" || synthetic)
-		) {
-			const skill = skillPrompt(msg)
-			if (skill) this.load(`skill:${skill[0]}`, skill[1], ref)
-		}
-		if (row.type === "session_init") {
-			const info = context(row)
-			const key = JSON.stringify(info)
-			let entry = this.contexts.get(key)
-			if (!entry) {
-				entry = { ...info, refs: [] }
-				this.contexts.set(key, entry)
-			}
-			sample(entry, ref)
+	public delivery({ row, skill, context: info }: Event, ref: string): void {
+		if (skill) this.recordAccess(`skill:${skill[0]}`, skill[1], ref)
+		if (info) {
+			this.recordContext(info, ref)
 		} else if (row.type === "ttsr_injection") {
 			for (const rule of labels(row.injectedRules)) {
-				this.load(`rule:${rule}`, "injection", ref)
+				this.recordAccess(`rule:${rule}`, "injection", ref)
 			}
+		}
+	}
+
+	private recordContext(info: Context, ref: string): void {
+		const { base_prompt_bytes: size, ...setup } = info
+		const key = JSON.stringify(setup)
+		let entry = this.contexts.get(key)
+		if (!entry) {
+			entry = { ...setup, count: 0, prompt_observations: 0, refs: [] }
+			this.contexts.set(key, entry)
+		}
+		entry.count++
+		sample(entry, ref)
+		if (typeof size !== "number") return
+		entry.prompt_observations++
+		entry.min_prompt_bytes = Math.min(entry.min_prompt_bytes ?? size, size)
+		if (size > (entry.max_prompt_bytes ?? 0)) {
+			entry.max_prompt_bytes = size
+			entry.max_prompt_ref = ref
 		}
 	}
 }

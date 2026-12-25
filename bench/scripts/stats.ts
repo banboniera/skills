@@ -13,8 +13,6 @@ export const SAMPLES: readonly string[] = ["target", "adjacent", "ordinary"]
 
 // The report lists a reason only once, even if it also explains the decision.
 export const MISSING_STRATA = "Missing or incomplete sample strata."
-export const MATERIAL_LOSS =
-	"The upper quality bound establishes a material loss."
 
 type Outcome = "incomplete" | "pass" | "fail"
 type Observation = {
@@ -259,7 +257,7 @@ export const evaluate = (pairs: Pair[], contract: Contract): Summary => {
 		reasons.push(MISSING_STRATA)
 	} else if (upper < qualityFloor(contract)) {
 		quality = "loss"
-		reasons.push(MATERIAL_LOSS)
+		reasons.push("The upper quality bound establishes a material loss.")
 	} else if (lower > threshold) quality = "met"
 	else {
 		quality = "uncertain"

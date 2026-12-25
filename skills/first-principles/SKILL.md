@@ -1,101 +1,58 @@
 ---
 name: first-principles
 description:
-  "Use to choose the best approach to an open design problem, rethink a solution
-  from scratch, or research independently before seeing what exists. Skip
-  routine changes, diagnosis and reviews of a specified artifact."
+  "Choose an approach to an open design problem, rethink a solution from scratch
+  or research independently before seeing what exists. Skip routine changes,
+  diagnosis and reviews of a specified artifact."
 ---
 
 # First principles
 
-Decide what would solve the problem before deciding what to keep. A request for
-advice is not permission to build.
+**Before inspecting the project:** if the user asks to start from scratch, wants
+a design before comparison or withholds the current approach, follow
+[independent research](references/independent.md) instead. Otherwise work in
+context, including for direct comparisons.
 
-## Choose the research mode
+## Derive requirements
 
-- If the user wants a fresh solution before comparison, asks to work from
-  scratch, or withholds the current approach, follow
-  [independent research](references/independent.md) **before project
-  discovery**. Present the proposal and **end the turn** for discussion. Wait
-  for the user to ask for comparison or implementation before inspecting the
-  project. Respect any remaining exclusions.
-- Otherwise, work in context, including when comparing existing options.
+Before choosing technology, define who needs what outcome and how to observe
+success in an ordinary and a difficult case. Example: a retried message must
+arrive exactly once, but two intentional sends of the same text must both
+arrive. Text alone can't distinguish the cases.
 
-## Derive the requirements
+Honor explicit choices. Reopen settled decisions only on contrary evidence.
+Trace consumers, contracts and failures. Don't mistake current behavior,
+preferences or assumptions for requirements. What breaks without each
+requirement? Could removing a step or changing who decides prevent that failure?
 
-Respect explicit choices. Don't choose a technology yet.
+## Test alternatives
 
-State who needs what outcome. Pick an ordinary case and a difficult case that a
-seemingly correct solution could mishandle. For each, identify what an observer
-must see to confirm success.
+Compare distinct designs on both cases. Include the simplest viable option and,
+where relevant, doing nothing or eliminating the need. Reject designs that
+violate a requirement. If you can't verify that a design meets a requirement,
+don't assume it does.
 
-Separate required behavior from preferences, proposed mechanisms and
-assumptions.
+Look first for evidence that favors the closest rival. Search by outcome and
+constraint before product. For open designs, check public evidence, official
+guarantees for the relevant version and real implementations. Trace the decisive
+code path, inspect its tests or investigate a reported failure. Match conditions
+to the case and cite sources and revisions inline. Snippets aren't proof.
 
-For each apparent requirement, ask what would break without it. Identify the
-information, guarantees and actions needed to prevent that failure. Could
-removing a step or changing who decides eliminate the problem?
+Stop when more research is unlikely to change the decision.
 
-For example, retrying a send must not duplicate a message, but two intentional
-sends of the same text must both arrive. The system must distinguish a retry
-from a new send, which text alone can't do. A cache is a proposed mechanism, not
-a requirement.
+## Recommend
 
-## Research what could change the choice
+Lead with the simplest design that meets the user's priorities. Explain how it
+works, why the closest rival loses and what would reverse the choice. If an
+unknown could change the choice, say which design wins under which conditions
+and give the smallest check that would settle it.
 
-When working in context, trace actual consumers, contracts and failure cases.
-Treat the implementation as evidence of current behavior, not proof of required
-behavior. Don't reopen a settled decision unless a fact contradicts it.
+Say what you'd build from scratch. Assess separately whether switching is
+worthwhile, including transition cost and risk unless waived. Keep the current
+design if it wins.
 
-Search by outcome and constraint before searching by product. A search snippet
-is a lead, not verification.
+## Build only on request
 
-For an open design, examine the public web, relevant official documentation and
-real implementations. Check guarantees for the applicable version. Trace a
-concrete call to the branch that determines the result, its tests or a reported
-failure.
-
-What conditions explain the choice? Do they hold here? Seek a contrasting case
-where the same approach loses. Cite the source and revision beside the
-conclusion it supports.
-
-## Compare options
-
-Compare genuinely different mechanisms on the same cases. Where relevant,
-include doing nothing, eliminating the need and the simplest viable option.
-
-Reject any option that violates required behavior. Don't treat missing evidence
-as proof that an option works. Prefer the simplest viable option that meets the
-user's priorities.
-
-## Challenge the leading option
-
-What observable result would favor the closest rival? Check that first. Stop
-when further research is unlikely to change the choice.
-
-If a decisive fact remains unknown, give a conditional answer and the smallest
-check that would settle it. Ask the user only for decisions that are theirs to
-make.
-
-## Recommend a design and assess whether to switch
-
-Distinguish two questions:
-
-- What would you design from scratch?
-- When comparison with the existing solution is in scope, is it worth switching?
-  Account for transition cost and risk unless waived. Keep the existing solution
-  when it wins.
-
-Lead with the recommendation, how it works, why the alternative loses and what
-would reverse the choice.
-
-If the user asked only for advice, stop here.
-
-## Hand off a requested build
-
-Preserve required approvals. If new information invalidates the decision, pause
-affected work and explain what changed before proceeding.
-
-Capture any baseline before editing. Carry the chosen behavior and acceptance
-cases into implementation. Migrate affected callers and verify the behavior
-through them.
+Capture the baseline before editing. Verify both cases through the migrated
+callers. If evidence overturns the choice, pause affected work and explain
+before resuming.

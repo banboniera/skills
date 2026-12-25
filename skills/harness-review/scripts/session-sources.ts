@@ -59,7 +59,7 @@ const workersFor = (
 	}
 	return workers
 }
-const sessionGroups = async (
+export const sessionGroups = async (
 	scope: Scope,
 	coverage: Coverage,
 ): Promise<Map<string, Group>> => {
@@ -219,31 +219,27 @@ const families = async (
 	return roots
 }
 
-const hasWorkerTwins = (workers: Set<string>): boolean => {
-	for (const file of workers) {
-		const plain = plainJournal(file)
-		if (plain !== file && workers.has(plain)) return true
-	}
-	return false
-}
-
 export const sources = async function* (
-	scope: Scope,
+	groups: Map<string, Group>,
 	coverage: Coverage,
 ): AsyncGenerator<Source> {
-	const groups = await sessionGroups(scope, coverage)
 	const roots = await families(groups, coverage)
-	const sizes = new Map<string, number>()
-	for (const root of roots.values()) sizes.set(root, (sizes.get(root) ?? 0) + 1)
-	for (const [path, group] of groups) {
+	const forked = new Set<string>()
+	for (const [path, root] of roots) {
+		if (path !== root) forked.add(root)
+	}
+	for (const [path, { directory, workers }] of groups) {
 		const family = roots.get(path) ?? path
-		yield { path, family, worker: false }
-		const shared = (sizes.get(family) ?? 0) > 1 || hasWorkerTwins(group.workers)
-		for (const child of group.workers) {
-			const slot = shared
-				? plainJournal(relative(group.directory, child))
-				: undefined
-			yield { path: child, family, worker: true, slot }
+		const shared = forked.has(family)
+		yield { path, family, shared }
+		for (const child of workers) {
+			const plain = plainJournal(child)
+			yield {
+				path: child,
+				family,
+				worker: relative(directory, plain),
+				shared: shared || workers.has(child === plain ? `${plain}.gz` : plain),
+			}
 		}
 	}
 }

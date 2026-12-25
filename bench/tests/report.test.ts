@@ -50,7 +50,6 @@ const result = (arm: Arm, passed = true, cost = "0.10"): Sample => {
 		seconds: 1.5,
 		checks: [{ name: "verify", passed }],
 		metrics: {
-			cost: "0.01",
 			tokens: { input: 20, output: 4, cacheRead: 2, cacheWrite: 1 },
 			models: [model],
 			main_models: [model],

@@ -1,51 +1,37 @@
+import { advance, parse, pause, prompt, receive } from "./repeat/run.ts"
+
+import type { Run } from "./repeat/run.ts"
 import type {
 	ExtensionAPI,
-	ExtensionCommandContext,
 	ExtensionContext,
-	SessionStopEvent,
 	ToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent"
 
-const DEFAULT_LIMIT = 10
-const USAGE = `/repeat [N] instruction — stop at the goal or after N passes (default ${DEFAULT_LIMIT})`
-const NUMBER = /^[+-]?\d+(?:\.\d+)?(?:\s+|$)/u
-const NESTED = /^\/repeat(?:\s|$)/u
-const CANCEL =
-	/^(?:please\s+)?\/?(?:stop|cancel|abort|pause)(?:\s+(?:repeating|\/?repeat|now))?[.!]*$/iu
-const NEWLINE = /[\r\n\u2028\u2029]/u
+const USAGE =
+	"/repeat [N] instruction — in an idle main session, work until the goal is met. Use a positive integer N to limit passes. Send /repeat alone to resume a saved run."
 const COMMAND = /^\/(?<name>[^\s/]+)(?:\s+(?<args>[\s\S]*))?$/u
 const LINE_BREAK = /\r?\n/gu
-const ITERATIVE = /^\/?(?:simplify|refine|improve|trim-comments)(?:\s|$)/iu
 
-const PASS_DEFAULTS = { edited: false, review: false, steered: false }
+const ENTRY = "repeat-run"
 
-type Run = typeof PASS_DEFAULTS & {
-	instruction: string
-	iterative: boolean
-	limit: number
-	pass: number
-	paused: boolean
-}
+type RepeatHost = Pick<
+	ExtensionAPI,
+	"appendEntry" | "on" | "registerCommand" | "sendUserMessage"
+>
 
-const parse = (input: string): Pick<Run, "instruction" | "limit"> | null => {
-	const prefix = NUMBER.exec(input)
-	const limit = prefix ? Number(prefix[0]) : DEFAULT_LIMIT
-	if (!Number.isSafeInteger(limit) || limit < 1) return null
-	const instruction = prefix ? input.slice(prefix[0].length) : input
-	if (!instruction || NESTED.test(instruction)) return null
-	return { instruction, limit }
+type RepeatState = {
+	run: Run | null
+	save: (run: Run | null) => void
+	/** Idle until a background job or child wakes the run. */
+	waiting: boolean
 }
 
 // `sendUserMessage` bypasses OMP's slash expansion. Render once, before adding
 // the pass instructions, so neither those nor later summaries become arguments.
 const expand = async (
-	instruction: string,
+	{ name, args = "" }: Record<string, string>,
 	cwd: string,
 ): Promise<string | undefined> => {
-	const invocation = COMMAND.exec(instruction)?.groups
-	if (!invocation) return instruction
-	const { name, args = "" } = invocation
-	// This Bun-only host module is unavailable in standalone Node sessions.
 	const { loadSlashCommands, renderFileSlashCommand } =
 		await import("@oh-my-pi/pi-coding-agent/extensibility/slash-commands")
 	const commands = await loadSlashCommands({ cwd })
@@ -56,131 +42,9 @@ const expand = async (
 	return renderFileSlashCommand(command, input)
 }
 
-const VERDICTS = [
-	["unmet", "what improved or what remains and why another pass helps"],
-	["done", "evidence the goal is met"],
-	[
-		"blocked",
-		"missing approval, unclear goal, unverifiable result or other blocker",
-	],
-] as const
-
-const passLabel = (run: Run): string => `Pass ${run.pass}/${run.limit}`
-
-const verdictPrefix = (pass: string, status: string): string =>
-	`${pass} ${status}: `
-
-const prompt = (run: Run): string => {
-	const pass = passLabel(run)
-	const action = run.review
-		? `Read-only verdict correction
-Use only evidence from ${pass}. Do not edit, run commands or repeat the task. If unsure, report blocked.`
-		: `${run.instruction}
-
-${pass}: Follow later user instructions. If the user stops or replaces the task, stop this pass.
-If the user asks a question, answer it before continuing the pass.
-Preserve progress, scope, constraints and approvals. Never repeat completed side effects.
-Do not make cosmetic changes for their own sake or undo earlier improvements.
-For iterative work, reassess the full scope on every pass. For a concrete goal, check whether it is already met.
-If work remains, do one pass and verify the result.`
-	const goal = run.iterative
-		? "This task is iterative."
-		: "For a concrete goal, report done as soon as you verify it is met. Open-ended improvements are iterative."
-	const choices = VERDICTS.map(
-		([status, explanation]) => verdictPrefix(pass, status) + explanation,
-	)
-	return `${action}
-
-Choose the verdict
-If you cannot proceed or verify the result, report blocked.
-${goal}
-For iterative work:
-- Report unmet after any meaningful improvement, even if all checks pass.
-- Report done only if this pass reassessed the full scope and found no worthwhile change.
-
-Report the verdict
-Skip this section only if the user stopped or replaced the task. A question or clarification alone does not end the pass.
-Give evidence for your verdict. Include earlier failures in the final report.
-End with exactly one of these lines. Replace only the explanation after the colon:
-${choices.join("\n")}`
-}
-
-const verdict = (
-	run: Run,
-	event: SessionStopEvent,
-): (typeof VERDICTS)[number][0] | "stop" | "missing" => {
-	const message = event.last_assistant_message
-	if (
-		event.signal.aborted ||
-		message?.role !== "assistant" ||
-		message.stopReason !== "stop"
-	) {
-		return "stop"
-	}
-	const text = message.content
-		.filter((part) => part.type === "text")
-		.map((part) => part.text)
-		.join("\n")
-		.trim()
-	const lastLine = text.slice(text.lastIndexOf("\n") + 1)
-	if (NEWLINE.test(lastLine)) return "missing"
-	const pass = passLabel(run)
-	for (const [status] of VERDICTS) {
-		if (lastLine.startsWith(verdictPrefix(pass, status))) return status
-	}
-	return "missing"
-}
-
-const start = (
-	args: string,
-	ctx: ExtensionCommandContext,
-	isBusy: boolean,
-): Run | undefined => {
-	const request = parse(args.trim())
-	if (!request) {
-		ctx.ui.notify(USAGE, "error")
-		return undefined
-	}
-	if (isBusy || !ctx.isIdle() || ctx.agent.kind !== "main") {
-		ctx.ui.notify("Start /repeat in an idle main session.", "warning")
-		return undefined
-	}
-	return {
-		...request,
-		...PASS_DEFAULTS,
-		iterative: ITERATIVE.test(request.instruction),
-		pass: 1,
-		paused: false,
-	}
-}
-
-const advance = (
-	run: Run,
-	event: SessionStopEvent,
-	ctx: ExtensionContext,
-): Run | undefined => {
-	const result = verdict(run, event)
-	if (result === "missing") {
-		// After user input, an ordinary answer may belong to a different task.
-		// Only a verdict for this pass authorizes another one.
-		if (!run.steered && !run.review) return { ...run, review: true }
-		ctx.ui.notify("Stopped: no valid pass verdict. Goal unverified.", "warning")
-		return undefined
-	}
-
-	// Iterative work converges only after a pass that changes no files.
-	const needsCleanPass = result === "done" && run.iterative && run.edited
-	if (result !== "unmet" && !needsCleanPass) return undefined
-	if (run.pass >= run.limit) {
-		ctx.ui.notify(`Goal unmet at the ${run.limit}-pass limit.`, "warning")
-		return undefined
-	}
-	return { ...run, ...PASS_DEFAULTS, pass: run.pass + 1 }
-}
-
 const didChangeFile = (event: ToolResultEvent): boolean => {
 	if (event.isError) return false
-	if (event.toolName === "edit") return true
+	if (event.toolName === "edit" || event.toolName === "ast_edit") return true
 	return (
 		event.toolName === "write" &&
 		typeof event.input.path === "string" &&
@@ -188,75 +52,126 @@ const didChangeFile = (event: ToolResultEvent): boolean => {
 	)
 }
 
-type RepeatHost = Pick<
-	ExtensionAPI,
-	"on" | "registerCommand" | "sendUserMessage"
->
+const isRun = (value: unknown): value is Run =>
+	typeof value === "object" && value !== null && "instruction" in value
 
-type RepeatState = { run: Run | undefined }
-
-const onLifecycle = (pi: RepeatHost, state: RepeatState): void => {
-	const reset = (): void => {
-		state.run = undefined
+const trackSession = (pi: RepeatHost): RepeatState => {
+	const state: RepeatState = {
+		run: null,
+		waiting: false,
+		save(run) {
+			if (state.run === run) return
+			state.run = run
+			pi.appendEntry(ENTRY, run)
+		},
 	}
-	// Idle also means paused while a background job or child can wake the run.
-	pi.on("agent_end", ({ willContinue }) => {
-		if (!willContinue) reset()
-		else if (state.run) state.run.paused = true
+	const restore = (_event: unknown, ctx: ExtensionContext): void => {
+		const entry = ctx.sessionManager
+			.getBranch()
+			.findLast((item) => item.type === "custom" && item.customType === ENTRY)
+		const run = entry?.type === "custom" ? entry.data : null
+		// The unsaved part of the interrupted pass may have changed files.
+		state.run = isRun(run) ? { ...run, edited: true } : null
+		state.waiting = false
+	}
+	pi.on("session_start", restore)
+	pi.on("session_switch", restore)
+	pi.on("session_branch", restore)
+	pi.on("session_tree", restore)
+	pi.on("session_clear", () => {
+		state.save(null)
 	})
-	pi.on("agent_start", () => {
-		if (state.run) state.run.paused = false
+	// Forget without storing: the saved run resumes when the session reopens.
+	pi.on("session_shutdown", () => {
+		state.run = null
 	})
-	pi.on("input", ({ text }, ctx) => {
+	return state
+}
+
+const onTurn = (pi: RepeatHost, state: RepeatState): void => {
+	pi.on("agent_end", ({ willContinue }, ctx) => {
+		state.waiting = Boolean(willContinue)
+		const { run } = state
+		if (!willContinue && run?.status === "active") {
+			state.save(pause(run, ctx))
+		}
+	})
+	pi.on("input", ({ source, text }, ctx) => {
+		const { run } = state
+		if (!run || source === "extension") return
+		const steering = state.waiting || !ctx.isIdle()
+		state.save(receive(run, text.trim(), steering, ctx))
+	})
+	pi.on("tool_result", (event) => {
 		const { run } = state
 		if (!run) return
-		if ((!run.paused && ctx.isIdle()) || CANCEL.test(text.trim())) reset()
-		else run.steered = true
-	})
-	pi.on("session_clear", reset)
-	pi.on("session_switch", reset)
-	pi.on("session_branch", reset)
-	pi.on("session_tree", reset)
-	pi.on("session_shutdown", reset)
-	pi.on("tool_result", (event) => {
-		if (state.run) state.run.edited ||= didChangeFile(event)
+		run.worked = true
+		run.edited ||= didChangeFile(event)
 	})
 	pi.on("session.compacting", (): { context: string[] } | undefined =>
-		state.run ? { context: [prompt(state.run)] } : undefined,
+		state.run?.status === "active"
+			? { context: [prompt(state.run)] }
+			: undefined,
 	)
 	pi.on(
 		"session_stop",
 		(event, ctx): { decision: "block"; reason: string } | undefined => {
-			if (!state.run) return undefined
-			const next = advance(state.run, event, ctx)
-			state.run = next
-			return next ? { decision: "block", reason: prompt(next) } : undefined
+			const { run } = state
+			const reply = event.last_assistant_message
+			// After an error, `agent_end` pauses the run.
+			if (
+				run?.status !== "active" ||
+				reply?.role !== "assistant" ||
+				reply.stopReason === "error"
+			) {
+				return undefined
+			}
+			const next = advance(run, reply, ctx)
+			state.save(next)
+			return next?.status === "active"
+				? { decision: "block", reason: prompt(next) }
+				: undefined
 		},
 	)
 }
 
 export default function repeat(pi: RepeatHost): void {
-	const state: RepeatState = { run: undefined }
-	onLifecycle(pi, state)
+	const state = trackSession(pi)
+	onTurn(pi, state)
 	pi.registerCommand("repeat", {
 		description: USAGE,
 		handler: async (args, ctx) => {
-			const current = start(args, ctx, Boolean(state.run))
-			if (!current) return
-			state.run = current
-			try {
-				const instruction = await expand(current.instruction, ctx.cwd)
-				// Input or a session change may reset the run while commands load.
-				if (state.run !== current) return
+			const input = args.trim()
+			const run: Run | null = input
+				? parse(input)
+				: state.run && { ...state.run, status: "active" }
+			if (!run) {
+				ctx.ui.notify(USAGE, "error")
+				return
+			}
+			const command = input ? COMMAND.exec(run.instruction) : null
+			if (command?.groups) {
+				const instruction = await expand(command.groups, ctx.cwd)
 				if (!instruction?.trim()) {
-					state.run = undefined
-					ctx.ui.notify("Expected a regular Markdown command.", "error")
+					ctx.ui.notify(
+						"Use plain text or a Markdown command that expands to a nonempty prompt. Side commands aren't supported.",
+						"error",
+					)
 					return
 				}
-				current.instruction = instruction
-				await pi.sendUserMessage(prompt(current))
+				run.instruction = instruction
+			}
+			// Check last: the user may have sent something while commands loaded.
+			if (!ctx.isIdle() || ctx.agent.kind !== "main") {
+				ctx.ui.notify("Send /repeat in an idle main session.", "warning")
+				return
+			}
+			const saved = state.run
+			state.save(run)
+			try {
+				await pi.sendUserMessage(prompt(run))
 			} catch (error) {
-				if (state.run === current) state.run = undefined
+				if (state.run === run) state.save(saved)
 				throw error
 			}
 		},

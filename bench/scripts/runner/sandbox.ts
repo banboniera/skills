@@ -17,7 +17,7 @@ export type View = {
 	ro?: string[]
 	hidden?: Record<string, string>
 	env?: Record<string, string>
-	relay?: { socket: string; port: number }
+	relaySocket?: string
 }
 
 // Each relay has its own network namespace.
@@ -127,24 +127,15 @@ const binds = (view: View, readable: Set<string>): string[] => {
 
 const relayCommand = (
 	command: string[],
-	relay: View["relay"],
+	socket: string | undefined,
 	readable: Set<string>,
 ): string[] => {
-	if (!relay) return command
+	if (socket === undefined) return command
 	const forward = Bun.fileURLToPath(new URL("forward.ts", import.meta.url))
-	const endpoint = realpathSync(relay.socket)
+	const endpoint = realpathSync(socket)
 	readable.add(forward)
 	readable.add(endpoint)
-	return [
-		...BUN,
-		forward,
-		"--port",
-		String(relay.port),
-		"--socket",
-		endpoint,
-		"--",
-		...command,
-	]
+	return [...BUN, forward, String(PORT), endpoint, ...command]
 }
 
 const userIds = (): { uid: string; gid: string } => {
@@ -172,7 +163,7 @@ export const argv = (command: string[], view: View): string[] => {
 	const env = environment(uid, home, view.env)
 	const readable = readableTools(home, env.PATH ?? "/bin:/usr/bin")
 	for (const file of view.ro ?? []) readable.add(file)
-	const cmd = relayCommand(command, view.relay, readable)
+	const cmd = relayCommand(command, view.relaySocket, readable)
 	// Exiting PID 1 (the command or its relay) kills all remaining descendants.
 	return [
 		"bwrap",
@@ -283,10 +274,9 @@ export const selftest = async (
 		outside = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: handler })
 		listener = Bun.listen({ unix: socket, socket: handler })
 		// Bind only scratch space, never the suite alongside it.
-		const relay = { socket, port: PORT }
 		const result = await invoke(
 			[...BUN, PROBE, String(outside.port), String(PORT), ...paths],
-			{ cwd: dir, rw: [dir], ro: [PROBE], hidden, relay },
+			{ cwd: dir, rw: [dir], ro: [PROBE], hidden, relaySocket: socket },
 			PROBE_SECONDS,
 		)
 		return probeProblems(result)

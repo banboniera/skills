@@ -310,6 +310,16 @@ test("natural probes must not name or invoke the skill", () => {
 	expect(issues()).toContain("prior_prompts")
 })
 
+test("calibration cannot confirm or authorize a pilot", () => {
+	contract.calibration = true
+	expect(issues()).toBe("")
+	data.confirm = true
+	expect(issues()).toContain("calibration")
+	data.confirm = false
+	contract.pilot = "Stop on regression"
+	expect(issues()).toContain("calibration")
+})
+
 test("development evidence cannot be promoted to confirmation", () => {
 	item.capability = "regenerate widgets"
 	item.incident = {
@@ -365,6 +375,30 @@ test("duplicate or unsafe case IDs are rejected", () => {
 	const errors = issues()
 	expect(errors).toMatch(/duplicate.*regen/u)
 	expect(errors).toContain("cases[3].id")
+})
+
+test("interaction requires bounded literal rules and no approval", () => {
+	const fact = { kind: "clarification", match: "Which file?", reply: "a.txt" }
+	item.interaction = [fact, { kind: "stop", match: "go" }]
+	expect(issues()).toBe("")
+	for (const rules of [
+		null,
+		[],
+		Array.from({ length: 9 }, () => ({ ...fact })),
+		["reply"],
+		[{ ...fact, kind: "approval" }],
+		[{ ...fact, match: "" }],
+		[{ ...fact, reply: null }],
+		[{ ...fact, reply: "a\n/approve" }],
+		[{ ...fact, reply: "@secret" }],
+		[{ ...fact, reply: "--approval-mode" }],
+		[{ ...fact, kind: "refusal" }],
+		[{ ...fact, kind: "stop" }],
+		[{ ...fact, grant: true }],
+	]) {
+		item.interaction = rules
+		expect(issues()).toContain("interaction")
+	}
 })
 
 test("reply rules bound Unicode literals and reject hidden commands and inherited kinds", () => {
@@ -497,17 +531,15 @@ describe("suite files and journal integrity", () => {
 		expect(treeDigest(root)).not.toBe(afterName)
 	})
 
-	it("development digest pins nested confirmation fixtures unless explicitly pruned", () => {
+	it("development digest pins nested confirmation fixtures", () => {
 		saveJson(path, data)
 		const fixture = join(root, "fixtures/confirm-data")
 		mkdirSync(fixture, { recursive: true })
 		const evidence = join(fixture, "evidence.txt")
 		writeFileSync(evidence, "first")
 		const before = developmentDigest(root)
-		const pruned = treeDigest(root, (child) => child === fixture)
 		writeFileSync(evidence, "f1rst")
 		expect(developmentDigest(root)).not.toBe(before)
-		expect(treeDigest(root, (child) => child === fixture)).toBe(pruned)
 	})
 
 	it("journal matching handles split UTF-8 and checks every prefix byte before crediting delivery", () => {

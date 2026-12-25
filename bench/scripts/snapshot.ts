@@ -88,7 +88,7 @@ export const register = (
 	const design = designFor(data)
 	const holdout = verifyPanel(data, design, freeze)
 	console.log(feasibility(design, true))
-	db.register(digest, id, design, holdout)
+	db.register(digest, id, holdout)
 	console.log(`Registered ${digest}`)
 }
 

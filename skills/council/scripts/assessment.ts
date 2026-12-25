@@ -20,17 +20,13 @@ export const validateEvidence = (item: unknown): Evidence => {
 	return item
 }
 
-const MAX_ASSESS_ARGS = 4
-
 export const evidenceIds = (
 	cid: string,
 	options: unknown,
-	count: number,
 	verdict: string,
 ): string[] => {
 	const usage = `${cid}: pass evidence IDs in an options object, e.g. {evidence: ["E1"]}`
 	if (
-		count > MAX_ASSESS_ARGS ||
 		typeof options !== "object" ||
 		options === null ||
 		Array.isArray(options) ||

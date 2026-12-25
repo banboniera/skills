@@ -38,7 +38,6 @@ Fix failing code. Never make it pass by disabling checks, lowering severity to
 warn/info, relaxing strictness, adding ignores, exclusions or retries, or
 raising timeouts.
 
-Before making or keeping a configuration edit, compare the new settings with the
-previous ones. Proceed only if the edit itself is the task, strengthens or
-corrects checks, or repairs broken tooling. In the summary, explain which reason
-applies.
+Compare old and new settings before making or keeping a configuration edit.
+Proceed only if the edit itself is the task, strengthens or corrects checks, or
+repairs broken tooling. Explain why in the summary.

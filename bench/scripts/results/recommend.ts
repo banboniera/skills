@@ -1,6 +1,6 @@
 import { formatNumber, qualityFloor, qualityThreshold } from "../bounds.ts"
 import { ARMS } from "../core.ts"
-import { MATERIAL_LOSS, MISSING_STRATA, SAMPLES } from "../stats.ts"
+import { MISSING_STRATA, SAMPLES } from "../stats.ts"
 import { MISSING_GRADES, show } from "./report-data.ts"
 
 import type { Decision, Measurements, Task } from "./report-data.ts"
@@ -149,9 +149,6 @@ const regressionDecision = (
 				`Inspect the losing ${kind} families before revising the change.`,
 			]
 		}
-	}
-	if (data.quality === "loss") {
-		return ["revise", MATERIAL_LOSS, "Inspect losses across families."]
 	}
 	return undefined
 }

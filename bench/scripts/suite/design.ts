@@ -62,10 +62,6 @@ const assertContract: (data: JsonObject) => asserts data is JsonObject & {
 	}
 	const errors = designProblems(data, Object.keys(data.families), true)
 	if (errors.length > 0) throw new Error(errors.join("\n"))
-	const { contract } = data
-	if (isRecord(contract) && "calibration" in contract) {
-		throw new Error("development option calibration cannot be frozen")
-	}
 }
 
 const isSize = (n: unknown): n is number =>
@@ -145,7 +141,7 @@ export const feasibility = (
 	}
 	for (const kind of ["ordinary", "adjacent"]) {
 		const count = counts[kind]
-		if (count === undefined || count === 0) continue
+		if (count === undefined) continue
 		if (!clearsFloor(contract, count, parts, 1)) {
 			return unreachable(`: too few ${kind} families.`)
 		}

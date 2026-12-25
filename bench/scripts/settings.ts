@@ -18,7 +18,7 @@ import type { Snapshot } from "./suite/profiles.ts"
 
 const versionTimeout = 15_000
 export type Profiles = Record<Arm, Snapshot>
-export type Models = Record<Arm, string[]>
+type Models = Record<Arm, string[]>
 const version = (): string => {
 	const install = resolve(import.meta.dir, "../..")
 	const sdk = readJson(
@@ -55,23 +55,24 @@ type Setup = {
 	design: Design
 	cases: SuiteCase[]
 }
-type Routes = { models: Models; roles: Record<Arm, Record<string, string>> }
+type Routes = Pick<Settings, "models" | "roles">
 const routes = async (
 	{ root, plan, built, design, cases }: Setup,
 	broker: Gateway,
 ): Promise<Routes> => {
 	const models: Models = { baseline: [], candidate: [] }
-	const roles: Record<Arm, Record<string, string>> = {
-		baseline: {},
-		candidate: {},
-	}
-	for (const arm of ARMS) {
-		const [scope, dispatch] = await preflight(
-			join(root, arm),
-			built[arm],
-			plan.model,
-			{ broker, routing: Boolean(design.routing) },
-		)
+	const roles: Routes["roles"] = { baseline: {}, candidate: {} }
+	const checks = ARMS.map((arm) => ({
+		arm,
+		result: preflight(join(root, arm), built[arm], plan.model, {
+			broker,
+			routing: Boolean(design.routing),
+		}),
+	}))
+	// Let both arms stop using the gateway before reporting either failure.
+	await Promise.allSettled(checks.map(async ({ result }) => result))
+	for (const { arm, result } of checks) {
+		const [scope, dispatch] = await result
 		models[arm] = scope
 		roles[arm] = dispatch
 		console.log(`${arm} proposed roles: ${JSON.stringify(dispatch)}`)

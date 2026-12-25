@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
+import { mapWithConcurrencyLimit } from "@oh-my-pi/pi-coding-agent/task/parallel"
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards"
 
 import { ARMS, fingerprint } from "./core.ts"
@@ -15,6 +16,9 @@ import type { Profiles } from "./settings.ts"
 import type { Batch } from "./snapshot.ts"
 import type { Freeze } from "./spend/freeze.ts"
 import type { Design } from "./suite/design.ts"
+
+// Suite checks may run whole test suites or builds, so do not use every core.
+const PROOF_JOBS = 4
 
 const checkFrozen = (built: Profiles, { experiment }: Freeze): void => {
 	const { profiles: manifests, directories } = experiment
@@ -107,15 +111,17 @@ export const inspectBatch = async (
 	const built = buildProfiles(args, root, design, freeze)
 	console.log(feasibility(design, Boolean(freeze)))
 	await checkIsolation(root, privateDirectories(args, folder))
-	const { cases, routing = [] } = suite
-	const errors: string[] = []
-	for (const arm of ARMS) {
-		for (const item of [...cases, ...routing]) {
-			for (const error of await prove(item, folder, built[arm])) {
-				errors.push(`${arm}: ${error}`)
-			}
-		}
-	}
+	const { cases, routing } = suite
+	const items = routing ? [...cases, ...routing] : cases
+	const { results } = await mapWithConcurrencyLimit(
+		ARMS.flatMap((arm) => items.map((item) => ({ arm, item }))),
+		PROOF_JOBS,
+		async ({ arm, item }) => {
+			const problems = await prove(item, folder, built[arm])
+			return problems.map((problem) => `${arm}: ${problem}`)
+		},
+	)
+	const errors = results.flatMap((problems) => problems ?? [])
 	if (errors.length > 0) throw new Error(errors.join("\n"))
 	console.log(
 		`Inspection: ${cases.filter((item) => (item.checks?.length ?? 0) > 0).length}/${cases.length} cases with scripted checks verified on proof states; no agent outcomes measured.`,

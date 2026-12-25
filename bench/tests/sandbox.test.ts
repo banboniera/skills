@@ -152,18 +152,7 @@ test("relay preserves binary payload, TCP half-close, response and exit status",
 			new URL("../scripts/runner/forward.ts", import.meta.url),
 		)
 		const child = Bun.spawn(
-			[
-				...BUN,
-				forward,
-				"--port",
-				String(port),
-				"--socket",
-				socket,
-				"--",
-				...BUN,
-				"-e",
-				client,
-			],
+			[...BUN, forward, String(port), socket, ...BUN, "-e", client],
 			{ stdin: payload, stderr: "pipe", timeout: 4000, killSignal: "SIGKILL" },
 		)
 		const [code, error, bytes] = await Promise.all([
@@ -305,7 +294,7 @@ test.skipIf(noSandbox)(
 		try {
 			const result = await invoke(
 				["/bin/sh", "-c", "kill -TERM $$"],
-				{ cwd: dir.root, rw: [dir.root], relay: { socket, port: 18_765 } },
+				{ cwd: dir.root, rw: [dir.root], relaySocket: socket },
 				4,
 			)
 			expect(result.code, result.stderr).toBe(143)

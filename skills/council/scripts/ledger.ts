@@ -146,7 +146,7 @@ export class Ledger {
 		reason: string,
 		options: AssessmentOptions = {},
 	): void {
-		const evidence = evidenceIds(cid, options, arguments.length, verdict)
+		const evidence = evidenceIds(cid, options, verdict)
 		for (const eid of evidence) {
 			if (!this.#records.has(eid) || this.#stale.has(eid)) {
 				throw new Error(

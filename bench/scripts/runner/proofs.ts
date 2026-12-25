@@ -74,24 +74,10 @@ const checkAccepted = (
 	for (const { name, passed, output } of checks) {
 		if (!passed) {
 			problems.push(
-				`${prefix}: ${name}: ${output.trim() || ((passed ?? true) ? "unresolved" : "failed")}`,
+				`${prefix}: ${name}: ${output.trim() || (passed === null ? "unresolved" : "failed")}`,
 			)
 		}
 	}
-}
-
-const reportMissing = (
-	id: string,
-	uncovered: Set<string>,
-	problems: string[],
-): void => {
-	if (uncovered.size === 0) return
-	const missing = `${id}: no negative proof for [${[...uncovered]
-		.sort()
-		.map((name) => `'${name}'`)
-		.join(", ")}]`
-	if (problems.length > 0) console.log(missing)
-	else problems.push(missing)
 }
 
 const proofChecks = async (
@@ -158,6 +144,9 @@ export const prove = async (
 		}
 		if (failed.size === 0) problems.push(`${prefix}: no check failed`)
 	}
-	reportMissing(item.id, uncovered, problems)
+	if (uncovered.size > 0) {
+		const missing = [...uncovered].sort().map((name) => `'${name}'`)
+		problems.push(`${item.id}: no negative proof for [${missing.join(", ")}]`)
+	}
 	return problems
 }

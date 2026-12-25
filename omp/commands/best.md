@@ -1,7 +1,5 @@
 ---
-description:
-  Design independently, compare after discussion, then deliver the best
-  solution.
+description: Design independently, compare on request and build only when asked.
 argument-hint: "[<task> | <constraints>]"
 ---
 
@@ -9,57 +7,23 @@ argument-hint: "[<task> | <constraints>]"
 
 Task: {{ args | tojson }}
 
-Pause affected edits and workers from any interrupted workflow. Preserve user
-limits, required checks and checkout isolation.
+Apply the arguments to the current task. If there's no clear task, ask and stop.
+Pause affected edits and workers.
 
-Apply the arguments to the current task. If neither the arguments nor the
-conversation identifies a task, ask what to work on and stop. For an advice-only
-request, recommend without building.
+Look for the best design, not the smallest change. A build may replace the
+implementation, dependencies and internal contracts.
 
-## Choose the research mode
-
-Use [first principles](skill://first-principles).
-
-- **Independent (default):** if the user requires Council for this phase, follow
-  its fresh design process. Without inspecting the project, obtain a researched
-  design, present it and stop for discussion. Keep the original design distinct
-  from later revisions. Inspect the project only when the user asks to compare
-  or proceed with implementation.
-- **In context (only on explicit request):** skip the blind design phase and
-  compare directly.
-
-## Compare when invited
-
-Trace consumers, tests and actual behavior. Check the installed version against
-current stable documentation and relevant changes since that version. Verify
-decisive claims against independent sources or the implementation itself.
-Reconsider both designs against newly discovered constraints.
-
-For architecture, data models, dependencies or module contracts, use
-[Council](skill://council) to assess the decision before committing to it. Reuse
-an applicable panel's evidence. Hold dependent work if required review cannot
-proceed.
-
-Don't conceal limitations with special cases or suppressed errors. Get approval
-for unavoidable workarounds.
-
-Report what changed your choice, if anything, and why.
-
-## Deliver the selected outcome
-
-Prove a contract is internal before relying on `/best` to replace it. Breaking
-external contracts, destructive data operations, live changes and changes to
-other repositories still require separate approval under the engineering rules.
-
-For a build, `/best` permits replacing the approach, including dependencies and
-repo-internal contracts, without compatibility shims. This supersedes an
-inherited behavior-preservation default, not an explicit user limit.
-
-Look for the active [implementation procedure](implement.md) at
-`.omp/commands/implement.md` in the project first, then at
-`$PI_CODING_AGENT_DIR/commands/implement.md` (`PI_CODING_AGENT_DIR` defaults to
-`~/.omp/agent`). If the procedure is unavailable, hold the build.
-
-Read and follow it from **Prepare delivery** onward with the selected design,
-scope and approvals. Don't restart discovery. Include the research and
-comparison in the delivery report.
+1. **Design.** If the user explicitly asks to work in context, skip to step 2.
+   Otherwise follow
+   [independent research](skill://first-principles/references/independent.md)
+   and don't inspect the project until the user has seen the design and then
+   asks to compare or build.
+2. **Compare** using [first principles](skill://first-principles) in context.
+   Check current stable docs as well as the installed version. Consult
+   [Council](skill://council) before choosing architecture, data models,
+   dependencies or module contracts. Get user approval before adopting a
+   workaround.
+3. **Build** only when the user asks. Look for [implement.md](implement.md)
+   first in the project's `.omp/commands/`, then in `commands/` under
+   `$PI_CODING_AGENT_DIR` (default `~/.omp/agent`). If it's in neither, hold the
+   build. Otherwise follow it from **Prepare delivery** onward.

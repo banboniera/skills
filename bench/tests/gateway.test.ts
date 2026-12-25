@@ -49,12 +49,7 @@ const localProvider = (attempts: string[]): Bun.Server<undefined> =>
 				return new Response(null, { status: 403 })
 			}
 			const body: unknown = await req.json()
-			if (
-				body === null ||
-				typeof body !== "object" ||
-				!("model" in body) ||
-				typeof body.model !== "string"
-			) {
+			if (!isRecord(body) || typeof body.model !== "string") {
 				return new Response(null, { status: 400 })
 			}
 			const { model } = body

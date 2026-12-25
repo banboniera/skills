@@ -27,6 +27,17 @@ export type PullRequest = GhComment & {
 	threadsTruncated: boolean
 }
 
+const items = <T>(
+	value: unknown,
+	valid: (item: unknown) => item is T,
+	label: string,
+): T[] => {
+	if (!Array.isArray(value) || !value.every((item: unknown) => valid(item))) {
+		throw new TypeError(`Invalid GitHub ${label}`)
+	}
+	return value
+}
+
 const isAuthor = (author: unknown): author is GhComment["author"] =>
 	author === null ||
 	(isRecord(author) &&
@@ -66,16 +77,8 @@ const isCheck = (value: unknown): value is GhCheck =>
 		value.description === null ||
 		typeof value.description === "string")
 
-export const parseChecks = (json: string): GhCheck[] => {
-	const checks: unknown = JSON.parse(json)
-	if (
-		!Array.isArray(checks) ||
-		!checks.every((value: unknown) => isCheck(value))
-	) {
-		throw new TypeError("Invalid GitHub checks")
-	}
-	return checks
-}
+export const parseChecks = (json: string): GhCheck[] =>
+	items(JSON.parse(json), isCheck, "checks")
 
 const pullRequest = (data: unknown): Record<string, unknown> | null => {
 	const repository = asRecord(asRecord(data)?.repository)
@@ -90,14 +93,7 @@ export const parseComments = (
 	if (!Array.isArray(pages)) throw new TypeError(`Invalid GitHub ${connection}`)
 	return pages.flatMap((page: unknown) => {
 		const pr = pullRequest(asRecord(page)?.data)
-		const nodes = asRecord(pr?.[connection])?.nodes
-		if (
-			!Array.isArray(nodes) ||
-			!nodes.every((value: unknown) => isComment(value))
-		) {
-			throw new TypeError(`Invalid GitHub ${connection}`)
-		}
-		return nodes
+		return items(asRecord(pr?.[connection])?.nodes, isComment, connection)
 	})
 }
 
@@ -108,7 +104,6 @@ export const parsePullRequest = (json: string): PullRequest => {
 	if (!pr) throw new Error("The pull request review data is unavailable.")
 	const { title, baseRefName: base } = pr
 	const reviews = asRecord(pr.reviewThreads)
-	const nodes = reviews?.nodes
 	if (
 		!isComment(pr) ||
 		typeof title !== "string" ||
@@ -117,17 +112,12 @@ export const parsePullRequest = (json: string): PullRequest => {
 	) {
 		throw new TypeError("Invalid GitHub pull request")
 	}
-	if (
-		!Array.isArray(nodes) ||
-		!nodes.every((value: unknown) => isThread(value))
-	) {
-		throw new TypeError("Invalid GitHub review threads")
-	}
+	const threads = items(reviews?.nodes, isThread, "review threads")
 	return {
 		author: pr.author,
 		base,
 		body: pr.body,
-		threads: nodes.filter((thread) => !thread.isResolved),
+		threads: threads.filter((thread) => !thread.isResolved),
 		threadsTruncated: Boolean(asRecord(reviews?.pageInfo)?.hasNextPage),
 		title,
 		viewer,

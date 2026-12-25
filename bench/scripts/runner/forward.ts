@@ -1,18 +1,9 @@
 // PID 1: relay sandbox loopback to the one bound gateway socket until OMP exits.
 import process from "node:process"
 
-const [portFlag, port, socketFlag, path, separator, ...command] =
-	Bun.argv.slice(2)
-if (
-	portFlag !== "--port" ||
-	socketFlag !== "--socket" ||
-	!path ||
-	separator !== "--" ||
-	command.length === 0
-) {
-	throw new Error(
-		"usage: forward.ts --port PORT --socket PATH -- COMMAND [ARG...]",
-	)
+const [port, path, ...command] = Bun.argv.slice(2)
+if (!path || command.length === 0) {
+	throw new Error("usage: forward.ts PORT SOCKET COMMAND [ARG...]")
 }
 
 // A client can finish sending before the gateway starts its response. Pipe

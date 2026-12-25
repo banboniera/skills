@@ -7,55 +7,46 @@ argument-hint: "<path>..."
 
 Paths: {{ args | tojson }}
 
-Work silently: no updates or report.
+No updates or report.
 
 ## Scope
 
 Strip one leading `@` per path. Stop if no paths were given or any is missing.
 
-Edit only comments and authored API descriptions within targets, including tests
-and fixtures.
+Edit only comments and authored API descriptions in those paths, including tests
+and fixtures. Skip ordinary Markdown, CLI output, vendored and generated files.
 
-- Skip ordinary Markdown, CLI output, vendored code and generated files.
-- Skip shared migrations and migrations of uncertain status.
-- For other merged migrations, edit only with prior file-specific approval.
+Skip shared migrations and those of uncertain status. Edit other merged
+migrations only with prior file-specific approval.
 
-Preserve behavior and contracts. Skip edits that risk breaking tools, tests or
-outputs. Preserve notices, annotations, required docs, executable examples and
-directives in place.
+Keep notices, annotations, required docs, executable examples and directives in
+place. Skip edits that could change behavior or contracts, or break tools, tests
+or outputs.
 
 ## Trim
 
-Check conflicts against contracts, callers and tests. Leave unresolved claims
-intact.
+Check conflicting claims against contracts, callers and tests. Leave unresolved
+ones intact.
 
-Assume language fluency, not insider knowledge. Keep hidden constraints, caller
-obligations and reasons a tempting change would fail. Keep duplicates only when
-distinct audiences need them.
+Assume language fluency, not project knowledge. Cut what readers can infer:
 
-Cut what readers can reasonably infer:
+- API descriptions: from the interface alone.
+- Other comments: from nearby code.
 
-- For API descriptions, use the interface alone.
-- For other comments, use nearby code.
+Also cut decoration, edit history, abandoned commented-out code, resolved TODOs
+and verified obsolete claims.
 
-Remove narration, obvious summaries, signature paraphrases, decoration, edit
-history, abandoned commented-out code, resolved TODOs and verified obsolete
-claims. If nothing essential remains, delete without replacement.
+Keep hidden constraints, caller obligations and reasons a tempting change would
+fail. Repeat only for distinct audiences that need the information.
 
 Above a timestamp sort, drop `Sort by timestamp.` Keep
 `Replay requires ties to stay in arrival order.`
 
-## Rewrite
-
-Leave clear, concise essential comments alone. Cut preambles, filler, repetition
-and self-praise. Lead with concrete facts. Use plain words, precise verbs and
-project terms. Name who must act when relevant. Explain only non-obvious reasons
-or consequences. Never invent facts or intent.
-
-Minimize words without losing technical distinctions, conditions, exceptions,
-uncertainty, sources or removal criteria.
+Rewrite what remains only if it is unclear or wordy. Use plain words and project
+terms. Preserve technical distinctions, conditions, exceptions, uncertainty,
+sources and removal criteria. Never invent facts or intent.
 
 ## Verify
 
 Run relevant checks and verify affected outputs. Undo only your unverified
-changes and recheck. Leave edits unstaged.
+changes and recheck.

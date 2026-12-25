@@ -66,6 +66,8 @@ If a missing fact or unstated priority could change the choice, explain which
 design wins under each condition and give the smallest check or clarification
 that would settle it.
 
+## Present the proposal for discussion
+
 Briefly explain what to build, how it works, why the closest rival loses and
 what would reverse the choice.
 

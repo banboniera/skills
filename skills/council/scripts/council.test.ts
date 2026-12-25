@@ -57,10 +57,7 @@ const proposal = (
 			impact: "Cannot release lease",
 		},
 	],
-	alternatives: [],
-	objection: "Status could be stale",
-	reversal: "Confirmed exit",
-	unknowns: [],
+	caveats: ["Status could be stale; release on confirmed exit"],
 	exposed: false,
 })
 
@@ -262,20 +259,57 @@ test("evidence stays available without flooding the index or revealing recommend
 test("frozen proposals stay intact across verification", async () => {
 	const h = new Panel()
 	for (const member of [OPUS, SOL]) {
-		h.add(member, { ...proposal(member, member), unknowns: ["deadline"] })
+		h.add(member, { ...proposal(member, member), caveats: ["deadline"] })
 	}
 	const [index] = await h.discover()
 	const snapshot = h.panel.options()
 	const option = present(snapshot.A)
-	option.unknowns.length = 0
+	option.caveats.length = 0
 	option.recommendation = "changed"
 	h.verifierReply(finding("The deadline is Friday"))
 	const [, gaps] = await h.panel.verify({
 		risk: [present(index.A), check("What does the record establish?")],
 	})
 	expect(gaps).toStrictEqual({})
-	expect(h.panel.unknowns().A).toStrictEqual(["deadline"])
+	expect(h.panel.options().A?.caveats).toStrictEqual(["deadline"])
 	expect(h.sortedChoices()).toStrictEqual([OPUS, SOL])
+})
+
+test("briefs and blind checks send repeats once without dropping contrary records", async () => {
+	const h = new Panel()
+	h.add(OPUS, "hold")
+	h.add(SOL, "release")
+	const rule = "No writes"
+	const first = "A@r1 running"
+	const second = "A@r2 stopped"
+	const third = "B@r1 running"
+	const records = [first, second, third, first]
+	const brief = {
+		decision: "Release?",
+		requirements: [rule, rule],
+		context: [rule, ...records],
+	}
+	const [index] = await h.panel.discover(brief, { fresh: false, size: 2 })
+	const payload = (member: string): unknown =>
+		JSON.parse(present(present(h.prompts.get(member)).split("\n\n").at(-1)))
+	expect(payload(OPUS)).toStrictEqual({
+		decision: brief.decision,
+		requirements: [rule],
+		context: [first, second, third],
+	})
+	expect(brief.context).toStrictEqual([rule, ...records])
+	h.add(FABLE, finding("stopped"))
+	const question = {
+		question: "State?",
+		context: [first, rule, rule],
+		evidence: records,
+	}
+	await h.panel.verify({ state: [present(index.A), question] })
+	expect(payload(FABLE)).toStrictEqual({
+		question: question.question,
+		context: [rule],
+		evidence: [first, second, third],
+	})
 })
 
 test("unknown claims cannot bypass self-exclusion", async () => {
@@ -638,16 +672,6 @@ test("stalled member cannot extend the discovery deadline", async () => {
 	).rejects.toThrow(/at least two/u)
 	await expect(h.panel.expand()).rejects.toThrow(/expand/u)
 	expect(h.choices().A).toBe("first")
-})
-
-test("full panel can finish after the replacement cutoff", async () => {
-	const h = new Panel()
-	h.add(OPUS, null).wait = async (options): Promise<unknown> => {
-		if (options.timeout < 400) throw timeout()
-		return proposal("late evidence")
-	}
-	await h.discover()
-	expect(h.choices()).toStrictEqual({ A: "late evidence" })
 })
 
 test.each([OPUS, FABLE])(

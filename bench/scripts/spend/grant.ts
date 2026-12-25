@@ -85,11 +85,11 @@ export class Grant {
 		requestBytes: number,
 		wanted: number,
 	): { held: Money; tokens: number } | null {
-		if (this.closed || this.overrun || !this.spent || wanted <= 0) return null
+		if (this.closed || this.overrun || !this.spent) return null
 		const input = price.write.mul(Money.parse(requestBytes))
 		const room = this.cap.sub(this.spent).sub(this.reserved).sub(input)
 		if (room.compare(Money.zero) < 0) return this.refuse()
-		let tokens = Math.min(wanted, price.maxTokens)
+		let tokens = wanted
 		let output = price.output.mul(Money.parse(tokens))
 		if (output.compare(room) > 0) {
 			const limit = Number(room.floorDiv(price.output))

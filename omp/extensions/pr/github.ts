@@ -8,25 +8,38 @@ export type PrTarget = {
 	repo: string
 	number: string
 }
+type Result = { stdout: string; stderr: string; code: number }
 export type Exec = (
 	command: string,
 	args: string[],
 	timeoutMs?: number,
-) => Promise<{ stdout: string; stderr: string; code: number }>
+) => Promise<Result>
 
-export type FailedCheck = {
+type FailedCheck = {
 	name: string
 	description: string
 	log: string
 }
-export type Checks = {
+type Checks = {
 	failedChecks: FailedCheck[]
 	pendingChecks: string[]
 }
 
-const PULL_REQUEST_QUERY =
-	"query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){pullRequest(number:$number)" +
-	"{title body baseRefName author{login __typename} reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId body author{login __typename}}}}}}}}"
+const PULL_REQUEST_QUERY = `query($owner:String!, $repo:String!, $number:Int!) {
+	viewer { login }
+	repository(owner:$owner, name:$repo) {
+		pullRequest(number:$number) {
+			title body baseRefName author { login __typename }
+			reviewThreads(first:100) {
+				pageInfo { hasNextPage }
+				nodes {
+					id isResolved isOutdated path line
+					comments(first:50) { nodes { databaseId body author { login __typename } } }
+				}
+			}
+		}
+	}
+}`
 
 const CHECKOUT_TIMEOUT_MS = 300_000
 const ERROR_COMMAND_WORDS = 3
@@ -36,6 +49,9 @@ const NO_CHECKS = /no checks reported/iu
 const RUN_ID = /\/actions\/runs\/(?<id>\d+)/u
 const JOB_ID = /\/job\/(?<id>\d+)/u
 
+const ghError = ({ stderr, stdout }: Result): string =>
+	(stderr || stdout).trim().slice(0, ERROR_OUTPUT_CHARS)
+
 const runGh = async (
 	exec: Exec,
 	args: string[],
@@ -44,41 +60,36 @@ const runGh = async (
 	const result = await exec("gh", args, timeoutMs)
 	if (result.code !== 0) {
 		throw new Error(
-			`gh ${args.slice(0, ERROR_COMMAND_WORDS).join(" ")} failed: ${(result.stderr || result.stdout).trim().slice(0, ERROR_OUTPUT_CHARS)}`,
+			`gh ${args.slice(0, ERROR_COMMAND_WORDS).join(" ")} failed: ${ghError(result)}`,
 		)
 	}
 	return result.stdout
 }
 
-const graphqlArgs = (
-	target: PrTarget,
-	query: string,
-	...options: string[]
-): string[] => [
-	"api",
-	"graphql",
-	...options,
-	"-f",
-	`query=${query}`,
-	"-f",
-	`owner=${target.owner}`,
-	"-f",
-	`repo=${target.repo}`,
-	"-F",
-	`number=${target.number}`,
-]
-
 // `gh pr view` omits the account types needed to recognize bots.
 const fetchComments = async (
 	exec: Exec,
-	target: PrTarget,
+	args: string[],
 	connection: "comments" | "reviews",
 ): Promise<GhComment[]> => {
-	const query =
-		"query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo)" +
-		`{pullRequest(number:$number){${connection}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{body author{login __typename}}}}}}`
-	const args = graphqlArgs(target, query, "--paginate", "--slurp")
-	return parseComments(await runGh(exec, args), connection)
+	const query = `query($owner:String!, $repo:String!, $number:Int!, $endCursor:String) {
+		repository(owner:$owner, name:$repo) {
+			pullRequest(number:$number) {
+				${connection}(first:100, after:$endCursor) {
+					pageInfo { hasNextPage endCursor }
+					nodes { body author { login __typename } }
+				}
+			}
+		}
+	}`
+	const json = await runGh(exec, [
+		...args,
+		"--paginate",
+		"--slurp",
+		"-f",
+		`query=${query}`,
+	])
+	return parseComments(json, connection)
 }
 
 const fetchFailedCheck = async (
@@ -98,7 +109,7 @@ const fetchFailedCheck = async (
 		log =
 			result.code === 0
 				? trimLog(result.stdout)
-				: `Log unavailable: ${result.stderr.trim().slice(0, ERROR_OUTPUT_CHARS)}`
+				: `Log unavailable: ${ghError(result)}`
 	}
 	return { description: check.description ?? "", log, name: check.name }
 }
@@ -115,25 +126,19 @@ const fetchChecks = async (exec: Exec, target: PrTarget): Promise<Checks> => {
 		"--json",
 		"name,bucket,link,description",
 	])
-	let checks: GhCheck[] = []
+	const pendingChecks: string[] = []
+	const failed: Promise<FailedCheck>[] = []
 	if (result.stdout.trimStart().startsWith("[")) {
-		checks = parseChecks(result.stdout)
+		for (const check of parseChecks(result.stdout)) {
+			if (check.bucket === "pending") pendingChecks.push(check.name)
+			if (check.bucket === "fail") {
+				failed.push(fetchFailedCheck(exec, repoArg, check))
+			}
+		}
 	} else if (!NO_CHECKS.test(result.stderr + result.stdout)) {
-		throw new Error(
-			`gh pr checks failed: ${(result.stderr || result.stdout).trim().slice(0, ERROR_OUTPUT_CHARS)}`,
-		)
+		throw new Error(`gh pr checks failed: ${ghError(result)}`)
 	}
-	const failedChecks = await Promise.all(
-		checks
-			.filter(({ bucket }) => bucket === "fail")
-			.map(async (check) => fetchFailedCheck(exec, repoArg, check)),
-	)
-	return {
-		failedChecks,
-		pendingChecks: checks
-			.filter(({ bucket }) => bucket === "pending")
-			.map(({ name }) => name),
-	}
+	return { failedChecks: await Promise.all(failed), pendingChecks }
 }
 
 export const assertCleanTree = async (exec: Exec): Promise<void> => {
@@ -169,10 +174,20 @@ export const fetchRemote = async (
 	exec: Exec,
 	target: PrTarget,
 ): Promise<Remote> => {
+	const args = [
+		"api",
+		"graphql",
+		"-f",
+		`owner=${target.owner}`,
+		"-f",
+		`repo=${target.repo}`,
+		"-F",
+		`number=${target.number}`,
+	]
 	const [json, comments, reviews, checks] = await Promise.all([
-		runGh(exec, graphqlArgs(target, PULL_REQUEST_QUERY)),
-		fetchComments(exec, target, "comments"),
-		fetchComments(exec, target, "reviews"),
+		runGh(exec, [...args, "-f", `query=${PULL_REQUEST_QUERY}`]),
+		fetchComments(exec, args, "comments"),
+		fetchComments(exec, args, "reviews"),
 		fetchChecks(exec, target),
 	])
 	return { pullRequest: parsePullRequest(json), comments, reviews, checks }

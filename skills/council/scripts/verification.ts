@@ -1,18 +1,17 @@
-import { CHECK, message, QUESTION } from "./schema.ts"
+import { message, QUESTION } from "./schema.ts"
 
 import type { Ledger } from "./ledger.ts"
+import type { Outcome } from "./round.ts"
 import type {
 	Batch,
 	Check,
 	CheckResult,
 	FINDING,
 	Finding,
-	Parsed,
 	Questions,
 } from "./schema.ts"
 
-const validIds = (ids: readonly string[]): boolean =>
-	Array.isArray(ids) && ids.length > 0
+type Results = Outcome<typeof FINDING>
 
 export const prepareChecks = (
 	ledger: Ledger,
@@ -21,11 +20,12 @@ export const prepareChecks = (
 ): Map<string, Check> => {
 	const checks = new Map<string, Check>()
 	for (const [key, [ids, question]] of Object.entries(questions)) {
-		if (!validIds(ids)) {
+		if (!Array.isArray(ids) || ids.length === 0) {
 			throw new TypeError(`Expected known claim IDs for ${key}`)
 		}
+		const claimIds = new Set<string>(ids)
 		const excluded = new Set<string>()
-		for (const cid of ids) {
+		for (const cid of claimIds) {
 			const claim = ledger.requireClaim(cid, key)
 			for (const { author } of claim.assertions) {
 				if (author === null) continue
@@ -35,37 +35,26 @@ export const prepareChecks = (
 			}
 		}
 		checks.set(key, {
-			claimIds: [...ids],
+			claimIds,
 			excluded,
-			prompt: message(CHECK, question, QUESTION),
+			prompt: message(question, QUESTION),
 		})
 	}
 	return checks
 }
 
-type Results = {
-	answers: Map<string, Parsed<typeof FINDING>>
-	missing: Map<string, string>
-}
-
 const checkResult = (
 	ledger: Ledger,
 	key: string,
-	jobs: Map<string, string>,
 	{ answers, missing }: Results,
 ): CheckResult => {
 	const answer = answers.get(key)
+	const failure = missing.get(key)
 	if (!answer) {
-		const assigned = jobs.has(key)
-		if (!assigned) {
-			missing.set(key, "No independent verifier available; chair must check")
-		}
-		const reason = missing.get(key)
-		if (!reason) throw new Error(`Missing failure for ${key}`)
-		return {
-			state: assigned ? "failed" : "unassigned",
-			limitations: [reason],
-		}
+		if (failure) return { state: "failed", limitations: [failure] }
+		const reason = "No independent verifier available; chair must check"
+		missing.set(key, reason)
+		return { state: "unassigned", limitations: [reason] }
 	}
 
 	const evidence = answer.observations.map((observation) =>
@@ -81,14 +70,11 @@ const checkResult = (
 		evidence,
 		limitations,
 	}
-	const replaced = missing.get(key)
-	if (replaced) result.replaced = replaced
+	if (failure) result.replaced = failure
 	if (observed) missing.delete(key)
 	else {
-		missing.set(
-			key,
-			[...(replaced ? [replaced] : []), ...limitations].join("; "),
-		)
+		const reasons = failure ? [failure, ...limitations] : limitations
+		missing.set(key, reasons.join("; "))
 	}
 	return result
 }
@@ -96,17 +82,16 @@ const checkResult = (
 export const recordChecks = (
 	ledger: Ledger,
 	checks: Map<string, Check>,
-	jobs: Map<string, string>,
 	results: Results,
 ): Batch<Finding> => {
 	const findings = new Map<string, Finding>()
 	for (const [key, check] of checks) {
-		const result = checkResult(ledger, key, jobs, results)
+		const result = checkResult(ledger, key, results)
 		if (result.state === "observed") findings.set(key, structuredClone(result))
 		for (const cid of check.claimIds) {
 			ledger.requireClaim(cid).checks.set(key, result)
 		}
-		ledger.reopen(new Set(check.claimIds))
+		ledger.reopen(check.claimIds)
 	}
 	return [Object.fromEntries(findings), Object.fromEntries(results.missing)]
 }

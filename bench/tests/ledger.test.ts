@@ -44,7 +44,7 @@ process.disconnect()
 try {
 	console.log(JSON.stringify(ledger[operation](...args) ?? null))
 } catch (error) {
-	if (operation !== "register" || !error.message.includes("already")) throw error
+	if (!["register", "claim"].includes(operation) || !error.message.includes("already")) throw error
 	console.log(JSON.stringify("already"))
 } finally {
 	ledger.close()
@@ -242,70 +242,77 @@ test("settlement records overage and blocks further spend", () => {
 	expect(ledger.reserveSessions(plan, ["second"], "0.00")).toBeNull()
 })
 
-test("incomplete registrations remain unclaimable and still protect disclosed panels", () => {
+test("incomplete registrations remain unusable and still protect disclosed panels", () => {
 	using db = new Database(path)
 	db.run(`
 		INSERT INTO freezes VALUES ('old', 'widget', 'candidate');
 		INSERT INTO batches VALUES ('old-tree', 'old', NULL);
 		INSERT INTO panels VALUES ('old-tree', 'panel');`)
 	expect(() => ledger.registration("old-tree", true)).toThrow(/experiment/u)
-	expect(ledger.claim("old-tree", plan, "candidate")).not.toBeNull()
 	const fresh = ledger.freeze("skills/widget", experiment)
 	expect(() => {
-		ledger.register("new-tree", fresh, design, "panel")
+		ledger.register("new-tree", fresh, "panel")
 	}).toThrow(/already/u)
 	expect(ledger.registration("new-tree", true)).toBeNull()
-	ledger.register("new-tree", fresh, design, "independent")
+	ledger.register("new-tree", fresh, "independent")
 	expect(ledger.registration("new-tree", false)?.holdout).toBe("independent")
 })
 
 test("a freeze binds the design and a single batch across processes", async () => {
-	expect(() => ledger.freeze("skills/widget", { design: {} })).toThrow(
-		/design/u,
-	)
 	expect(() => ledger.available("missing")).toThrow(/unknown freeze/u)
 	const id = ledger.freeze("skills/widget", experiment)
 	expect(ledger.available(id).experiment).toStrictEqual(experiment)
 	expect(() => {
-		ledger.register("wrong", id, { families: { target: 9 } }, "a")
+		ledger.available(id).checkDesign({ families: { target: 9 } })
 	}).toThrow(/design/u)
 	const batches = ["first", "second"]
 	const outcomes = await compete(
-		batches.map((digest) => ["register", digest, id, design, "a"]),
+		batches.map((digest) => ["register", digest, id, "a"]),
 	)
 	expect(outcomes.filter((result) => result === "already")).toHaveLength(1)
-	const batch = batches[outcomes.indexOf(null)]
-	if (!batch) throw new Error("Missing winning batch")
-	expect(ledger.claim(batch, plan, "candidate")).toMatch(/freeze/u)
 	expect(() => {
-		ledger.register("third", id, design, "b")
+		ledger.register("third", id, "b")
 	}).toThrow(/already/u)
 	const second = ledger.freeze("skills/widget", experiment)
 	expect(() => {
-		ledger.register("reformatted", second, design, "a")
+		ledger.register("reformatted", second, "a")
 	}).toThrow(/already/u)
 })
 
-test("only a matching experiment and recorded plan can claim a batch", () => {
-	expect(ledger.claim("batch", plan, freezeDigest)).toMatch(/not registered/u)
+test("only a recorded plan can claim a registered batch", () => {
+	expect(() => {
+		ledger.claim("batch", plan)
+	}).toThrow(/unregistered/u)
 	const id = ledger.freeze("skills/widget", experiment)
-	ledger.register("batch", id, design, "panel")
-	expect(ledger.claim("batch", plan, "other")).toMatch(/freeze/u)
-	expect(ledger.claim("batch", "missing", freezeDigest)).toMatch(/plan/u)
-	expect(ledger.claim("batch", plan, freezeDigest)).toBeNull()
+	ledger.register("batch", id, "panel")
+	expect(() => {
+		ledger.claim("batch", "missing")
+	}).toThrow(/FOREIGN KEY/u)
+	expect(ledger.registration("batch", false)?.id).toBe(id)
+})
+
+test("only one process can claim a batch", async () => {
+	const id = ledger.freeze("skills/widget", experiment)
+	ledger.register("batch", id, "panel")
+	const outcomes = await compete([
+		["claim", "batch", plan],
+		["claim", "batch", ledger.recordPlan({}, "yes", "1")],
+	])
+	expect(outcomes.filter((result) => result === "already")).toHaveLength(1)
+	expect(outcomes).toContain(null)
 })
 
 test("batch registration cannot be rebound and a claimed batch is inspection only", () => {
 	const id = ledger.freeze("skills/widget", experiment)
-	ledger.register("batch", id, design, "panel")
+	ledger.register("batch", id, "panel")
 	const other = ledger.freeze("other", experiment)
 	expect(() => {
-		ledger.register("batch", other, design, "other")
+		ledger.register("batch", other, "other")
 	}).toThrow(/already/u)
-	expect(ledger.claim("batch", plan, freezeDigest)).toBeNull()
-	expect(ledger.claim("batch", plan, freezeDigest)).toMatch(/already/u)
-	const second = ledger.recordPlan({}, "yes", "1")
-	expect(ledger.claim("batch", second, freezeDigest)).toMatch(/already/u)
+	ledger.claim("batch", plan)
+	expect(() => {
+		ledger.claim("batch", plan)
+	}).toThrow(/already/u)
 	expect(() => ledger.registration("batch", false)).toThrow(/already/u)
 	expect(ledger.registration("batch", true)).toMatchObject({
 		id,
