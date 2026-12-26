@@ -115,7 +115,7 @@ modelRoles:
   slow: anthropic/claude-fable-5-2:xhigh
   smol: openai-codex/gpt-6.2-sol:medium
   speech: local/phonon-31m
-  task: anthropic/claude-opus-5-6
+  task: openai-codex/gpt-6.3-astra
   tiny: local/lfm2.5-230m
   vision: openai-codex/gpt-6.3-astra:medium
   web: web/parallel
@@ -144,7 +144,7 @@ retry:
       - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
       - local/qwen2.5-1.5b
     plan:
-      - anthropic/claude-opus-5-6:high
+      - openai-codex/gpt-6.3-astra:high
     slow:
       - openai-codex/gpt-6.2-sol:xhigh
     smol:
@@ -175,9 +175,6 @@ secrets:
 security:
   enabled: true
 setupVersion: 3
-skills:
-  ignoredSkills:
-    - ponytail
 spelling:
   autocomplete: smollm
 startup:
@@ -205,7 +202,7 @@ statusLine:
 task:
   agentModelOverrides:
     code-simplifier: openai-codex/gpt-6.3-astra:medium
-    reviewer: anthropic/claude-opus-5-6:high
+    reviewer: openai-codex/gpt-6.3-astra:high
     scout: anthropic/claude-sonnet-5-6:medium
     security-reviewer: openai-codex/gpt-6.3-astra:high
     sonic: openai-codex/gpt-6.2-sol:low
